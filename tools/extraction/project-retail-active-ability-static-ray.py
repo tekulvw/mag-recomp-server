@@ -11,7 +11,9 @@ import struct
 import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS.parent / 'collision'))
+import source_sets  # noqa: E402
 from archive import Psarc
 from packfile import parse_packfile
 from world import decode_collision_record
@@ -40,10 +42,10 @@ def unique(rows, key):
     return result
 
 
-def authored_vertical_bounds(clv):
+def authored_vertical_bounds(clv, clv_version=31):
     version, _, columns, _, count = struct.unpack_from('>IIIfI', clv)
     header_end = 20 + count * 20
-    require(version == 31 and 0 < columns <= 64 and count == columns * columns
+    require(version == clv_version and 0 < columns <= 64 and count == columns * columns
             and struct.unpack_from('>H', clv, header_end)[0] == 128,
             'Unsupported authored level bounds header')
     _, center, _, _, extent, _ = struct.unpack_from('>6f', clv, header_end + 130)
@@ -180,7 +182,9 @@ def bound_source_meshes(archive, clv, root_proof, *, material_ids=None):
 
 
 def project(archive_path, elf_path, world_path, assembly_path, root_inventory_path,
-            *, include_materials=False):
+            *, include_materials=False, source_set=source_sets.V1):
+    v212 = source_set == source_sets.V212
+    retail_elf_sha256 = source_sets.identity(source_set, 'engine') if v212 else RETAIL_ELF_SHA256
     world_raw = world_path.read_bytes()
     world = json.loads(world_raw)
     assembly_raw = assembly_path.read_bytes()
@@ -194,17 +198,19 @@ def project(archive_path, elf_path, world_path, assembly_path, root_inventory_pa
             'Assembled input binding differs')
     proof = unique(inventory['maps'], lambda row: row['map'])[map_name]
     elf_sha256 = sha(elf_path.read_bytes())
-    require(elf_sha256 == RETAIL_ELF_SHA256 == proof['native_qualification']['original_retail_sha256'],
+    require(elf_sha256 == retail_elf_sha256 == proof['native_qualification']['original_retail_sha256'],
             'Changed original retail executable')
     archive_raw = archive_path.read_bytes()
     archive_sha256 = sha(archive_raw)
     require(archive_sha256 == proof['proposed_runtime_contract']['source_archive_sha256'],
             'Changed original retail level archive')
+    if v212:
+        source_sets.check_level(source_set, map_name, archive_raw)
     archive = Psarc(archive_raw)
     clv = archive_member(archive, f'/run/mag/ps3/levels/{map_name}/{map_name}.clv')
     clv_sha256 = sha(clv)
     require(clv_sha256 == proof['original_clv_sha256'], 'Changed original level CLV')
-    vertical_bounds = authored_vertical_bounds(clv)
+    vertical_bounds = authored_vertical_bounds(clv, 33 if v212 else 31)
     instances = world['instances']
     material_ids = {row['id'] for row in instances} if include_materials else None
     source, materials = bound_source_meshes(archive, clv, proof, material_ids=material_ids)
@@ -250,6 +256,7 @@ def project(archive_path, elf_path, world_path, assembly_path, root_inventory_pa
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     for name in ('archive', 'elf', 'world', 'assembly', 'root-inventory', 'output-dir'):
         parser.add_argument('--' + name, type=Path, required=True)
     parser.add_argument('--materials', action='store_true',
@@ -263,7 +270,8 @@ def main():
         if not args.check:
             require(not output.exists(), 'Refusing an existing output directory')
         world, receipt = project(args.archive, args.elf, args.world, args.assembly,
-                                 args.root_inventory, include_materials=args.materials)
+                                 args.root_inventory, include_materials=args.materials,
+                                 source_set=args.source_set)
         if args.check:
             require((output / 'world.json').read_bytes() == world
                     and (output / 'static-ray-receipt.json').read_bytes() == receipt,

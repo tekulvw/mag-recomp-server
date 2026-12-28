@@ -1,3 +1,4 @@
+import json
 import runpy
 import struct
 import unittest
@@ -78,6 +79,48 @@ class AbilityMapProjectionTests(unittest.TestCase):
         struct.pack_into('>I', clv, 194, 1)
         with self.assertRaisesRegex(ValueError, 'boundary polygon'):
             PROJECTOR['bounds'](clv, box)
+
+    def test_212_bounds_hold_three_empty_polygons(self):
+        clv = bytearray(300)
+        struct.pack_into('>IIIfI', clv, 0, 33, 0, 1, 17.0, 1)
+        struct.pack_into('>H', clv, 40, 128)
+        box = (12., 38., 24., 10., 4., 20.)
+        struct.pack_into('>6f', clv, 170, *box)
+        struct.pack_into('>I', clv, 194, 3)
+        self.assertEqual(PROJECTOR['bounds'](clv, box, True)[1], [34., 42.])
+        with self.assertRaisesRegex(ValueError, 'header'):
+            PROJECTOR['bounds'](clv, box)
+        struct.pack_into('>I', clv, 202, 4)
+        with self.assertRaisesRegex(ValueError, 'boundary polygon'):
+            PROJECTOR['bounds'](clv, box, True)
+
+    def test_212_slots_and_trigger_order_come_from_the_catalogs_own_census(self):
+        census = {'sha256': 'c' * 64, 'source': {'engine_sha256': 'e' * 64},
+                  'objects': {4: {'object_index': 7, 'triggers': [0xaa, 0xbb]},
+                              9: {'object_index': 2, 'triggers': []}}}
+        module = PROJECTOR['v212_census']
+        original = module.objective_slots
+        module.objective_slots = lambda raw, name: census
+        self.addCleanup(setattr, module, 'objective_slots', original)
+        catalog = {'map_name': 'mag_synthetic', 'source': {
+            'binding_capture_sha256': 'c' * 64, 'source_image_sha256': 'e' * 64,
+            'capture_qualification': module.QUALIFICATION}}
+        _, slots = PROJECTOR['census_slots'](b'', catalog, {4: 7, 9: 2})
+        self.assertEqual(slots, {0xaa: (7, 0), 0xbb: (7, 1)})
+        with self.assertRaisesRegex(ValueError, 'join'):
+            PROJECTOR['census_slots'](b'', catalog, {4: 7, 9: 3})
+        catalog['source']['binding_capture_sha256'] = 'd' * 64
+        with self.assertRaisesRegex(ValueError, 'not bound'):
+            PROJECTOR['census_slots'](b'', catalog, {4: 7, 9: 2})
+
+    def test_212_refuses_a_v1_catalog(self):
+        catalog = {'map_name': 'mag_synthetic', 'game_type': 1, 'application_id': 20231, 'network_type': 12,
+                   'source': {'source_image_sha256': PROJECTOR['RETAIL_SHA256']}, 'objects': []}
+        arguments = (b'', json.dumps(catalog).encode(), None, {}, {}, {}, {}, None, None)
+        with self.assertRaisesRegex(ValueError, 'Expected retail'):
+            PROJECTOR['project'](*arguments, source_set='retail-v2.12', census=b'{}')
+        with self.assertRaisesRegex(ValueError, 'census layer'):
+            PROJECTOR['project'](*arguments, source_set='retail-v2.12')
 
     def test_catalog_join_checks_token_index_and_coverage(self):
         catalog = {

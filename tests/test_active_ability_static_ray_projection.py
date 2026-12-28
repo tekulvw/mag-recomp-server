@@ -14,6 +14,10 @@ class StaticRayProjectionTests(unittest.TestCase):
         struct.pack_into('>H', clv, 40, 128)
         struct.pack_into('>6f', clv, 170, 0, 50, 0, 1, 13, 1)
         self.assertEqual(projector['authored_vertical_bounds'](clv), [37.0, 63.0])
+        with self.assertRaisesRegex(ValueError, 'bounds header'):
+            projector['authored_vertical_bounds'](clv, 33)
+        struct.pack_into('>I', clv, 0, 33)
+        self.assertEqual(projector['authored_vertical_bounds'](clv, 33), [37.0, 63.0])
 
     def test_keeps_root_and_child_filters_distinct_and_accounts_for_omissions(self):
         instances = [

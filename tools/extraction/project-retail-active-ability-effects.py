@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Project command effect settings from an explicitly supplied retail archive."""
+"""Project command effect settings from an explicitly supplied retail archive.
+
+`--source-set retail-v2.12` reads the eight 2.12 tables. Each has one row per faction, used
+by both sides, so the schema 3 rows name no side.
+"""
 
 import argparse
 import hashlib
@@ -9,12 +13,17 @@ import runpy
 import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+
 CLUSTER = 'cluster_bomb_properties.zpr'
 SENSOR = 'ability_sensor_properties.zpr'
 PRECISION = 'ability_precision_strike_properties.zpr'
 GUIDED = 'ability_guided_artillery_properties.zpr'
 GAS = 'ability_gas_bombardment_properties.zpr'
 STRAFE = 'ability_strafing_run_properties.zpr'
+MORTAR = 'ability_mortar_barrage_properties.zpr'
+RECON = 'ability_recon_uav_properties.zpr'
 FACTIONS = {
     'FactionTypeBlack': 'black',
     'FactionTypeGreen': 'green',
@@ -75,6 +84,24 @@ def project_sensor(delay, row):
         'attacker_radius': scalar(row['AttackerRadius'], 'AttackerRadius'),
         'defender_radius': scalar(row['DefenderRadius'], 'DefenderRadius'),
         'speed_threshold': scalar(row['DetectionSpeedThreshold'], 'DetectionSpeedThreshold', zero=True),
+    }
+
+
+def detection_seconds(row):
+    return scalar(row['DetectionDuration'], 'DetectionDuration')
+
+
+def project_v212_sensor(delay, row):
+    return {**project_sensor(delay, row), 'detection_seconds': detection_seconds(row)}
+
+
+def project_recon(delay, row):
+    return {
+        'delay_ms': delay,
+        'duration_ms': unsigned(row['Duration_ms'], 'Duration_ms'),
+        'radius': scalar(row['AttackerRadius'], 'AttackerRadius'),
+        'speed_threshold': scalar(row['DetectionSpeedThreshold'], 'DetectionSpeedThreshold', zero=True),
+        'detection_seconds': detection_seconds(row),
     }
 
 
@@ -143,6 +170,39 @@ TABLES = (
     ('strafing_run', STRAFE, 'StrafingRunProps', 6, project_strafe),
 )
 
+V212_TABLES = (
+    ('cluster', CLUSTER, 'ClusterBombProps', 3, project_cluster),
+    ('mortar_barrage', MORTAR, 'MortarBarrageProps', 3, project_cluster),
+    ('precision_strike', PRECISION, 'PrecisionStrikeProps', 3, project_precision),
+    ('sensor', SENSOR, 'AbilitySensorProps', 3, project_v212_sensor),
+    ('recon_uav', RECON, 'AbilityReconUAVProps', 3, project_recon),
+    ('gas_bombardment', GAS, 'GasBombardmentProps', 3, project_gas),
+    ('strafing_run', STRAFE, 'StrafingRunProps', 3, project_strafe),
+    ('guided_artillery', GUIDED, 'GuidedArtilleryProps', 3, project_guided),
+)
+
+
+def project_v212_tables(tables):
+    rows = []
+    for variant, _, property_name, count, project in V212_TABLES:
+        table = tables[variant]
+        delay = unsigned(table['Delay_ms'], 'Delay_ms')
+        properties = table['PropsList']
+        require(list(properties) == [f'{property_name}{i}' for i in range(count)],
+                f'Invalid {variant} properties rows or order')
+        selected = {}
+        for entry in properties.values():
+            row = entry[property_name]
+            faction = FACTIONS.get(row['Faction'])
+            require(faction is not None, f'Unknown {variant} row faction')
+            require(faction not in selected, f'Unexpected repeated {variant} faction')
+            if project is project_gas:
+                # v1.0 left this out; a 2.12 row without it is not understood.
+                require('DamageDelay_ms' in row, 'Missing gas damage delay')
+            selected[faction] = project(delay, row)
+        rows.extend({'faction': faction, 'rules': {variant: rules}} for faction, rules in selected.items())
+    return rows
+
 
 def project_tables(tables):
     rows = []
@@ -166,7 +226,8 @@ def project_tables(tables):
     return rows
 
 
-def project(game_archive):
+def project(game_archive, source_set=source_sets.V1):
+    v212 = source_set == source_sets.V212
     api = runpy.run_path(str(TOOLS / 'extract-item-catalog.py'))
     sys.path.insert(0, str(TOOLS.parent / 'collision'))
     from archive import Psarc
@@ -174,26 +235,28 @@ def project(game_archive):
     require(game_archive.stat().st_size <= 16 * 1024 * 1024, 'Unexpected command rules archive size')
     original = game_archive.read_bytes()
     source_archive = digest(original)
-    require(source_archive == api['RETAIL_ARCHIVE_HASH'], 'Wrong original retail game archive')
+    expected = source_sets.identity(source_set, 'game_archive') if v212 else api['RETAIL_ARCHIVE_HASH']
+    require(source_archive == expected, 'Wrong original retail game archive')
     archive = Psarc(original)
     sources, tables = {}, {}
-    for variant, name, property_name, _, _ in TABLES:
+    for variant, name, property_name, _, _ in V212_TABLES if v212 else TABLES:
         member = f'/run/mag/ps3/scripts/abilities/{name}'
         data = archive.extract(archive.names.index(member) + 1)
         sources[variant] = {'member': member, 'sha256': digest(data)}
         parsed = api['Parser'](data.decode('utf-8-sig'), member).parse()
         tables[variant] = api['normalize'](parsed)[property_name + 'Table']
     return {
-        'schema_version': 2,
+        'schema_version': 3 if v212 else 2,
         'application_id': 20231,
         'source_archive_sha256': source_archive,
         'source_members': sources,
-        'rows': project_tables(tables),
+        'rows': (project_v212_tables if v212 else project_tables)(tables),
     }
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    source_sets.add_argument(parser)
     parser.add_argument('--game-archive', type=Path, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--check', action='store_true')
@@ -203,7 +266,7 @@ def main():
         require(not output.is_relative_to(TOOLS.parents[1])
                 and output != args.game_archive.resolve(),
                 'Output must be outside the source checkout and inputs')
-        encoded = (json.dumps(project(args.game_archive), indent=2, allow_nan=False) + '\n').encode()
+        encoded = (json.dumps(project(args.game_archive, args.source_set), indent=2, allow_nan=False) + '\n').encode()
         if args.check:
             require(output.read_bytes() == encoded, 'Command effect projection differs')
         else:
