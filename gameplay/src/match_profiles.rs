@@ -1030,6 +1030,12 @@ impl Registry {
                     "acquisition_gameplay_requires_character_damage_rules",
                 ));
             }
+            // Whoever is aboard a destroyed APC is hurt by them.
+            if interdiction_ground.is_some() && damage.is_none() {
+                return Err(io::Error::other(
+                    "interdiction_ground_requires_character_damage_rules",
+                ));
+            }
             if let Some(rules) = &damage {
                 rules
                     .validate_match(20231, &spawns)
