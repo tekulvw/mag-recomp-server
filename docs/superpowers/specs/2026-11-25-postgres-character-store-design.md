@@ -75,7 +75,7 @@ average serialized receipt is about 380 bytes. Kills make up most receipts (594 
    drops the reward from its outbox.
 5. If the commit throws `IOException`, Medius logs `Gameplay reward persistence deferred` and stops
    the batch. If the reward is refused or its character cannot be read (`InvalidDataException`), it
-   logs `Gameplay reward not committed` and goes on with the other characters. Gameplay resends next
+   logs `Gameplay reward not committed` and goes on without that character's later rewards from the match. Gameplay resends next
    second.
 
 The receipt is the idempotency key. A crash between commit and acknowledgement causes a resend,
@@ -342,7 +342,7 @@ only if measurement shows it's needed:
 
 - Medius applies one gameplay batch in one transaction, with a `SAVEPOINT` per reward.
 - A refused reward rolls back to its savepoint, and the rest of the batch continues without that
-  character's later rewards, as it does today.
+  character's later rewards from the same match, as it does today.
 - One `COMMIT` covers up to 32 rewards. Acknowledgements go out only after it.
 
 The default stays one reward per transaction, because it is simpler and maps one-to-one onto
@@ -393,7 +393,7 @@ are still in the event log, in the record of the action that earned them.
 After an outage Horizon stores the queue in order, in lists of up to 32 rewards. After a full list
 it asks for the next one at its next tick (100 ms); after a database error, a missing answer or a list
 without anything to store it waits a second. A reward the store refuses, or a character whose row it
-cannot read, holds up only that character's later rewards. The worker always lists its oldest 32, so 32
+cannot read, holds up only that character's later rewards from the same match. The worker always lists its oldest 32, so 32
 held rewards do hide the later ones. A worker without `independent_match_cohorts_v1` is asked
 once a second. The queue lives in the worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
 process does not settle what the previous one's players earned (both are logged).

@@ -38,7 +38,7 @@ namespace Server.Medius
                 _nextRefusedRewardLog.Remove(past);
             _nextRefusedRewardLog[character] = now + RefusedRewardLogInterval;
             Logger.Error($"Gameplay reward not committed: {StreamScope} player={owner.Client.DmeId} character={owner.CharacterId} " +
-                $"match={reward.MatchId} reward={reward.RewardId} kind={reward.Kind} reason={reason}; this character's later rewards wait behind it");
+                $"match={reward.MatchId} reward={reward.RewardId} kind={reward.Kind} reason={reason}; this character's later rewards of the match wait behind it");
         }
 
         /// <summary>The worker lists only its oldest rewards, so once all of those are refused no later one can be

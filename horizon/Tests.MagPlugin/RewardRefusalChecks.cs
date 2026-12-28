@@ -6,11 +6,11 @@ using RT.Models.MAG;
 using Server.Medius;
 
 // A reward the lobby cannot store stays with the worker and is offered again and again. It may hold up the
-// later rewards of its own character, whose order counts, but nobody else's. Only a failing database stops
-// a whole list.
+// later rewards of its own character in the same match, whose order counts, but nothing else. Only a
+// failing database stops a whole list.
 static class RewardRefusalChecks
 {
-    public static void Never() => LeadershipProgressionChecks.RewardsRefusedForGoodHoldOneCharacter();
+    public static void Never() => LeadershipProgressionChecks.RewardsRefusedForGoodHoldOneMatchOfACharacter();
     public static void NotNow() => LeadershipProgressionChecks.RewardsRefusedForNowAreStoredLater();
     public static void Drain() => LeadershipProgressionChecks.RewardBacklogDrainsPastRefusedRewards();
     public static void FullList() => LeadershipProgressionChecks.RefusedRewardsThatFillTheListAreNamed();
@@ -63,6 +63,8 @@ internal static partial class LeadershipProgressionChecks
         public LocalDmeHost Host; public FixtureBridge Bridge; public RewardOutbox Outbox; public LocalCharacterStore Store;
         public FailingCommitter Committer; public ErrorLog Log; public JsonObject Alpha, Bravo; public uint AlphaId, BravoId;
         public void AddAlpha(string id, string kind = "enemy_killed", string fields = "") => Outbox.Add(Alpha, "alpha", AlphaId, id, kind, fields);
+        /// <summary>The same for the match after it.</summary>
+        public void AddAlphaNext(string id, string kind = "enemy_killed") => Outbox.Add(Alpha, "alpha", AlphaId, id, kind, match: "synthetic-match-456");
         public void AddBravo(string id) => Outbox.Add(Bravo, "bravo", BravoId, id);
         /// <summary>One list, as after the pause.</summary>
         public async Task Settle() { NoticeRewards(Host); Check(await SettleOnce(Host, Bridge), "The worker was not asked for its rewards"); }
@@ -87,18 +89,25 @@ internal static partial class LeadershipProgressionChecks
         }, Cohorts, committer);
     }
 
-    public static void RewardsRefusedForGoodHoldOneCharacter()
+    public static void RewardsRefusedForGoodHoldOneMatchOfACharacter()
     {
-        // alpha's reward "synthetic-bad" is refused between two good ones, and bravo's comes last.
-        void Case(string reason, Action<RefusalFixture> addBad, Func<RefusalFixture, Task> prepare = null, bool allRefused = false) => WithRefusals(async f =>
+        // alpha's reward "synthetic-bad" is refused between two good ones. The result of that match, rewards from
+        // alpha's next match and bravo's come after them. Some reasons concern the character, so they refuse its
+        // next match too, and one refuses everything it ever earned.
+        void Case(string reason, Action<RefusalFixture> addBad, Func<RefusalFixture, Task> prepare = null, bool everyMatch = false,
+            bool allRefused = false) => WithRefusals(async f =>
         {
             if (prepare != null) await prepare(f);
             int bravo = Experience(f.Store, "bravo");
             f.AddAlpha("synthetic-first");
             addBad(f);
             f.AddAlpha("synthetic-later");
+            f.AddAlphaNext("synthetic-next");
+            f.AddAlpha("synthetic-end", "match_minor_defeat");
+            f.AddAlphaNext("synthetic-next-later");
             f.AddBravo("synthetic-bravo");
-            var expected = allRefused ? new[] { "synthetic-first", "synthetic-bad", "synthetic-later" } : new[] { "synthetic-bad", "synthetic-later" };
+            var expected = new[] { "synthetic-first", "synthetic-bad", "synthetic-later", "synthetic-next", "synthetic-end", "synthetic-next-later" }
+                .Where(id => (allRefused || id != "synthetic-first") && (everyMatch || allRefused || !id.StartsWith("synthetic-next"))).ToArray();
             await f.Settle();
             f.Left(reason, expected);
             Check(Experience(f.Store, "bravo") == bravo + 7, $"{reason}: another player's reward was not stored");
@@ -166,7 +175,7 @@ internal static partial class LeadershipProgressionChecks
             alpha["experience"] = int.MaxValue - 10; alpha["level"] = 3;
             File.WriteAllText(path, document.ToJsonString());
             return Task.CompletedTask;
-        });
+        }, everyMatch: true);
         Case("character-not-owned", f => f.AddAlpha("synthetic-bad"), f =>
         {
             var name = f.Store.ReadForAccount("alpha").Single().Name;
@@ -182,17 +191,18 @@ internal static partial class LeadershipProgressionChecks
         void Fill(RefusalFixture f)
         {
             f.AddAlpha("synthetic-first"); f.AddAlpha("synthetic-bad"); f.AddAlpha("synthetic-later"); f.AddAlpha("synthetic-result", "match_minor_defeat");
+            f.AddAlphaNext("synthetic-next");
             f.AddBravo("synthetic-bravo");
         }
-        // Once the store takes them, alpha's rewards arrive in their order, each once, the match result last.
+        // Once the store takes them, the rewards of alpha's match arrive in their order, each once, the result last.
         async Task Recovered(RefusalFixture f)
         {
             await f.Settle();
             f.Left("After the recovery");
-            var alpha = CommittedIds(f.Bridge).Where(id => id != "synthetic-bravo").ToArray();
+            var alpha = CommittedIds(f.Bridge).Where(id => id is not ("synthetic-bravo" or "synthetic-next")).ToArray();
             Check(alpha.SequenceEqual(new[] { "synthetic-first", "synthetic-bad", "synthetic-later", "synthetic-result" }),
-                "One character's rewards were stored out of order: " + string.Join(", ", alpha));
-            Check(Experience(f.Store, "alpha") == 21 && Experience(f.Store, "bravo") == 7, "A reward was lost or credited twice");
+                "One match's rewards were stored out of order: " + string.Join(", ", alpha));
+            Check(Experience(f.Store, "alpha") == 28 && Experience(f.Store, "bravo") == 7, "A reward was lost or credited twice");
         }
         Func<string, Exception> With(string id, Func<Exception> failure) => contents => contents.Contains(id) ? failure() : null;
 
@@ -222,7 +232,7 @@ internal static partial class LeadershipProgressionChecks
                 f.Committer.Writes = writes;
                 f.Committer.Fails = With("synthetic-bad", failure);
                 await f.Settle();
-                f.Left(failure().GetType().Name, "synthetic-bad", "synthetic-later", "synthetic-result", "synthetic-bravo");
+                f.Left(failure().GetType().Name, "synthetic-bad", "synthetic-later", "synthetic-result", "synthetic-next", "synthetic-bravo");
                 Check(!AsksAtOnce(f.Host) && f.Log.Rewards.Length == 0, "A failing database was asked again at once, or a character was blamed for it");
                 f.Committer.Fails = null;
                 await Recovered(f);
@@ -236,7 +246,7 @@ internal static partial class LeadershipProgressionChecks
             var catalog = store.ProgressionCatalog;
             store.ProgressionCatalog = null;
             await f.Settle();
-            Check(f.Outbox.Count == 5 && f.Log.Rewards.Length == 2 && f.Log.Rewards.All(line => line.Contains(" reason=progression-catalog-unavailable;")),
+            Check(f.Outbox.Count == 6 && f.Log.Rewards.Length == 2 && f.Log.Rewards.All(line => line.Contains(" reason=progression-catalog-unavailable;")),
                 "Without a catalog: " + string.Join(" | ", f.Log.Rewards));
             store.ProgressionCatalog = catalog;
             await Recovered(f);
