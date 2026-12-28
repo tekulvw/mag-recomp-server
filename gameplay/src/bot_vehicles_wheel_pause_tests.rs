@@ -848,3 +848,18 @@ fn who_drives_on_drives_although_the_bot_has_braked_in_the_wait() {
     let runtime = lab.engine.ground_runtime.as_ref().unwrap();
     assert!(runtime.get(lab.vehicle).unwrap().was_driven());
 }
+
+/// A wheel that was given and an error with it are both told. An earlier
+/// denial says nothing of a wheel that was given.
+#[test]
+fn an_error_is_told_also_when_the_wheel_was_given() {
+    use crate::bot_vehicles::wheel_pause::code;
+    for given in [true, false] {
+        for denial in [None, Some("denied")] {
+            assert_eq!(code(given, Some("failed"), denial), Some("failed"));
+        }
+        assert_eq!(code(given, None, None), None);
+    }
+    assert_eq!(code(true, None, Some("denied")), None);
+    assert_eq!(code(false, None, Some("denied")), Some("denied"));
+}

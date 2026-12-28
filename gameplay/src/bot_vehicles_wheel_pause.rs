@@ -100,6 +100,17 @@ impl Active {
     }
 }
 
+/// What a request for the wheel met: its error, whether it was given or not, and
+/// else why it was denied. `denial` is that of an earlier request if this one was
+/// given.
+pub(super) fn code(
+    given: bool,
+    error: Option<&'static str>,
+    denial: Option<&'static str>,
+) -> Option<&'static str> {
+    error.or(denial.filter(|_| !given))
+}
+
 impl<W: Write> Engine<W> {
     fn wheel_pause_ms(&self) -> u16 {
         self.v212
@@ -310,13 +321,9 @@ impl<W: Write> Engine<W> {
         let given = self.ground_driver_owner(vehicle) == Some(player);
         let pause = &self.bot_vehicles.pauses[&vehicle];
         let mut receipt = pause.receipt(given, ended, now);
-        if !given {
-            receipt["code"] = json!(
-                handled
-                    .as_ref()
-                    .err()
-                    .or(self.last_gameplay_denial.as_ref())
-            );
+        let error = handled.as_ref().err().copied();
+        if let Some(code) = code(given, error, self.last_gameplay_denial) {
+            receipt["code"] = json!(code);
         }
         self.record(receipt, wall)?;
         self.bot_vehicles.pauses.remove(&vehicle);
