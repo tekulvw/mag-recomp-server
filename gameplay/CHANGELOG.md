@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.2.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.1.0...gameplay-v1.2.0) (2026-12-28)
+
+
+### Features
+
+* **v212:** bots man guns and drive vehicles ([#769](https://github.com/tekulvw/mag-recomp-server/issues/769)) ([6d341e2](https://github.com/tekulvw/mag-recomp-server/commit/6d341e2fa3ea9677280035f9976acbe1140c6ba5))
+* **v212:** run the leaders' tactical abilities ([#770](https://github.com/tekulvw/mag-recomp-server/issues/770)) ([90204ac](https://github.com/tekulvw/mag-recomp-server/commit/90204ac051c0e05210b7bb8cfa09d02ead65ce56))
+
+
+### Bug Fixes
+
+* **gameplay:** let vehicles stand at the edge of the world ([#776](https://github.com/tekulvw/mag-recomp-server/issues/776)) ([d5b3f66](https://github.com/tekulvw/mag-recomp-server/commit/d5b3f668aed50f9cda0b7df1ca2811d9a881d0f1))
+* **horizon:** keep one refused reward from blocking the others ([#771](https://github.com/tekulvw/mag-recomp-server/issues/771)) ([706c530](https://github.com/tekulvw/mag-recomp-server/commit/706c53040370ad36ca197878e1962080d93cd647))
+
 ## [1.1.0](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v1.0.3...gameplay-v1.1.0) (2026-12-28)
 
 
