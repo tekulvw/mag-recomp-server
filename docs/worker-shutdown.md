@@ -69,6 +69,12 @@ until the cause is gone, and are lost if the worker stops first. The worker
 shares out the 32 places among the players and matches that wait, so this takes
 32 of them, or nothing else waiting.
 
+**Update Medius before the workers**, or together with them. An older Medius
+stops a list at the first reward it refuses, such as one whose identity does not
+match its admission, and stores nothing after it. A worker that shares out the
+places lists such a reward earlier than one that lists its oldest 32, so with an
+older Medius it can block that world's rewards sooner.
+
 ## Helm values
 
 ```yaml
