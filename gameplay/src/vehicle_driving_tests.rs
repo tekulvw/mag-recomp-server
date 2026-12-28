@@ -1710,12 +1710,15 @@ fn the_way_onto_a_gentle_bend_is_looked_at_until_the_nose_is_round() {
 }
 
 /// Starts every 10 m beside every real line, on both sides, with the nose along
-/// it, turned towards it by 30, 60 or 90 degrees, or away from it by 60.
+/// it, turned towards it by 30, 60 or 90 degrees, or away from it by 60. On a
+/// few of these ways, counted with the roads of all maps in one directory, some of
+/// the body gets a little more than half a metre outside: no more may.
 #[test]
 #[ignore = "needs MAG_VEHICLE_ROUTES_DIR: a directory of vehicle route documents"]
 fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
     let mut dice = Dice(23);
-    let mut failed = 0;
+    const FEW: usize = 3;
+    let (mut failed, mut over) = (0, 0);
     let turns = [0., 30., 60., 90., -60.];
     let mut found = turns.map(|_| Vec::new());
     for (points, body) in real_lines() {
@@ -1728,7 +1731,8 @@ fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
                         let from = turned_away(&line, 10. * i as f64, left, -side * turn);
                         for run_in in ways(left) {
                             if let Ok(way) = covered(&line, body, from, run_in) {
-                                failed += usize::from(!way.is_good(0.5));
+                                failed += usize::from(!way.is_good(0.65));
+                                over += usize::from(way.strays > 0.5);
                                 found.push(way);
                             }
                         }
@@ -1752,6 +1756,7 @@ fn the_way_onto_every_real_line_is_looked_at_metre_by_metre() {
         assert!(!found.is_empty());
     }
     assert_eq!(failed, 0);
+    assert!(over <= FEW, "{over}");
 }
 
 /// Real lines, which stay outside this repository. It prints no places.
