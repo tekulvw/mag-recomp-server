@@ -370,36 +370,13 @@ fn recorder_failure_leaves_hp_credit_and_queue_unchanged_then_retry_is_once() {
 }
 
 #[test]
-fn full_reward_outbox_prevents_hp_or_credit_commit() {
+fn a_full_reward_queue_does_not_stop_a_repair() {
     let mut e = fixture();
-    let before = e.ground_runtime.clone();
-    let recipient = progression::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
-    e.commit_rewards(
-        (0..progression::MAX_PENDING_REWARDS)
-            .map(|i| {
-                recipient.event(
-                    format!("synthetic-ground-pending-{i}"),
-                    progression::RewardKind::EnemyFinished,
-                    1,
-                )
-            })
-            .collect(),
-    );
-    assert_eq!(
-        repair(&mut e, TARGET, 4000, Transport::Tcp).err(),
-        Some("reward_outbox_full")
-    );
-    assert_eq!(e.ground_runtime, before);
-    assert!(e.next_repair.is_empty());
-    assert_eq!(
-        e.active.as_ref().unwrap().repair_credit,
-        repair_rewards::State::default()
-    );
-    e.pending_rewards.clear();
-    e.reward_order.clear();
+    reward_outbox::tests::stall(&mut e, reward_outbox::MAX_PENDING_REWARDS);
     repair(&mut e, TARGET, 4000, Transport::Tcp).unwrap();
     assert_eq!(hp(&e), 508);
-    assert_eq!(e.pending_reward_batch().len(), 1);
+    assert_eq!(e.active.as_ref().unwrap().repair_credit.sequence, 1);
+    assert_eq!(e.pending_rewards.len(), reward_outbox::MAX_PENDING_REWARDS);
 }
 
 pub(crate) fn set_modifier(e: &mut Engine<Vec<u8>>, value: f32) {
@@ -756,47 +733,25 @@ fn acquisition_apc_repair_keeps_existing_authority_and_unsupported_source_fences
 }
 
 #[test]
-fn acquisition_apc_repair_record_and_reward_refusal_are_atomic_then_retry_once() {
-    for refusal in ["record", "outbox"] {
+fn acquisition_apc_repair_record_refusal_is_atomic_and_a_full_reward_queue_is_no_refusal() {
+    for waiting in [0, reward_outbox::MAX_PENDING_REWARDS - 1] {
         let mut e = apc_fixture();
+        reward_outbox::tests::stall(&mut e, waiting);
         let before = e.ground_runtime.clone();
         let log_limit = e.max_log;
-        if refusal == "record" {
-            e.max_log = e.written;
-        } else {
-            let recipient =
-                progression::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
-            e.commit_rewards(
-                (0..progression::MAX_PENDING_REWARDS)
-                    .map(|i| {
-                        recipient.event(
-                            format!("apc-pending-{i}"),
-                            progression::RewardKind::EnemyFinished,
-                            1,
-                        )
-                    })
-                    .collect(),
-            );
-        }
-        let credit_before = e.pending_reward_batch();
+        e.max_log = e.written;
         assert_eq!(
             repair(&mut e, 0x0100_0000, 4000, Transport::Tcp).err(),
-            Some(if refusal == "record" {
-                "log_limit_reached"
-            } else {
-                "reward_outbox_full"
-            })
+            Some("log_limit_reached")
         );
         assert_eq!(e.ground_runtime, before);
-        assert_eq!(e.pending_reward_batch(), credit_before);
+        assert_eq!(e.pending_rewards.len(), waiting);
         assert!(e.next_repair.is_empty());
         let actor = e.active.as_ref().unwrap();
         assert_eq!(actor.repair_credit, repair_rewards::State::default());
         assert!(actor.pending_shared.is_empty());
         e.max_log = log_limit;
         e.failed = false;
-        e.pending_rewards.clear();
-        e.reward_order.clear();
         repair(&mut e, 0x0100_0000, 4000, Transport::Tcp).unwrap();
         assert_eq!(
             e.ground_runtime
@@ -807,7 +762,7 @@ fn acquisition_apc_repair_record_and_reward_refusal_are_atomic_then_retry_once()
                 .health_quarter_points,
             452
         );
-        assert_eq!(e.pending_reward_batch().len(), 1);
+        assert_eq!(e.pending_rewards.len(), waiting + 1);
         assert_eq!(
             e.active.as_ref().unwrap().reward_statistics.get(&35),
             Some(&1)

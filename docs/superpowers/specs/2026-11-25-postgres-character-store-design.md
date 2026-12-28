@@ -63,7 +63,7 @@ average serialized receipt is about 380 bytes. Kills make up most receipts (594 
 
 1. Gameplay creates a reward with a stable `reward_id` for each event: a kill, heal, repair,
    objective or match result. It keeps the reward in an in-memory outbox (`pending_rewards`,
-   at most 256 ordinary rewards plus terminal rewards per admitted human). It sends the outbox
+   at most 32,768 ordinary rewards plus terminal rewards per admitted human). It sends the outbox
    in batches of up to 32 and resends every unacknowledged reward each second.
 2. Medius (`LocalDmeHost.SettleRewardsAsync`) checks each reward against the authenticated
    admission. Under the registry-wide `_progressionGate` it calls
@@ -379,14 +379,18 @@ apply unchanged:
   connections, and the next attempt reaches the new primary. A planned switchover takes a few
   seconds.
 
-One existing limit becomes more relevant. Gameplay's outbox holds at most 256 ordinary pending
-rewards. Once it is full, gameplay refuses new reward-bearing events with `reward_outbox_full`,
-and that refusal applies to the whole combat event. A database outage of more than about a minute
-in a busy match would therefore start refusing kills. The JSON store has the same limit (its
-outage is a full disk or lock), so this design doesn't make it worse. Two things keep outages
-short: two instances and a switchover-first update method. The test plan measures failover time.
-Sizing the outbox to admitted humans is a separate gameplay change, which this design recommends
-before 128- or 256-player lobbies.
+Gameplay keeps rewards until Horizon confirms them, so an outage only makes that queue longer: no
+kill, heal, repair, objective or world tick depends on it (`gameplay/src/reward_outbox.rs`). The
+queue used to hold 256 rewards and refused the whole action beyond that, which a busy match reached
+in about a minute. It now holds 32,768, ten minutes of 32 players who all earn as fast as the
+busiest minute seen on a public server, plus separate room for match results. Beyond that only new
+rewards are lost, never waiting ones. The worker prints `reward_backlog` every 30 seconds while more
+than 256 wait, with the number lost and the age of the oldest, and `reward_backlog_cleared` afterwards. Rewards that were lost
+are still in the event log, in the record of the action that earned them.
+
+After an outage Horizon stores the queue in order, up to 32 rewards a second. The queue lives in the
+worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
+process does not settle what the previous one's players earned (both are logged).
 
 ## Retention
 
