@@ -562,6 +562,21 @@ impl<W: Write> Engine<W> {
         if !drives && squad.leaves.is_none() && self.is_there(crew.vehicle, crew.goal) {
             return self.stay_at_post(crew, looks, now, wall).map(Some);
         }
+        if let Some(squad) = &mut crew.squad
+            && !drives
+            && squad.leaves.is_none()
+            && squad.gunner.is_some()
+        {
+            // It was there, and a player has driven it away with the gunner aboard.
+            // Its crew has nothing more to do with it. The gunner gets out as soon
+            // as it stands, and whoever is to drive it then is called anew.
+            if !self.stands(crew.vehicle, now) {
+                return Ok(Some(true));
+            }
+            squad.leaves = Some("arrived");
+            crew.wanted = false;
+            return self.dismiss_crew(crew, now, wall).map(Some);
+        }
         if !drives
             && let Some(reason) = self.advance_call(crew, now, wall)?
             && let Some(squad) = &mut crew.squad

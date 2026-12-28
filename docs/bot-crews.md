@@ -699,7 +699,8 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   has been nobody to shoot at for 60 seconds, or the squad works on another post. No bot of the squad
   gets into an APC that has arrived to go to the same place again, also not by another road, until a
   player has driven it at least 60 m away, as the crow flies. After that the rules above decide as
-  for any APC that stands. A few metres, or a look at the wheel, change nothing.
+  for any APC that stands. A few metres, or a look at the wheel, change nothing. A gunner who is still
+  aboard rides along and gets out as soon as the APC stands there.
 - **A gunner left alone on the way drives.** If the driver is gone and no other bot is aboard or on
   its way, the gunner takes the wheel after 5 seconds.
 - **The squad's post changes on the way.** Whenever a post changes hands, all squads are given

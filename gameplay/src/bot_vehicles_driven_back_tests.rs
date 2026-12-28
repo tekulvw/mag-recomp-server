@@ -116,6 +116,7 @@ fn bots_may_use_one_that_a_player_has_driven_back_and_left() {
         let (mut engine, bots, now) = taken_there(domination, None);
         let driven = drives_back(&mut engine, 100., now);
         let at = x(&engine, OURS);
+        engine.active.as_mut().unwrap().ground_seat = None;
         walk_to(&mut engine, [at, FLOOR, 105.], driven);
         for (n, &bot) in bots.iter().enumerate() {
             stand(&mut engine, bot, [at + 2. * n as f32, FLOOR, 104.]);
@@ -129,5 +130,77 @@ fn bots_may_use_one_that_a_player_has_driven_back_and_left() {
         assert_eq!(calls(&engine, OURS), 2);
         let call = events(&engine, "called").pop().unwrap();
         assert_eq!(call.get("for_player"), None);
+    }
+}
+
+/// The squad's six have come without a player. All but the gunner are out again.
+fn gunner_stays(domination: bool) -> (World, Vec<u16>, u64) {
+    let (mut engine, bots) = if domination {
+        let (mut engine, bots) = assault(&ROUND_IT);
+        roads(&mut engine, vec![to_capture(), to_line(0, END)]);
+        (engine, bots)
+    } else {
+        landing(&ROUND_IT)
+    };
+    let now = until(&mut engine, START_MS, 30_000, drives(OURS));
+    let now = until(&mut engine, now, 30_000, |engine| !drives(OURS)(engine));
+    assert_eq!(states(&engine).last().unwrap(), "ended arrived");
+    let now = until(&mut engine, now, 2000, has(1));
+    assert_eq!(seats(&engine, OURS)[0].0, GUN);
+    join(&mut engine, SQUAD);
+    (engine, bots, now)
+}
+
+#[test]
+fn the_crew_that_has_arrived_does_not_come_back_with_its_gunner() {
+    for (domination, after, stays) in [
+        (false, 1000, true),
+        (false, 1000, false),
+        (false, 20_000, true),
+        (true, 20_000, false),
+    ] {
+        let what = format!("{domination} {after} {stays}");
+        let (mut engine, bots, now) = gunner_stays(domination);
+        run(&mut engine, now, now + after, |_, _| {});
+        player_takes_wheel(&mut engine, OURS, now + after);
+        let driven = drives_off(&mut engine, OURS, -100., now + after + 100);
+        // The gunner rides along until the APC stands.
+        assert!(has(1)(&engine), "{what}");
+        let at = x(&engine, OURS);
+        for (&bot, (_, from, z)) in bots.iter().zip(ROUND_IT) {
+            if engine.bot_registry.bots[&bot].seat.is_none() {
+                stand(&mut engine, bot, [at + from - START, FLOOR, z]);
+            }
+        }
+        if stays {
+            sit(&mut engine, BACK);
+        } else {
+            engine.active.as_mut().unwrap().ground_seat = None;
+            walk_to(&mut engine, [at - 45., FLOOR, LINE_Z], driven);
+        }
+        let now = until(&mut engine, driven, 5000, |engine| {
+            !over(engine, OURS).is_empty()
+        });
+        assert_eq!(over(&engine, OURS), ["arrived"], "{what}");
+        assert!(has(0)(&engine));
+        // From here on it is like any other that stands there.
+        let now = until(&mut engine, now, 40_000, drives(OURS));
+        assert_eq!(calls(&engine, OURS), 2, "{what}");
+        if stays {
+            assert!(now - driven >= 20_000, "{what}: {}", now - driven);
+        }
+        let now = until(&mut engine, now, 60_000, |engine| !drives(OURS)(engine));
+        assert_eq!(states(&engine).last().unwrap(), "ended arrived");
+        let now = until(&mut engine, now, 2000, has(1));
+        // With a player aboard it leaves the gun to them and sits in the back.
+        let (_, gunner) = seats(&engine, OURS)[0];
+        run(&mut engine, now, now + 57_000, |engine, ms| {
+            let [(seat, bot)] = seats(engine, OURS)[..] else {
+                panic!("{what} {ms}: {:#?}", rows(engine))
+            };
+            assert!(bot == gunner && seat != WHEEL, "{what} {ms}: {seat}");
+            assert!(stays || seat == GUN, "{what} {ms}: {seat}");
+        });
+        until(&mut engine, now + 57_000, 4000, has(0));
     }
 }
