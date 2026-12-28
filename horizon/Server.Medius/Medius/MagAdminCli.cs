@@ -31,7 +31,10 @@ namespace Server.Medius
         [--apply]                            lowest free slot, with everything it had, and its old name if
                                              that is still free.
   character purge <account> <name>           Remove a deleted character for good (its progression, history
-        [--apply]                            and kits). Live characters are refused.
+        [--apply]                            and kits). Live characters are refused, and so are those
+                                             deleted less than an hour ago: rewards they earned may still
+                                             arrive, and nothing can store them after the purge. Purge only
+                                             while no gameplay worker reports a reward_backlog.
 
   A <character> is an account with one character, an account with --slot N (0 to 2), or a character
   name. Accounts have up to three character slots. A character the player deletes in game keeps its

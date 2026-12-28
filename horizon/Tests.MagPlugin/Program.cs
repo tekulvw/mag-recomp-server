@@ -86,9 +86,11 @@ Test("reward owners of an abandoned release are forgotten", RewardOwnerChecks.Ab
 Test("reward owners in a registry world with a party", RewardOwnerChecks.Registry);
 Test("reward owners that are unknown hold up no other reward", RewardOwnerChecks.UnknownOwners);
 Test("reward backlog drains without a pause between full lists", RewardDrainChecks.Backlog);
-Test("reward backlog keeps the pause after a refusal or a failed store", RewardDrainChecks.Pauses);
+Test("reward backlog keeps the pause after a failure or without progress", RewardDrainChecks.Pauses);
 Test("rewards refused for good hold up only their own character's match", RewardRefusalChecks.Never);
 Test("rewards refused for now are stored later in their order", RewardRefusalChecks.NotNow);
+Test("rewards refused by a store with an older worker hold up only their match", RewardRefusalChecks.OlderWorker);
+Test("postgres: a stored receipt that cannot be read holds up only its match", RewardRefusalChecks.UnreadableReceipt);
 Test("reward backlog drains past refused rewards", RewardRefusalChecks.Drain);
 Test("refused rewards that fill the worker's list are named", RewardRefusalChecks.FullList);
 Test("faction cohort formation while previous results are connected", LeadershipProgressionChecks.IndependentFactionCohortFormation);

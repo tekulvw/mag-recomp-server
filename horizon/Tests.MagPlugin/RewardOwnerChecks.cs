@@ -94,10 +94,11 @@ internal static partial class LeadershipProgressionChecks
     }
 
     static void WithRewardOutbox(Func<LocalDmeHost, FixtureBridge, RewardOutbox, LocalCharacterStore, Task> test, string[] capabilities = null,
-        ICharacterStoreCommitter committer = null) => WithDirectory(directory =>
+        ICharacterStoreCommitter committer = null, PostgresCharacterDatabase database = null) => WithDirectory(directory =>
     {
-        var store = new LocalCharacterStore(Path.Combine(directory, "characters.json"), committer ?? new AtomicCharacterStoreCommitter())
-            { ProgressionCatalog = Load(directory, LegacyCatalog()) };
+        var store = database != null ? LocalCharacterStore.ForPostgres(database) :
+            new LocalCharacterStore(Path.Combine(directory, "characters.json"), committer ?? new AtomicCharacterStoreCommitter());
+        store.ProgressionCatalog = Load(directory, LegacyCatalog());
         Create(store, "alpha", "Alpha");
         Create(store, "bravo", "Bravo");
         Run().GetAwaiter().GetResult();
