@@ -82,8 +82,10 @@ files directly inside count towards the cap from startup and are deleted before
 any segment of this run, oldest first, so the end of the previous run is kept as
 long as it fits. Retention does not apply to them. Emptied run directories are
 removed; symbolic links are not followed, and nothing else is touched. The prefix
-must end in the start of a directory name, not in `/`. Whatever cannot be read is
-reported as `log_earlier_run_skipped` and left alone. Do not point it at the
+must end in the start of a directory name, not in `/`. Whatever cannot be read,
+including a missing parent directory of the prefix, is reported on stderr as
+`log_earlier_run_skipped` and left alone. Skipped files are not counted, so the
+volume can then hold more than the cap. Do not point the prefix at the
 directories of another running worker.
 
 A closed segment that cannot be deleted, by retention or by the cap, never stops
