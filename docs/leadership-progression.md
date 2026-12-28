@@ -50,7 +50,7 @@ does not invent their independent advancement or mutation rules.
 
 The retail lobby sends the player's volunteer preference as plugin message
 `0x0243`: the type followed by one byte of squad/platoon/OIC bits (1/2/4), with
-no header and no reply. The client sends it and then its join request without
+no header; a v1.0 session gets no reply. The client sends it and then its join request without
 waiting, so the MLS session commits the byte to the saved record's nominations
 before it handles the join, and that admission carries it. The bits are stored
 as sent; gameplay masks them by leadership level at admission and elects among

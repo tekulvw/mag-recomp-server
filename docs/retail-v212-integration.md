@@ -198,6 +198,12 @@ respec is refused (no skill catalog); the character profile allows it. Loadout
 delete is refused without a gameplay lobby's layout capability, exactly as 1740
 would.
 
+A saved nomination is answered with the character's record (`0267`), which 1740
+sessions do not get. The client compares a new choice with the nominations in the
+record it holds, sends nothing when they agree, and never changes that record itself.
+Without the answer a player who withdraws and volunteers again stays withdrawn.
+The client's own nominations result (`025C`) changes no record, so it is not sent.
+
 ## Optional incoming payload capture
 
 `MAG_V212_PAYLOAD_CAPTURE_DIR=<dir>` records the client messages that sessions
