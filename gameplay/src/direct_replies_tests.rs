@@ -346,3 +346,296 @@ fn one_large_message_still_leaves_a_waiting_queue() {
         "shared_reply_budget_exceeded"
     );
 }
+
+/// `id` sends `wire` through the bridge, as Horizon passes it on.
+fn send(engine: &mut Engine<Vec<u8>>, id: &str, wire: &[u8], now: Duration) -> Response {
+    let actor = person(engine, id);
+    let (world_id, player_id) = (actor.reservation.world, actor.reservation.player);
+    let reply = engine.handle(
+        Request::Event {
+            v: BRIDGE_VERSION,
+            request_id: "synthetic-event".into(),
+            reservation_id: id.into(),
+            world_id,
+            player_id,
+            transport: Transport::Udp,
+            direction: Direction::ClientToServer,
+            rt_type: 0x3d,
+            plugin_id: Some(1),
+            payload_hex: protocol::encode_hex(wire),
+        },
+        now,
+        1,
+    );
+    assert!(reply.ok, "{:?}", reply.error);
+    reply
+}
+fn time_request(engine: &Engine<Vec<u8>>) -> Vec<u8> {
+    let mut wire = engine
+        .wire_profile
+        .wire_message_type(0x000a)
+        .to_be_bytes()
+        .to_vec();
+    wire.extend(77u32.to_be_bytes());
+    wire
+}
+const PING: [u8; 6] = [0x02, 0x08, 0, 0, 0, 77];
+/// An owner update that moves nothing and asks for `nak` again (0: nothing).
+fn owner_update(engine: &Engine<Vec<u8>>, id: &str, nak: u32, now: Duration) -> Vec<u8> {
+    replication::ObjectUpdate {
+        header: replication::UpdateHeader {
+            sequence: person(engine, id).latest_owner_sequence + 1,
+            nak_sequence: nak,
+            client_index: 0,
+            object_type_mask: 0,
+            timestamp_ms: now.as_millis() as u32,
+        },
+        wire: &[],
+    }
+    .encode_empty_with_profile(engine.wire_profile)
+    .unwrap()
+}
+#[test]
+fn time_and_ping_answers_go_out_at_once_while_rows_wait() {
+    for ticking in [false, true] {
+        let mut engine = crowd(32, 30);
+        engine.world_tick_enabled = ticking;
+        let direct = blast(&mut engine, &(64..94).collect::<Vec<_>>());
+        engine.drain_world_frame(direct, 1).unwrap();
+        let id = "synthetic-crowd-0009";
+        assert!(person(&engine, id).pending_direct.len() > 20);
+        for (request, answer) in [
+            (
+                time_request(&engine),
+                engine.wire_profile.wire_message_type(0x000b),
+            ),
+            (PING.to_vec(), 0x0209),
+        ] {
+            let reply = send(&mut engine, id, &request, NOW);
+            let answer = protocol::encode_hex(&answer.to_be_bytes());
+            assert_eq!(reply.messages[0].reservation_id, id);
+            assert!(reply.messages[0].payload_hex.starts_with(&answer));
+            let own: Vec<_> = reply
+                .messages
+                .iter()
+                .filter(|m| m.reservation_id == id && !m.payload_hex.starts_with("0204"))
+                .collect();
+            assert_eq!(own.len(), 1, "nothing else goes ahead");
+        }
+        assert!(person(&engine, id).pending_direct.iter().all(|wire| {
+            wire.starts_with(&[2, 4]) // rows only: no answer was queued
+        }));
+    }
+}
+
+#[test]
+fn between_ticks_event_replies_never_carry_what_waits_for_a_frame() {
+    for per_recipient in [false, true] {
+        let mut engine = crowd(32, 30);
+        engine.per_recipient_reply_budget = per_recipient;
+        engine.enable_world_ticks();
+        let direct = blast(&mut engine, &(64..84).collect::<Vec<_>>());
+        let mut owed = sort(&direct);
+        let mut frames = engine.drain_world_frame(direct, 1).unwrap();
+        // Five players send events, among them a hit that makes new rows.
+        let mut late = Vec::new();
+        for (step, player) in [0, 2, 3, 4, 5].into_iter().enumerate() {
+            let id = people(&engine)
+                .find(|a| a.reservation.player == player)
+                .map(|a| a.reservation.id.clone())
+                .unwrap();
+            let now = NOW + Duration::from_millis(step as u64);
+            let wire = owner_update(&engine, &id, 0, now);
+            let before = waiting(&engine);
+            let reply = send(&mut engine, &id, &wire, now);
+            within_horizon(&engine, &reply.messages);
+            assert!(rows(&sort(&reply.messages)).values().all(Vec::is_empty));
+            assert_eq!(waiting(&engine), before);
+            // One more death, made by an event: its rows join the queue.
+            let more = blast(&mut engine, &[84 + step as u16]);
+            late.extend(more.clone());
+            let reply = engine.drain_shared(more, 1).unwrap();
+            within_horizon(&engine, &reply);
+            assert!(rows(&sort(&reply)).values().all(Vec::is_empty));
+        }
+        for (id, wires) in sort(&late) {
+            owed.get_mut(&id).unwrap().extend(wires);
+        }
+        let mut now = NOW;
+        while waiting(&engine) > 0 {
+            now += world_tick::WORLD_TICK_INTERVAL;
+            let frame = engine.tick_world(now, 1, "synthetic-tick".into());
+            assert!(frame.ok, "{:?}", frame.error);
+            within_horizon(&engine, &frame.messages);
+            frames.extend(frame.messages);
+        }
+        // The bots' own scoreboard rows may follow; the waiting ones come first.
+        for (id, sent) in rows(&sort(&frames)) {
+            assert_eq!(sent[..25], owed[&id][..], "{id}");
+        }
+    }
+}
+
+/// A grenade kill that `victim`'s next owner update applies.
+fn queue_kill(engine: &mut Engine<Vec<u8>>, victim: &str, attacker: u16) {
+    let actor = engine
+        .active
+        .iter_mut()
+        .chain(engine.peers.values_mut())
+        .find(|a| a.reservation.id == victim)
+        .unwrap();
+    let damage = PendingDamage {
+        target_character_id: 0x0380_0000 | u32::from(actor.reservation.player),
+        target_reservation_id: Some(victim.into()),
+        id: format!("synthetic-grenade-{victim}"),
+        generation: actor.life.damage_health().unwrap().0,
+        source: PendingDamageSource::Other,
+        damage: damage::ResolvedDamage {
+            amount_hp: 1000.,
+            kind: damage::DamageKind::Explosive,
+            kinetic_response: true,
+            location: 3,
+            attacker_id: 0x0380_0000 | u32::from(attacker),
+            source_object_id: 0x1080_0001,
+            user_data: 1,
+        },
+    };
+    actor.grenade_damage.push_back(damage);
+}
+
+#[test]
+fn deaths_that_overflow_the_victims_own_event_replies_reach_everyone_once_in_order() {
+    // One death makes 41 direct messages; a small world's reply takes 32.
+    let mut engine = crowd(40, 0);
+    engine.maximum_players = 8;
+    engine.enable_world_ticks();
+    let mut now = NOW;
+    for player in 10..16u16 {
+        now += Duration::from_millis(5);
+        let victim = people(&engine)
+            .find(|a| a.reservation.player == player)
+            .map(|a| a.reservation.id.clone())
+            .unwrap();
+        queue_kill(&mut engine, &victim, 0);
+        let wire = owner_update(&engine, &victim, 0, now);
+        let before = waiting(&engine);
+        let reply = send(&mut engine, &victim, &wire, now);
+        within_horizon(&engine, &reply.messages);
+        assert!(waiting(&engine) >= before + 41);
+        assert!(rows(&sort(&reply.messages)).values().all(Vec::is_empty));
+    }
+    let owed: BTreeMap<_, Vec<_>> = people(&engine)
+        .map(|a| {
+            let wires = a.pending_direct.iter().map(|w| protocol::encode_hex(w));
+            (a.reservation.id.clone(), wires.collect())
+        })
+        .collect();
+    let mut frames = Vec::new();
+    while waiting(&engine) > 0 {
+        now += world_tick::WORLD_TICK_INTERVAL;
+        let frame = engine.tick_world(now, 1, "synthetic-tick".into());
+        assert!(frame.ok, "{:?}", frame.error);
+        within_horizon(&engine, &frame.messages);
+        frames.extend(frame.messages);
+    }
+    let sent = sort(&frames);
+    assert_eq!(owed.len(), 40);
+    for (id, owed) in owed {
+        assert!(owed.len() >= 6, "{id}");
+        assert_eq!(sent[&id][..owed.len()], owed[..], "{id}");
+    }
+}
+
+#[test]
+fn waiting_updates_keep_their_sequences_before_frames_and_resends() {
+    for hold in [None, Some("off"), Some("gamestate-then-enter")] {
+        let mut engine = crowd(32, 9);
+        engine.enable_world_ticks();
+        let id = "synthetic-crowd-0009";
+        // Three updates for one player, numbered and kept for resends when
+        // they are made, like a seat, a respawn and a correction.
+        let mut direct = blast(&mut engine, &(64..73).collect::<Vec<_>>());
+        let profile = engine.wire_profile;
+        let first = person(&engine, id).next_sequence().unwrap();
+        for _ in 0..3 {
+            let actor = engine.peers.get_mut(id).unwrap();
+            let wire = replication::ObjectUpdate {
+                header: replication::UpdateHeader {
+                    sequence: actor.next_sequence().unwrap(),
+                    nak_sequence: 0,
+                    client_index: 0,
+                    object_type_mask: 0,
+                    timestamp_ms: 1000,
+                },
+                wire: &[],
+            }
+            .encode_empty_with_profile(profile)
+            .unwrap();
+            actor.remember(wire.clone()).unwrap();
+            let mut message = reward_row(actor);
+            message.payload_hex = protocol::encode_hex(&wire);
+            direct.push(message);
+        }
+        let frame = engine.drain_world_frame(direct, 1).unwrap();
+        assert!(person(&engine, id).pending_direct.len() >= 3);
+        assert!(!person(&engine, id).pending_shared.is_empty());
+        // The client asks for the first of them, which it cannot have yet.
+        let nak = owner_update(&engine, id, first, NOW);
+        let asked = send(&mut engine, id, &nak, NOW);
+        assert!(!sort(&asked.messages).contains_key(id), "the resend waits");
+        if let Some(mode) = hold {
+            use crate::protocol_v212::{OptIn, hold::Holds, live};
+            let config = live::LiveConfig::default()
+                .with_hold(Some(mode), None)
+                .unwrap();
+            engine.v212_holds = Some(Holds::new(config.hold));
+            engine.v212 = Some(live::Dialect::new(
+                OptIn::from_value(Some("1")).unwrap(),
+                config,
+            ));
+        }
+        let mut sent = sort(&frame).remove(id).unwrap_or_default();
+        let mut now = NOW;
+        for step in 0..60 {
+            now += world_tick::WORLD_TICK_INTERVAL;
+            let frame = engine.tick_world(now, 1, "synthetic-tick".into());
+            assert!(frame.ok, "{:?}", frame.error);
+            if hold == Some("gamestate-then-enter") && step < 20 {
+                assert!(frame.messages.is_empty(), "held until the client entered");
+            }
+            sent.extend(sort(&frame.messages).remove(id).unwrap_or_default());
+            if step == 20
+                && let Some(holds) = engine.v212_holds.as_mut()
+            {
+                holds.entered(id);
+            }
+        }
+        let sequences: Vec<_> = sent
+            .iter()
+            .filter(|wire| wire.starts_with("0008"))
+            .map(|wire| {
+                crate::protocol_v212::live::update_sequences(&protocol::decode_hex(wire))
+                    .expect("an update")
+                    .0
+            })
+            .collect();
+        // The three, the resend, then the frames.
+        assert_eq!(sequences[..4], [first, first + 1, first + 2, first]);
+        assert!(sequences.len() > 5, "{hold:?}: {sequences:?}");
+        assert!(sequences[4..].iter().zip(first + 3..).all(|(a, b)| *a == b));
+    }
+}
+
+#[test]
+fn messages_for_nobody_are_dropped_with_a_record() {
+    let mut engine = crowd(32, 5);
+    let mut direct = blast(&mut engine, &[64, 65, 66, 67, 68]);
+    let mut lost = direct[0].clone();
+    lost.reservation_id = "synthetic-nobody".into();
+    direct.push(lost);
+    let (sent, _) = deliver(&mut engine, direct);
+    assert!(!sent.contains_key("synthetic-nobody"));
+    let dropped = records(&engine, "direct_replies_without_recipient");
+    assert_eq!(dropped.len(), 1);
+    assert_eq!(dropped[0]["reservation_ids"], json!(["synthetic-nobody"]));
+}

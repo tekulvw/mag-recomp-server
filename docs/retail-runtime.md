@@ -108,7 +108,9 @@ and control requests 2 seconds, and Medius ends the world stream only after 12
 seconds without a frame (gameplay sends a heartbeat every second and ends a
 subscription after 10 silent seconds). A recipient whose reliable shared or
 notification queue exceeds 512 entries is evicted with
-`replication_backlog_released`, which records both queue lengths.
+`replication_backlog_released`, which records the lengths
+of all three queues: shared, notifications and waiting direct messages (see
+[bridge-reply-budget.md](bridge-reply-budget.md)).
 
 ### Resuming the world stream (`world_stream_resume_v1`)
 

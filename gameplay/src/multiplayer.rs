@@ -1430,9 +1430,27 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// The rest of an event reply. With a world tick, waiting direct messages
+    /// stay for its frames (`direct_replies`).
     pub(super) fn drain_shared(
         &mut self,
         messages: Vec<OutboundMessage>,
+        wall: u64,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.drain_reply(messages, !self.world_tick_enabled, wall)
+    }
+    /// The rest of a world frame.
+    pub(super) fn drain_world_frame(
+        &mut self,
+        messages: Vec<OutboundMessage>,
+        wall: u64,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.drain_reply(messages, true, wall)
+    }
+    fn drain_reply(
+        &mut self,
+        messages: Vec<OutboundMessage>,
+        carries_waiting: bool,
         wall: u64,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
         let mut messages = self.admit_direct(messages, wall)?;
@@ -1456,14 +1474,16 @@ impl<W: Write> Engine<W> {
             .values()
             .chain(self.active.iter())
             .filter(|a| {
-                !a.pending_direct.is_empty()
-                    || gate.admits(a)
-                        && (!a.pending_shared.is_empty()
-                            || self
-                                .bot_registry
-                                .stats_publication
-                                .pending(a, &self.bot_registry.bots)
-                            || self.human_assists_pending(a))
+                if !a.pending_direct.is_empty() {
+                    return carries_waiting;
+                }
+                gate.admits(a)
+                    && (!a.pending_shared.is_empty()
+                        || self
+                            .bot_registry
+                            .stats_publication
+                            .pending(a, &self.bot_registry.bots)
+                        || self.human_assists_pending(a))
             })
             .collect();
         ready.sort_unstable_by_key(|a| a.reservation.player);

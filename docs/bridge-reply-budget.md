@@ -40,13 +40,25 @@ players leaving the map together makes more.
 
 Direct messages of one reply that exceed the legacy bound (128 messages, or
 32 in a small world, and 24,000 bytes) wait in their recipients' queues. They
-leave from the same reply on, within the ordinary budget: up to 16 per
-recipient and reply with `--per-recipient-reply-budget`, otherwise an equal
-share of 128. A recipient gets no newer message or shared frame before its
-waiting ones, so its order does not change. The deaths themselves are applied
-once, in their own tick.
+leave in world frames, from the same one on, within the ordinary budget: up to
+16 per recipient and frame with `--per-recipient-reply-budget`, otherwise an
+equal share of 128. The deaths themselves are applied once, in their own tick.
 
-The event log names each overflow (`direct_replies_deferred`). At most 2,048
+A recipient gets no newer row, update or notice before its waiting ones, so its
+order does not change. Only answers about the moment go ahead: time and ping
+answers, which would set the client's clock or latency wrong if they waited,
+and on the results screen the updates a client asks for again, which carry
+their sequence number.
+
+Event replies do not carry waiting messages, because Horizon reads them from
+another connection than world frames and may route the two in either order. A
+scoreboard row holds a total and no sequence number, so an older one arriving
+last would leave the scoreboard wrong until the next change. (A world without
+a tick has event replies only and uses those.)
+
+The event log names each overflow (`direct_replies_deferred`), and messages of
+one that are for nobody in the world any more
+(`direct_replies_without_recipient`). At most 2,048
 messages wait for one player, far more than one death of every character in a
 world makes. A player who reaches that is released like one whose shared
 queue is full, after a `direct_replies_full` record.

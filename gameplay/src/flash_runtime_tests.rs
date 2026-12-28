@@ -604,7 +604,7 @@ fn crowd_fixture(players: u16) -> Engine<Vec<u8>> {
 }
 
 #[test]
-fn flash_mixed_direct_batch_overflow_waits_for_the_next_replies_and_commits_once() {
+fn flash_mixed_direct_batch_overflow_waits_for_the_next_frames_and_commits_once() {
     // Deliberately lower only the prepared test roster's reply tier to force
     // count pressure through the real event path. This is synthetic pressure,
     // not an admission claim for an eight-player match with 43 actors.
@@ -628,8 +628,10 @@ fn flash_mixed_direct_batch_overflow_waits_for_the_next_replies_and_commits_once
     assert!((0..3).all(|slot| source.projectiles.get(slot).unwrap().completed));
     assert!(source.objective_delta.is_some());
     let committed = (source.latest_owner_sequence, source.grenade_remaining);
+    // The world has its own tick, so they leave in its frames.
+    assert!(blind(&messages).is_empty());
     for _ in 0..200 {
-        let reply = engine.drain_shared(Vec::new(), 1).unwrap();
+        let reply = engine.drain_world_frame(Vec::new(), 1).unwrap();
         assert!(reply.len() <= 32);
         messages.extend(reply);
     }

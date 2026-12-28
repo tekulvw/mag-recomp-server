@@ -9,10 +9,18 @@
 //! the same tick makes more.
 //!
 //! When a reply's direct messages do not fit, all of them wait in their
-//! recipients' queues, and `drain_shared` sends them, from the same reply on,
-//! as part of the ordinary reply budget. Until a player has received its
-//! waiting messages it gets no newer direct message, shared frame or match
-//! notice, so its order stays the one of a reply that fitted. What caused the
+//! recipients' queues and leave as part of the ordinary reply budget. Until a
+//! player has received its waiting messages it gets no newer direct message,
+//! shared frame or match notice, so its order stays the one of a reply that
+//! fitted. Only answers that are about the moment overtake them: time and ping
+//! answers always, and on the results screen also the resends a client asks
+//! for, which it has a sequence number to sort by.
+//!
+//! In a world with its own tick, waiting messages leave in world frames only.
+//! World frames and event replies reach Horizon over different connections,
+//! which route independently. A row has no sequence number, so an older one in
+//! another player's event reply could arrive after a newer one in a frame, and
+//! the scoreboard would stay wrong until the next change. What caused the
 //! messages is committed once, in the tick that made them; only the delivery
 //! takes longer. A queue leaves with its player and never reaches the next
 //! occupant of the slot. A finished match's players keep theirs
@@ -26,6 +34,16 @@ use std::collections::BTreeSet;
 /// player who reaches it is released as `replication_backlogged`, like one
 /// whose shared queue is full.
 pub(crate) const MAX_WAITING: usize = 2048;
+
+/// The client sets its clock by a time answer and its latency by a ping
+/// answer. Either is wrong by as long as it waits, and neither depends on
+/// anything sent before it.
+fn overtakes(profile: crate::wire_profile::WireProfile, payload_hex: &str) -> bool {
+    let wire = payload_hex
+        .get(..4)
+        .and_then(|digits| u16::from_str_radix(digits, 16).ok());
+    wire == Some(profile.wire_message_type(0x000b)) || wire == Some(0x0209)
+}
 
 /// Refuses a message that no reply can ever carry.
 pub(crate) fn check_sizes(messages: &[OutboundMessage]) -> Result<(), &'static str> {
@@ -82,7 +100,13 @@ impl<W: Write> Engine<W> {
         }
         let mut now = Vec::new();
         let mut full = BTreeSet::new();
+        let mut unknown = BTreeSet::new();
+        let profile = self.wire_profile;
         for message in messages {
+            if overtakes(profile, &message.payload_hex) {
+                now.push(message);
+                continue;
+            }
             match self.direct_recipient(&message.reservation_id) {
                 Some(actor) if !fits || !actor.pending_direct.is_empty() => {
                     if actor.pending_direct.len() < MAX_WAITING {
@@ -95,7 +119,9 @@ impl<W: Write> Engine<W> {
                     }
                 }
                 // Nobody by that name any more: Horizon has no recipient either.
-                None if !fits => {}
+                None if !fits => {
+                    unknown.insert(message.reservation_id);
+                }
                 _ => now.push(message),
             }
         }
@@ -103,6 +129,12 @@ impl<W: Write> Engine<W> {
             self.record(
                 json!({"op":"direct_replies_full","reservation_ids":full,
                     "queue_bound":MAX_WAITING}),
+                wall,
+            )?;
+        }
+        if !unknown.is_empty() {
+            self.record(
+                json!({"op":"direct_replies_without_recipient","reservation_ids":unknown}),
                 wall,
             )?;
         }

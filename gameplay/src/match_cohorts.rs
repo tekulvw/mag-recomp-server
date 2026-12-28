@@ -356,7 +356,13 @@ impl<W: Write> Engine<W> {
             // heads untouched once the combined bridge budget is consumed.
             let mut planned = Vec::new();
             let mut size: usize = messages.iter().map(|m| m.payload_hex.len() / 2).sum();
-            let mut actors: Vec<_> = c.actors.values().filter(|a| a.ready_for_updates).collect();
+            // One that never became ready takes no frames or results, but what
+            // waited for it when the match ended still goes out, as live.
+            let mut actors: Vec<_> = c
+                .actors
+                .values()
+                .filter(|a| a.ready_for_updates || !a.pending_direct.is_empty())
+                .collect();
             actors.sort_unstable_by_key(|a| a.reservation.player.wrapping_sub(c.cursor));
             for a in actors {
                 let mut sequence = a.next_sequence()?;
@@ -366,7 +372,8 @@ impl<W: Write> Engine<W> {
                     match_flow::Publication::Application(w) => (w, false, Queue::Notices),
                     match_flow::Publication::Replication(w) => (w, true, Queue::Notices),
                 });
-                for (source, replicated, queue) in direct.chain(shared).chain(notices) {
+                let ready = shared.chain(notices).filter(|_| a.ready_for_updates);
+                for (source, replicated, queue) in direct.chain(ready) {
                     let wire = if replicated {
                         replication::multiplayer::for_recipient_with_profile(
                             source, sequence, c.profile,
