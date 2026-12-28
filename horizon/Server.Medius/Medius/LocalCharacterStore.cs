@@ -229,8 +229,8 @@ namespace Server.Medius
     {
         public bool Refusal { get; internal set; }
         public bool Applied { get; internal set; }
-        /// <summary>A refusal word (<c>account-not-found</c>, <c>character-not-deleted</c>, <c>ambiguous-character</c>,
-        /// <c>character-slots-full</c>, <c>backup-directory-required</c>), or <c>dry-run</c> / <c>applied</c>.</summary>
+        /// <summary>A refusal word (<c>account-not-found</c>, <c>character-not-deleted</c>, <c>character-recently-deleted</c>,
+        /// <c>ambiguous-character</c>, <c>character-slots-full</c>, <c>backup-directory-required</c>), or <c>dry-run</c> / <c>applied</c>.</summary>
         public string Reason { get; internal set; }
         public string Account { get; internal set; }
         public uint CharacterId { get; internal set; }
@@ -1014,9 +1014,13 @@ namespace Server.Medius
             change.Applied = true; change.Reason = "applied";
             return change;
         }
+        /// <summary>How long a deleted character stays before it can be purged. A deleted character still takes the
+        /// rewards it earned, and no reward can be stored once its character is gone.</summary>
+        public static readonly TimeSpan PurgeableAfter = TimeSpan.FromHours(1);
         /// <summary>
         /// Operator maintenance: remove a deleted character for good, with its kits, match rows, reward
-        /// receipts and match history. <paramref name="name"/> is its moved-aside name or the one it had. Only a deleted character can be purged. Dry
+        /// receipts and match history. <paramref name="name"/> is its moved-aside name or the one it had. Only a
+        /// character that was deleted at least <see cref="PurgeableAfter"/> ago can be purged. Dry
         /// run unless <paramref name="apply"/>; an applied purge keeps the character's last state in its
         /// journal (mag.admin_changes, or the copy of the JSON store in <paramref name="backupDirectory"/>).
         /// The account's voice sanctions stay: they belong to the account, not to a character.
@@ -1028,6 +1032,8 @@ namespace Server.Medius
             var document = session.Document;
             var (character, refusal) = DeletedCharacter(document, account, name);
             if (refusal != null) return AdminCharacterChange.Refused(refusal, account, name);
+            if (Clock().ToUnixTimeSeconds() - character.DeletedAt < (long)PurgeableAfter.TotalSeconds)
+                return AdminCharacterChange.Refused("character-recently-deleted", account, character.Name);
             var change = new AdminCharacterChange { Account = account, CharacterId = character.Id, Name = character.OriginalName ?? character.Name,
                 PreviousName = character.Name, Level = character.ToRecord().Level, Slot = character.Slot, DeletedAt = character.DeletedAt, Reason = "dry-run" };
             if (!apply) return change;

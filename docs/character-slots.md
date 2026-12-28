@@ -71,7 +71,8 @@ misclick or a stolen account should not destroy a high-level character for good.
   holds it now; otherwise it keeps the moved-aside name, which the client logs in with just as
   well. Restore is refused while all three slots hold live characters.
 - `mag-admin character purge <account> <name>` removes a deleted character for good, with its
-  kits, match rows, receipts and match history. Only deleted characters can be purged.
+  kits, match rows, receipts and match history. Only characters
+  deleted at least an hour ago can be purged, because rewards they earned may still arrive.
 
 With the PostgreSQL store every deletion, restore and purge is journalled in `mag.admin_changes`
 with the character row before and after it.

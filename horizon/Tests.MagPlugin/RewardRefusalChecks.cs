@@ -1,0 +1,310 @@
+using System.Collections;
+using System.Text.Json.Nodes;
+using DotNetty.Common.Internal.Logging;
+using Microsoft.Extensions.Logging;
+using RT.Models.MAG;
+using Server.Medius;
+
+// A reward the lobby cannot store stays with the worker and is offered again and again. It may hold up the
+// later rewards of its own character, whose order counts, but nobody else's. Only a failing database stops
+// a whole list.
+static class RewardRefusalChecks
+{
+    public static void Never() => LeadershipProgressionChecks.RewardsRefusedForGoodHoldOneCharacter();
+    public static void NotNow() => LeadershipProgressionChecks.RewardsRefusedForNowAreStoredLater();
+    public static void Drain() => LeadershipProgressionChecks.RewardBacklogDrainsPastRefusedRewards();
+    public static void FullList() => LeadershipProgressionChecks.RefusedRewardsThatFillTheListAreNamed();
+}
+
+internal static partial class LeadershipProgressionChecks
+{
+    /// <summary>The error lines about rewards, and only those logged as errors.</summary>
+    sealed class ErrorLog : ILoggerProvider, ILogger
+    {
+        readonly List<string> _lines = new();
+        public bool Enabled = true;
+        public string[] Rewards { get { lock (_lines) return _lines.Where(line => line.StartsWith("Gameplay reward")).ToArray(); } }
+        public ILogger CreateLogger(string categoryName) => this;
+        public IDisposable BeginScope<TState>(TState state) => null;
+        public bool IsEnabled(LogLevel logLevel) => Enabled && logLevel >= LogLevel.Error;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception exception, Func<TState, Exception, string> formatter)
+        { if (IsEnabled(logLevel)) lock (_lines) _lines.Add(formatter(state, exception)); }
+        public void Dispose() { }
+    }
+
+    /// <summary>A store file whose commits fail when they would add a receipt that <see cref="Fails"/> picks.</summary>
+    sealed class FailingCommitter : ICharacterStoreCommitter
+    {
+        readonly AtomicCharacterStoreCommitter _inner = new();
+        public volatile Func<string, Exception> Fails;
+        /// <summary>The change is written all the same, but its commit is reported as failed.</summary>
+        public volatile bool Writes;
+        public void WriteAtomically(string path, byte[] contents)
+        {
+            var failure = Fails?.Invoke(System.Text.Encoding.UTF8.GetString(contents));
+            if (failure == null || Writes) _inner.WriteAtomically(path, contents);
+            if (failure != null) throw failure;
+        }
+    }
+
+    static Exception StoreConflict() => (Exception)Activator.CreateInstance(
+        typeof(LocalCharacterStore).Assembly.GetType("Server.Medius.CharacterStoreConflictException")!, "Synthetic conflict", null)!;
+
+    static LocalCharacterStore HostStore(LocalDmeHost host) =>
+        (LocalCharacterStore)typeof(LocalDmeHost).GetField("_store", HostInternals)!.GetValue(host)!;
+    static string StorePath(LocalCharacterStore store) =>
+        (string)typeof(LocalCharacterStore).GetField("_path", HostInternals)!.GetValue(store)!;
+
+    static string[] CommittedIds(FixtureBridge bridge) => bridge.Requests.Where(r => r["op"]!.GetValue<string>() == "progression_committed")
+        .Select(r => r["reward_id"]!.GetValue<string>()).ToArray();
+
+    sealed class RefusalFixture
+    {
+        public LocalDmeHost Host; public FixtureBridge Bridge; public RewardOutbox Outbox; public LocalCharacterStore Store;
+        public FailingCommitter Committer; public ErrorLog Log; public JsonObject Alpha, Bravo; public uint AlphaId, BravoId;
+        public void AddAlpha(string id, string kind = "enemy_killed", string fields = "") => Outbox.Add(Alpha, "alpha", AlphaId, id, kind, fields);
+        public void AddBravo(string id) => Outbox.Add(Bravo, "bravo", BravoId, id);
+        /// <summary>One list, as after the pause.</summary>
+        public async Task Settle() { NoticeRewards(Host); Check(await SettleOnce(Host, Bridge), "The worker was not asked for its rewards"); }
+        public void Left(string what, params string[] ids) =>
+            Check(Outbox.Ids.SequenceEqual(ids), $"{what}: the worker still holds {string.Join(", ", Outbox.Ids)}");
+    }
+
+    static void WithRefusals(Func<RefusalFixture, Task> test)
+    {
+        var committer = new FailingCommitter();
+        WithRewardOutbox(async (host, bridge, outbox, store) =>
+        {
+            var log = new ErrorLog();
+            InternalLoggerFactory.DefaultFactory.AddProvider(log);
+            try
+            {
+                await test(new RefusalFixture { Host = host, Bridge = bridge, Outbox = outbox, Store = store, Committer = committer, Log = log,
+                    AlphaId = Character(store, "alpha"), BravoId = Character(store, "bravo"),
+                    Alpha = await JoinFor(host, bridge, store, "alpha"), Bravo = await JoinFor(host, bridge, store, "bravo") });
+            }
+            finally { log.Enabled = false; }
+        }, Cohorts, committer);
+    }
+
+    public static void RewardsRefusedForGoodHoldOneCharacter()
+    {
+        // alpha's reward "synthetic-bad" is refused between two good ones, and bravo's comes last.
+        void Case(string reason, Action<RefusalFixture> addBad, Func<RefusalFixture, Task> prepare = null, bool allRefused = false) => WithRefusals(async f =>
+        {
+            if (prepare != null) await prepare(f);
+            int bravo = Experience(f.Store, "bravo");
+            f.AddAlpha("synthetic-first");
+            addBad(f);
+            f.AddAlpha("synthetic-later");
+            f.AddBravo("synthetic-bravo");
+            var expected = allRefused ? new[] { "synthetic-first", "synthetic-bad", "synthetic-later" } : new[] { "synthetic-bad", "synthetic-later" };
+            await f.Settle();
+            f.Left(reason, expected);
+            Check(Experience(f.Store, "bravo") == bravo + 7, $"{reason}: another player's reward was not stored");
+            Check(CommittedIds(f.Bridge).SequenceEqual(CommittedIds(f.Bridge).Distinct()), $"{reason}: a reward was confirmed twice");
+            Check(!AsksAtOnce(f.Host), $"{reason}: a refused reward was offered again without a pause");
+
+            // It is offered again every second, is logged once, and still holds up nobody else.
+            f.AddBravo("synthetic-bravo-later");
+            await f.Settle();
+            await f.Settle();
+            f.Left(reason + ", again", expected);
+            string line = f.Log.Rewards.Single();
+            Check(line.Contains($" reward={expected[0]} ") && line.Contains($" character={f.AlphaId} ") && line.Contains($" reason={reason};"), "The refusal was logged as: " + line);
+
+            // Minutes later it is logged again, and characters without a new refusal leave the table.
+            var logged = (Dictionary<(string, uint), DateTime>)typeof(LocalDmeHost).GetField("_nextRefusedRewardLog", HostInternals)!.GetValue(f.Host)!;
+            Check(logged.Values.Single() > DateTime.UtcNow.AddMinutes(4), "A refusal is logged more often than every few minutes");
+            logged[("alpha", f.AlphaId)] = DateTime.UtcNow;
+            logged[("synthetic-gone", 999)] = DateTime.UtcNow;
+            await f.Settle();
+            Check(f.Log.Rewards.Length == 2 && logged.Count == 1, "A lasting refusal was not logged again, or the log table grows");
+        });
+
+        // The admission does not fit the reward.
+        void Wrong(string field, JsonNode value) => Case("admission-identity-mismatch", f =>
+        {
+            f.AddAlpha("synthetic-bad");
+            f.Outbox.Change("synthetic-bad", reward => reward[field] = value);
+        });
+        Wrong("account_id", "bravo");
+        Wrong("character_id", 999);
+        Wrong("player_id", 999);
+        Wrong("world_id", 999);
+        Case("repair-rewards-disabled-at-admission", f => f.AddAlpha("synthetic-bad", "repair_units"));
+        Case("assist-rewards-disabled-at-admission", f => f.AddAlpha("synthetic-bad", "enemy_kill_assist"));
+        Case("extended-objectives-disabled-at-admission", f => f.AddAlpha("synthetic-bad", "bridges_destroyed"));
+        Case("frago-support-disabled-at-admission", f => f.AddAlpha("synthetic-bad", "teammate_healed", ",\"frago\":true"));
+        Case("frago-objectives-disabled-at-admission", f => f.AddAlpha("synthetic-bad", "charge_planted", ",\"frago\":true"));
+
+        // The store refuses it.
+        Case("match-reward-finalized", f => { f.AddAlpha("synthetic-result", "match_minor_defeat"); f.AddAlpha("synthetic-bad"); });
+        Case("reward-receipt-mismatch", f => f.AddAlpha("synthetic-bad", "teammate_healed"), async f => { f.AddAlpha("synthetic-bad"); await f.Settle(); });
+        Case("frago-bonus-unavailable", f => f.AddAlpha("synthetic-bad", "enemy_killed", ",\"frago\":true"));
+        Case("invalid-authored-reward", f =>
+        {
+            f.AddAlpha("synthetic-bad", "teammate_healed");
+            f.Outbox.Change("synthetic-bad", reward => reward["units"] = 60000);
+        }, f =>
+        {
+            // One heal of this size is worth more than an experience total can hold.
+            var catalog = LegacyCatalog();
+            catalog["table"]!["Awards"]!["ExperienceToHealOtherRatio"] = 1000000;
+            var store = HostStore(f.Host);
+            store.ProgressionCatalog = Load(Path.GetDirectoryName(StorePath(store))!, catalog);
+            return Task.CompletedTask;
+        });
+        Case("invalid-authored-leadership-reward", f => f.AddAlpha("synthetic-bad", "match_minor_defeat",
+            ",\"leadership\":{\"role\":1,\"baseline\":{\"leadership_level\":1,\"nominations\":1,\"matches_since_last_command\":0}}"));
+        Case("experience-overflow", f => f.AddAlpha("synthetic-bad"), f =>
+        {
+            // Room for the first reward, not for the second.
+            string path = StorePath(HostStore(f.Host));
+            var document = JsonNode.Parse(File.ReadAllBytes(path))!;
+            var alpha = document["characters"]!.AsArray().Single(c => c!["account"]!.GetValue<string>() == "alpha")!;
+            alpha["experience"] = int.MaxValue - 10; alpha["level"] = 3;
+            File.WriteAllText(path, document.ToJsonString());
+            return Task.CompletedTask;
+        });
+        Case("character-not-owned", f => f.AddAlpha("synthetic-bad"), f =>
+        {
+            var name = f.Store.ReadForAccount("alpha").Single().Name;
+            Check(f.Store.DeleteCharacterForAccount("alpha", f.AlphaId, name).Result == MagNetResult.Success, "Synthetic deletion failed");
+            f.Store.Clock = () => DateTimeOffset.UtcNow.AddHours(2);
+            Check(f.Store.PurgeCharacterForAdmin("alpha", name, true, Path.GetDirectoryName(StorePath(f.Store))).Applied, "Synthetic purge failed");
+            return Task.CompletedTask;
+        }, allRefused: true);
+    }
+
+    public static void RewardsRefusedForNowAreStoredLater()
+    {
+        void Fill(RefusalFixture f)
+        {
+            f.AddAlpha("synthetic-first"); f.AddAlpha("synthetic-bad"); f.AddAlpha("synthetic-later"); f.AddAlpha("synthetic-result", "match_minor_defeat");
+            f.AddBravo("synthetic-bravo");
+        }
+        // Once the store takes them, alpha's rewards arrive in their order, each once, the match result last.
+        async Task Recovered(RefusalFixture f)
+        {
+            await f.Settle();
+            f.Left("After the recovery");
+            var alpha = CommittedIds(f.Bridge).Where(id => id != "synthetic-bravo").ToArray();
+            Check(alpha.SequenceEqual(new[] { "synthetic-first", "synthetic-bad", "synthetic-later", "synthetic-result" }),
+                "One character's rewards were stored out of order: " + string.Join(", ", alpha));
+            Check(Experience(f.Store, "alpha") == 21 && Experience(f.Store, "bravo") == 7, "A reward was lost or credited twice");
+        }
+        Func<string, Exception> With(string id, Func<Exception> failure) => contents => contents.Contains(id) ? failure() : null;
+
+        // The store can't change this one character: a damaged row, or a race that is lost again and again.
+        foreach (var failure in new Func<Exception>[] { () => new InvalidDataException("Synthetic damaged row"), StoreConflict })
+            WithRefusals(async f =>
+            {
+                Fill(f);
+                f.Committer.Fails = With("synthetic-bad", failure);
+                await f.Settle();
+                f.Left(failure().GetType().Name, "synthetic-bad", "synthetic-later", "synthetic-result");
+                Check(f.Log.Rewards.Single().Contains($" reason={failure().GetType().Name}: {failure().Message};"), "The refusal was logged as: " + f.Log.Rewards.Single());
+                f.Committer.Fails = null;
+                await Recovered(f);
+            });
+
+        // The database fails: nothing behind the first failure is tried, and no character is blamed for it.
+        foreach (var (failure, writes) in new (Func<Exception>, bool)[] {
+            (() => new CharacterStoreUnavailableException("Synthetic outage"), false),
+            (() => new CharacterStoreCommitUncertainException("Synthetic lost commit"), false),
+            (() => new CharacterStoreCommitUncertainException("Synthetic lost commit"), true),
+            (() => new IOException("Synthetic full disk"), false),
+            (() => new UnauthorizedAccessException("Synthetic refusal"), false) })
+            WithRefusals(async f =>
+            {
+                Fill(f);
+                f.Committer.Writes = writes;
+                f.Committer.Fails = With("synthetic-bad", failure);
+                await f.Settle();
+                f.Left(failure().GetType().Name, "synthetic-bad", "synthetic-later", "synthetic-result", "synthetic-bravo");
+                Check(!AsksAtOnce(f.Host) && f.Log.Rewards.Length == 0, "A failing database was asked again at once, or a character was blamed for it");
+                f.Committer.Fails = null;
+                await Recovered(f);
+            });
+
+        // The store takes nothing from anyone until an operator acts.
+        WithRefusals(async f =>
+        {
+            Fill(f);
+            var store = HostStore(f.Host);
+            var catalog = store.ProgressionCatalog;
+            store.ProgressionCatalog = null;
+            await f.Settle();
+            Check(f.Outbox.Count == 5 && f.Log.Rewards.Length == 2 && f.Log.Rewards.All(line => line.Contains(" reason=progression-catalog-unavailable;")),
+                "Without a catalog: " + string.Join(" | ", f.Log.Rewards));
+            store.ProgressionCatalog = catalog;
+            await Recovered(f);
+        });
+        WithRefusals(async f =>
+        {
+            // The store file is full of receipts for a match that still runs, so nothing can be dropped from it.
+            f.AddBravo("synthetic-open");
+            await f.Settle();
+            string path = StorePath(HostStore(f.Host));
+            byte[] before = File.ReadAllBytes(path);
+            var document = JsonNode.Parse(before)!;
+            var receipts = document["rewardReceipts"]!.AsObject();
+            string receipt = receipts["synthetic-open"]!.ToJsonString();
+            for (int i = 0, room = LocalCharacterStore.MaximumStoreBytes - document.ToJsonString().Length; room > receipt.Length; i++)
+            {
+                receipts[$"synthetic-full-{i}"] = JsonNode.Parse(receipt);
+                room -= receipt.Length + $"\"synthetic-full-{i}\":,".Length;
+            }
+            File.WriteAllText(path, document.ToJsonString());
+            f.AddAlpha("synthetic-alpha"); f.AddBravo("synthetic-bravo");
+            await f.Settle();
+            f.Left("A full store", "synthetic-alpha", "synthetic-bravo");
+            Check(f.Log.Rewards.Length == 2 && f.Log.Rewards.All(line => line.Contains("open match rows hold")),
+                "With a full store: " + string.Join(" | ", f.Log.Rewards));
+            File.WriteAllBytes(path, before);
+            await f.Settle();
+            f.Left("After making room");
+        });
+    }
+
+    /// <summary>A lasting refusal, or a reward whose owner is unknown, does not slow down a backlog.</summary>
+    public static void RewardBacklogDrainsPastRefusedRewards()
+    {
+        foreach (bool unknown in new[] { false, true })
+            WithRefusals(async f =>
+            {
+                f.AddAlpha("synthetic-bad", "repair_units");
+                if (unknown) f.Outbox.Change("synthetic-bad", reward => reward["reservation_id"] = "synthetic-forgotten");
+                for (int i = 0; i < 100; i++) f.AddBravo($"synthetic-bravo-{i}");
+                NoticeRewards(f.Host);
+                foreach (int left in new[] { 70, 39, 8 })
+                {
+                    Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == left, $"Expected {left} rewards to be left, not {f.Outbox.Count}");
+                    Check(AsksAtOnce(f.Host), $"A refused reward slowed down {left - 1} others");
+                }
+                Check(await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == 1, "The last, shorter list was not settled");
+                Check(!AsksAtOnce(f.Host) && !await SettleOnce(f.Host, f.Bridge), "The refused reward was offered again without a pause");
+                Check(Experience(f.Store, "bravo") == 700 && f.Log.Rewards.Length == 1, "A reward was lost, or the refusal was not logged once");
+            });
+    }
+
+    /// <summary>The limit of what the lobby can do: the worker lists its oldest 32 rewards, so when all of them wait
+    /// for a refused one, later rewards are not seen until it is gone. That is logged, and the pause stays.</summary>
+    public static void RefusedRewardsThatFillTheListAreNamed() => WithRefusals(async f =>
+    {
+        for (int i = 0; i < 32; i++) f.AddAlpha($"synthetic-alpha-{i}");
+        f.AddBravo("synthetic-bravo");
+        f.Committer.Fails = contents => contents.Contains("synthetic-alpha-0\"") ? new InvalidDataException("Synthetic damaged row") : null;
+        for (int i = 0; i < 3; i++)
+        {
+            await f.Settle();
+            Check(f.Outbox.Count == 33 && !AsksAtOnce(f.Host), "A list of refused rewards was asked for again without a pause");
+        }
+        Check(f.Log.Rewards.Count(line => line.StartsWith("Gameplay rewards blocked: ") && line.EndsWith("refused_characters=1 unknown_owners=0")) == 1 &&
+            f.Log.Rewards.Length == 2, "The blocked list was logged as: " + string.Join(" | ", f.Log.Rewards));
+        f.Committer.Fails = null;
+        await f.Settle();
+        Check(f.Outbox.Count == 1 && AsksAtOnce(f.Host) && await SettleOnce(f.Host, f.Bridge) && f.Outbox.Count == 0, "The rewards behind the list were not settled");
+    });
+}

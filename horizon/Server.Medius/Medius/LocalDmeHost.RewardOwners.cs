@@ -43,13 +43,13 @@ namespace Server.Medius
             return false;
         }
 
-        // Called with _gate held. The worker offers such a reward again every second.
+        // Called with _gate held. The worker offers such a reward again every second at least.
         void LogUnknownRewardOwners(List<string> reservations)
         {
             var now = DateTime.UtcNow;
             if (reservations.Count == 0 || now < _nextUnknownRewardOwnerLog) return;
-            _nextUnknownRewardOwnerLog = now.AddSeconds(30);
-            Logger.Warn($"Gameplay reward rejected: {StreamScope} rewards={reservations.Count} unknown owner reservation={reservations[0]}");
+            _nextUnknownRewardOwnerLog = now + RefusedRewardLogInterval;
+            Logger.Error($"Gameplay reward rejected: {StreamScope} rewards={reservations.Count} unknown owner reservation={reservations[0]}");
         }
 
         // Called with _gate held from world maintenance.

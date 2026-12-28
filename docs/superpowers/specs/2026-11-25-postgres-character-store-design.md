@@ -73,8 +73,10 @@ average serialized receipt is about 380 bytes. Kills make up most receipts (594 
    writes the character, the match row and a new receipt in one atomic file commit.
 4. Only after the commit returns does Medius send `progression_committed` to gameplay, which
    drops the reward from its outbox.
-5. If the commit throws `IOException` or `InvalidDataException`, Medius logs
-   `Gameplay reward persistence deferred` and stops the batch. Gameplay resends next second.
+5. If the commit throws `IOException`, Medius logs `Gameplay reward persistence deferred` and stops
+   the batch. If the reward is refused or its character cannot be read (`InvalidDataException`), it
+   logs `Gameplay reward not committed` and goes on with the other characters. Gameplay resends next
+   second.
 
 The receipt is the idempotency key. A crash between commit and acknowledgement causes a resend,
 which then replays as a duplicate. **Gameplay's outbox already buffers every unpersisted
@@ -339,8 +341,8 @@ that's about 0.5 to 1.3 s, serialized by the gate. A slow NAS could stretch it. 
 only if measurement shows it's needed:
 
 - Medius applies one gameplay batch in one transaction, with a `SAVEPOINT` per reward.
-- A refused reward rolls back to its savepoint, and the rest of the batch continues. Today a
-  refusal stops the batch; this keeps the same stop point and commits what came before it.
+- A refused reward rolls back to its savepoint, and the rest of the batch continues without that
+  character's later rewards, as it does today.
 - One `COMMIT` covers up to 32 rewards. Acknowledgements go out only after it.
 
 The default stays one reward per transaction, because it is simpler and maps one-to-one onto
@@ -388,9 +390,11 @@ rewards are lost, never waiting ones. The worker prints `reward_backlog` every 3
 than 256 wait, with the number lost and the age of the oldest, and `reward_backlog_cleared` afterwards. Rewards that were lost
 are still in the event log, in the record of the action that earned them.
 
-After an outage Horizon stores the queue in order, in lists of up to 32 rewards. After a full list that
-was stored completely it asks for the next one at its next tick (100 ms); after a refusal, a database
-error or a missing answer it waits a second. A worker without `independent_match_cohorts_v1` is asked
+After an outage Horizon stores the queue in order, in lists of up to 32 rewards. After a full list
+it asks for the next one at its next tick (100 ms); after a database error, a missing answer or a list
+without anything to store it waits a second. A reward the store refuses, or a character whose row it
+cannot read, holds up only that character's later rewards. The worker always lists its oldest 32, so 32
+held rewards do hide the later ones. A worker without `independent_match_cohorts_v1` is asked
 once a second. The queue lives in the worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
 process does not settle what the previous one's players earned (both are logged).
 

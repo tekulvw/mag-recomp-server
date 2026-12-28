@@ -63,10 +63,13 @@ internal static partial class LeadershipProgressionChecks
         /// <summary>Takes the commit of this reward, but the connection breaks before its answer.</summary>
         public volatile string LosesAnswerFor;
         public int Count { get { lock (_pending) return _pending.Count; } }
+        public string[] Ids { get { lock (_pending) return _pending.Select(r => r["reward_id"]!.GetValue<string>()).ToArray(); } }
+        public void Change(string id, Action<JsonObject> change)
+        { lock (_pending) change(_pending.Single(r => r["reward_id"]!.GetValue<string>() == id)); }
 
-        public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed")
+        public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed", string fields = "")
         {
-            var reward = RewardReply(kind, "")["rewards"]![0]!.DeepClone().AsObject();
+            var reward = RewardReply(kind, fields)["rewards"]![0]!.DeepClone().AsObject();
             foreach (string key in new[] { "reservation_id", "world_id", "player_id" }) reward[key] = reservation[key]!.DeepClone();
             reward["reward_id"] = id; reward["account_id"] = account; reward["character_id"] = character;
             lock (_pending) _pending.Add(reward);
@@ -89,9 +92,11 @@ internal static partial class LeadershipProgressionChecks
         }
     }
 
-    static void WithRewardOutbox(Func<LocalDmeHost, FixtureBridge, RewardOutbox, LocalCharacterStore, Task> test, string[] capabilities = null) => WithDirectory(directory =>
+    static void WithRewardOutbox(Func<LocalDmeHost, FixtureBridge, RewardOutbox, LocalCharacterStore, Task> test, string[] capabilities = null,
+        ICharacterStoreCommitter committer = null) => WithDirectory(directory =>
     {
-        var store = new LocalCharacterStore(Path.Combine(directory, "characters.json")) { ProgressionCatalog = Load(directory, LegacyCatalog()) };
+        var store = new LocalCharacterStore(Path.Combine(directory, "characters.json"), committer ?? new AtomicCharacterStoreCommitter())
+            { ProgressionCatalog = Load(directory, LegacyCatalog()) };
         Create(store, "alpha", "Alpha");
         Create(store, "bravo", "Bravo");
         Run().GetAwaiter().GetResult();
@@ -268,7 +273,7 @@ internal static partial class LeadershipProgressionChecks
     });
 
     /// <summary>A reward whose owner is unknown stays with the worker, and every other reward in the list is
-    /// settled. Any other mismatch still stops the whole list, also next to an unknown owner.</summary>
+    /// settled, also next to one with a wrong identity.</summary>
     public static void UnknownOwnersHoldUpNoOtherReward() => WithRewardOutbox(async (host, bridge, outbox, store) =>
     {
         var visits = new Dictionary<string, JsonObject>();
@@ -280,7 +285,6 @@ internal static partial class LeadershipProgressionChecks
         }
         void Add(string account, string id, string claimed = null) =>
             outbox.Add(visits[account], claimed ?? account, Character(store, account), id);
-        int Commits() => bridge.Requests.Count(r => r["op"]!.GetValue<string>() == "progression_committed");
         var stranger = visits["alpha"].DeepClone().AsObject();
         stranger["reservation_id"] = "synthetic-forgotten";
         var log = new RewardOwnerChecks.CapturedLog();
@@ -303,12 +307,12 @@ internal static partial class LeadershipProgressionChecks
             Check(log.Lines("Gameplay reward rejected: ").Single().EndsWith("rewards=1 unknown owner reservation=synthetic-forgotten"),
                 "The unknown owner was not named in the log exactly once");
 
-            int commits = Commits();
-            Add("alpha", "synthetic-alpha-held");
             Add("bravo", "synthetic-bravo-wrong", "alpha");
-            await MaintainUntil(host, () => log.Lines("Gameplay reward rejected: ").Count(line => line.EndsWith("admission identity mismatch")) >= 2,
-                "A reward under another account was not rejected");
-            Check(outbox.Count == 3 && Commits() == commits, "A reward was settled from a list with a wrong identity");
+            Add("alpha", "synthetic-alpha-last");
+            await MaintainUntil(host, () => outbox.Count == 2, "A reward under another account held up the one behind it");
+            Check(outbox.Ids.SequenceEqual(new[] { "synthetic-unknown", "synthetic-bravo-wrong" }) &&
+                log.Lines("Gameplay reward not committed: ").Single().Contains("reason=admission-identity-mismatch"),
+                "A reward under another account was settled, or its refusal was not logged");
         }
         finally { log.Enabled = false; }
     });
