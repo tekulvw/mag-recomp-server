@@ -395,10 +395,11 @@ it asks for the next one at its next tick (100 ms); after a database error, a mi
 without anything to store it waits a second. A reward the store refuses, or a character whose row it
 cannot read, holds up only that character's later rewards from the same match. An error the
 server reports for a single row (a lock held too long, a damaged page) cannot be told from a failing
-database and stops the whole list, which loses nothing. The worker always lists its oldest 32, so 32
-held rewards do hide the later ones. A worker without `independent_match_cohorts_v1` is asked
-once a second. The queue lives in the worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
-process does not settle what the previous one's players earned (both are logged).
+database and stops the whole list, which loses nothing. The worker lists the oldest reward of each
+character and match first, then the second oldest of each, up to 32 in queue order. So a stuck
+character takes only its share of the list; 32 of them would still hide the rest. A worker without
+`independent_match_cohorts_v1` is asked once a second. The queue lives in the worker's memory: a worker
+that stops before it has drained loses what is left, and a new Medius process does not settle what the previous one's players earned (both are logged).
 
 ## Retention
 

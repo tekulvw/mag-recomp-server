@@ -16,12 +16,16 @@ const XP: u32 = 5;
 /// `count` rewards nobody confirms, as a stalled database leaves them.
 pub(crate) fn stall(engine: &mut Engine<Vec<u8>>, count: usize) {
     let recipient = RewardRecipient::from_active(people(engine).next().expect("a player")).unwrap();
+    queue(engine, &recipient, count);
+    assert_eq!(engine.pending_rewards.len(), count);
+}
+
+fn queue(engine: &mut Engine<Vec<u8>>, recipient: &RewardRecipient, count: usize) {
     let mut reward = recipient.event("synthetic-stalled".into(), RewardKind::EnemyFinished, 1);
     for index in 0..count {
         reward.reward_id = format!("synthetic-stalled-{index:05}");
         engine.commit_rewards(vec![reward.clone()]);
     }
-    assert_eq!(engine.pending_rewards.len(), count);
 }
 
 fn people(engine: &Engine<Vec<u8>>) -> impl Iterator<Item = &Active> {
@@ -144,9 +148,14 @@ enum Database {
     Stalled,
 }
 
-/// Horizon: one poll a second, oldest reward first, stop at the first failure.
+/// Horizon before it asked for the next full list at once: one poll a second,
+/// in the order of the list, and a failure stops it.
 #[derive(Default)]
 struct Horizon {
+    /// An account whose rewards it cannot store, and whether that stops the
+    /// whole list, as it did before only the player's match was held back.
+    refused: Option<String>,
+    refusal_stops_the_list: bool,
     /// Every stored reward ID in the order stored.
     stored: Vec<String>,
     receipts: BTreeMap<String, (String, ProgressionSnapshot, u32)>,
@@ -171,6 +180,12 @@ impl Horizon {
         assert!(hello.ok, "{:?}", hello.error);
         assert!(hello.rewards.len() <= MAX_REWARD_BATCH);
         for reward in hello.rewards {
+            if self.refused.as_ref() == Some(&reward.account_id) {
+                if self.refusal_stops_the_list {
+                    return;
+                }
+                continue;
+            }
             if database == Database::Stalled && self.uncertain {
                 return;
             }
@@ -243,8 +258,9 @@ struct Match {
     bot: bot_registry::WorldBot,
     life: u32,
     second: u64,
-    /// Every reward ever queued, in order, and who earned it.
+    /// Every reward ever queued, in order, whose it is and what each is owed.
     earned: Vec<String>,
+    lanes: BTreeMap<String, (String, String)>,
     owed: BTreeMap<String, u32>,
     seen: BTreeSet<String>,
     notices: Vec<Value>,
@@ -262,6 +278,7 @@ impl Match {
             life: 1,
             second: 0,
             earned: Vec::new(),
+            lanes: BTreeMap::new(),
             owed: BTreeMap::new(),
             seen: BTreeSet::new(),
             notices: Vec::new(),
@@ -284,10 +301,12 @@ impl Match {
         Duration::from_secs(self.second)
     }
     fn note(&mut self) {
-        for (id, _) in &self.engine.reward_order {
+        for (id, _) in self.engine.reward_order.iter() {
             if self.seen.insert(id.clone()) {
                 self.earned.push(id.clone());
                 let reward = &self.engine.pending_rewards[id];
+                let lane = (reward.account_id.clone(), reward.match_id.clone());
+                self.lanes.insert(id.clone(), lane);
                 *self.owed.entry(reward.account_id.clone()).or_default() += XP;
             }
         }
@@ -347,9 +366,21 @@ impl Match {
         }
         seconds
     }
-    /// Everything earned was stored exactly once and in order.
+    /// `ids` in their order, for each player and match on its own.
+    fn by_match<'a>(&'a self, ids: &'a [String]) -> BTreeMap<&'a (String, String), Vec<&'a str>> {
+        let mut lanes: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for id in ids {
+            lanes.entry(&self.lanes[id]).or_default().push(id.as_str());
+        }
+        lanes
+    }
+    /// Everything earned was stored exactly once, and each player's rewards of
+    /// a match in order.
     fn assert_settled(&self) {
-        assert_eq!(self.horizon.stored, self.earned);
+        assert_eq!(
+            self.by_match(&self.horizon.stored),
+            self.by_match(&self.earned)
+        );
         assert_eq!(self.horizon.experience, self.owed);
         assert_eq!(self.engine.reward_backlog.dropped, 0);
     }
@@ -659,8 +690,12 @@ fn a_round_that_ends_during_the_stall_pays_its_results_last_and_once() {
     }
     game.recover(false);
     game.assert_settled();
-    let last: BTreeSet<_> = game.horizon.stored.iter().rev().take(32).collect();
-    assert_eq!(last, results.iter().map(|r| &r.reward_id).collect());
+    let last: BTreeSet<_> = game
+        .by_match(&game.horizon.stored)
+        .into_values()
+        .map(|stored| *stored.last().unwrap())
+        .collect();
+    assert_eq!(last, results.iter().map(|r| r.reward_id.as_str()).collect());
 }
 
 /// What one client's scoreboard shows, and the last update it applied.
@@ -801,6 +836,137 @@ fn rewards_confirmed_while_death_messages_wait_never_overtake_them() {
 }
 
 #[test]
+fn one_blocked_player_with_200_rewards_does_not_slow_down_63_others() {
+    let blocked = "synthetic-human-account-9";
+    for older_horizon in [false, true] {
+        let mut game = Match::new(64);
+        let player = &game.engine.peers["synthetic-crowd-0009"];
+        let recipient = RewardRecipient::from_active(player).unwrap();
+        queue(&mut game.engine, &recipient, 200);
+        game.note();
+        game.horizon.refused = Some(blocked.into());
+        game.horizon.refusal_stops_the_list = older_horizon;
+        let waiting = |game: &Match| {
+            let rewards = game.engine.pending_rewards.values();
+            rewards.filter(|r| r.account_id != blocked).count()
+        };
+        // Everyone fights for longer than Horizon would need to fill its list
+        // with the blocked player's rewards alone.
+        for _ in 0..64 {
+            game.second(true, Database::Working);
+            if !older_horizon {
+                assert_eq!(waiting(&game), 0, "stored in the second it was earned");
+            }
+        }
+        if older_horizon {
+            // It stops at the refused reward wherever that stands in the list.
+            // The worker alone cannot help there, and nothing is lost.
+            assert!(waiting(&game) > 0);
+        } else {
+            // A backlog drains with all places but the blocked player's one.
+            for _ in 0..60 {
+                game.second(true, Database::Stalled);
+            }
+            let (backlog, mut seconds) = (waiting(&game), 0);
+            while waiting(&game) > 0 {
+                game.second(false, Database::Working);
+                seconds += 1;
+            }
+            assert_eq!(seconds, backlog.div_ceil(MAX_REWARD_BATCH - 1));
+        }
+        let kept = game.engine.pending_rewards.values();
+        assert!(kept.filter(|r| r.account_id == blocked).count() > 200);
+        game.horizon.refused = None;
+        game.recover(false);
+        game.assert_settled();
+    }
+}
+
+/// The list as its definition says, worked out from the whole queue.
+fn fair_list(engine: &Engine<Vec<u8>>) -> Vec<RewardEvent> {
+    let mut depths = BTreeMap::new();
+    let mut waiting: Vec<_> = engine
+        .reward_order
+        .iter()
+        .enumerate()
+        .map(|(position, (id, _))| {
+            let reward = &engine.pending_rewards[id];
+            let depth: &mut usize = depths
+                .entry((&reward.account_id, &reward.match_id))
+                .or_default();
+            *depth += 1;
+            (*depth, position, reward.clone())
+        })
+        .collect();
+    waiting.sort_by_key(|(depth, position, _)| (*depth, *position));
+    waiting.truncate(MAX_REWARD_BATCH);
+    waiting.sort_by_key(|(_, position, _)| *position);
+    waiting.into_iter().map(|(_, _, reward)| reward).collect()
+}
+
+#[test]
+fn every_list_shares_its_places_among_the_players_and_matches_that_wait() {
+    // From one player alone to more players and matches than places.
+    for (players, matches) in [(1, 1), (3, 1), (20, 2), (50, 3)] {
+        let mut engine = crowd(2);
+        let recipient = RewardRecipient::from_active(engine.active.as_ref().unwrap()).unwrap();
+        // A fixed sequence of numbers that looks random.
+        let mut state = 7u32;
+        let mut pick = move |below: usize| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as usize % below
+        };
+        let mut reward = recipient.event(String::new(), RewardKind::EnemyKilled, 1);
+        let mut add =
+            |engine: &mut Engine<Vec<u8>>, id: String, pick: &mut dyn FnMut(usize) -> usize| {
+                // Low numbers earn more.
+                let player = pick(players).min(pick(players));
+                reward.reward_id = id;
+                reward.character_id = player as u32 + 1;
+                reward.account_id = format!("synthetic-human-account-{player}");
+                reward.match_id = format!("synthetic-match-{:04}", pick(matches));
+                engine.commit_rewards(vec![reward.clone()]);
+            };
+        for step in 0..600 {
+            add(&mut engine, format!("reward-{step}"), &mut pick);
+            // A callback that is taken back, and one that is put back again.
+            let before = engine.reward_order.clone();
+            let stage = Stage::capture(&engine);
+            for index in 0..pick(4) {
+                add(&mut engine, format!("staged-{step}-{index}"), &mut pick);
+            }
+            let after = engine.reward_order.clone();
+            let staged = stage.advanced(&engine);
+            stage.install(&mut engine);
+            assert_eq!(engine.reward_order, before);
+            if step % 2 == 0 {
+                staged.install(&mut engine);
+                assert_eq!(engine.reward_order, after);
+            }
+            let list = engine.pending_reward_batch();
+            assert_eq!(list, fair_list(&engine), "step {step}");
+            assert_eq!(list.len(), engine.reward_order.len().min(MAX_REWARD_BATCH));
+            // Horizon stores any of them.
+            for _ in 0..pick(4).min(list.len()) {
+                let stored = &list[pick(list.len())];
+                engine.pending_rewards.remove(&stored.reward_id);
+                engine.reward_order.remove(stored);
+            }
+        }
+        while let Some(stored) = engine.pending_reward_batch().first() {
+            engine.pending_rewards.remove(&stored.reward_id);
+            engine.reward_order.remove(stored);
+        }
+        assert!(engine.pending_rewards.is_empty());
+        let empty = Order {
+            next: engine.reward_order.next,
+            ..Default::default()
+        };
+        assert_eq!(engine.reward_order, empty, "the index keeps nothing");
+    }
+}
+
+#[test]
 fn a_full_queue_loses_only_new_ordinary_rewards_and_says_so() {
     let mut engine = crowd(2);
     stall(&mut engine, MAX_PENDING_REWARDS);
@@ -845,7 +1011,10 @@ fn a_full_queue_loses_only_new_ordinary_rewards_and_says_so() {
     // Match results have their own room.
     let result = recipient.event("result".into(), RewardKind::MatchMajorVictory, 1);
     engine.commit_rewards(vec![result.clone()]);
-    assert_eq!(engine.reward_order.back().unwrap().0, result.reward_id);
+    assert_eq!(
+        engine.reward_order.iter().last().unwrap().0,
+        result.reward_id
+    );
 }
 
 #[test]
@@ -944,6 +1113,49 @@ fn an_abandoned_effect_callback_leaves_the_queue_and_its_losses_as_they_were() {
         assert!(engine.reward_order.iter().skip(waiting).eq(&staged));
         assert_eq!(engine.pending_rewards.len(), waiting + kept);
         assert_eq!(engine.reward_backlog.dropped, 5 - kept as u64);
+    }
+}
+
+/// Not a check, a measurement: `cargo test --release -- --ignored --nocapture`.
+#[test]
+#[ignore = "prints timings"]
+fn cost_of_a_list() {
+    for (waiting, players, matches) in [
+        (32, 32, 1),
+        (MAX_PENDING_REWARDS, 1, 1),
+        (MAX_PENDING_REWARDS, 64, 1),
+        (MAX_PENDING_REWARDS, 256, 1),
+        (MAX_PENDING_REWARDS, 256, 4),
+    ] {
+        let mut engine = crowd(2);
+        let recipient = RewardRecipient::from_active(engine.active.as_ref().unwrap()).unwrap();
+        let mut reward = recipient.event(String::new(), RewardKind::EnemyKilled, 1);
+        for index in 0..waiting {
+            reward.reward_id = format!("synthetic-stalled-{index:05}");
+            reward.character_id = (index % players) as u32 + 1;
+            reward.match_id = format!("synthetic-match-{:04}", index * matches / waiting);
+            engine.commit_rewards(vec![reward.clone()]);
+        }
+        let rounds = 200;
+        let start = std::time::Instant::now();
+        for _ in 0..rounds {
+            std::hint::black_box(engine.pending_reward_batch());
+        }
+        let list = start.elapsed() / rounds;
+        let (mut removal, mut removed) = (Duration::ZERO, 0);
+        while removed < 1000 && !engine.pending_rewards.is_empty() {
+            for stored in engine.pending_reward_batch() {
+                let start = std::time::Instant::now();
+                engine.reward_order.remove(&stored);
+                removal += start.elapsed();
+                engine.pending_rewards.remove(&stored.reward_id);
+                removed += 1;
+            }
+        }
+        println!(
+            "{waiting} waiting for {players} players in {matches} matches: list {list:?}, removal {:?}",
+            removal / removed
+        );
     }
 }
 

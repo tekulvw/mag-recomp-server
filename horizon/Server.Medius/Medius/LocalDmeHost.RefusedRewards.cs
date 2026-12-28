@@ -42,8 +42,8 @@ namespace Server.Medius
                 $"match={reward.MatchId} reward={reward.RewardId} kind={reward.Kind} reason={reason}; this character's later rewards of the match wait behind it");
         }
 
-        /// <summary>The worker lists only its oldest rewards, so once all of those are refused no later one can be
-        /// settled, whoever earned it. Only the worker can put others on its list.</summary>
+        /// <summary>The worker shares out its list among the characters and matches that wait, so 32 of those must be
+        /// stuck before no other reward can be settled. An older worker lists its oldest rewards: one is enough there.</summary>
         void LogBlockedRewards(int characters, int unknown)
         {
             var now = DateTime.UtcNow;

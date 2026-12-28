@@ -4827,12 +4827,7 @@ mod tests {
             leadership: None,
             frago: None,
         };
-        engine
-            .reward_order
-            .push_back((reward.reward_id.clone(), Duration::ZERO));
-        engine
-            .pending_rewards
-            .insert(reward.reward_id.clone(), reward.clone());
+        engine.commit_rewards(vec![reward.clone()]);
         assert!(select(&mut engine, "formation-2", "p-1-0-2").ok);
         assert_eq!(engine.pending_reward_batch(), [reward]);
         assert_eq!(

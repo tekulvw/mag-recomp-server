@@ -25,7 +25,7 @@ namespace Server.Medius
 
         /// <summary>Only a worker whose rewards stay unsettled can fill this: entries leave it within minutes otherwise.</summary>
         const int MaximumRewardOwners = 4096;
-        /// <summary>The worker lists its oldest rewards, at most this many in one reply. A full list may not be all of them.
+        /// <summary>The worker lists at most this many rewards in one reply. A shorter list is all of them, a full one may not be.
         /// Must equal MAX_REWARD_BATCH in gameplay/src/progression.rs.</summary>
         const int RewardsPerReply = 32;
 

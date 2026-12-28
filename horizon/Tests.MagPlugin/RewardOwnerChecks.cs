@@ -37,7 +37,7 @@ internal static partial class LeadershipProgressionChecks
         }
     }
 
-    /// <summary>A worker's reward outbox: a hello lists the oldest 32, a commit removes one.</summary>
+    /// <summary>A worker's reward outbox: a hello lists 32, a commit removes one.</summary>
     sealed class RewardOutbox
     {
         readonly List<JsonObject> _pending = new();
@@ -48,6 +48,13 @@ internal static partial class LeadershipProgressionChecks
         public volatile bool KeepsCommitted;
         /// <summary>Takes the commit of this reward, but the connection breaks before its answer.</summary>
         public volatile string LosesAnswerFor;
+        /// <summary>Lists the oldest of each character and match, then the second oldest and so on. Otherwise the
+        /// oldest of all, as workers did before.</summary>
+        public volatile bool SharesTheList;
+        IEnumerable<JsonObject> Listed => !SharesTheList ? _pending.Take(32) : _pending.Select((reward, position) => (reward, position))
+            .GroupBy(r => (r.reward["character_id"]!.GetValue<uint>(), r.reward["match_id"]!.GetValue<string>()))
+            .SelectMany(lane => lane.Select((r, depth) => (r.reward, r.position, depth)))
+            .OrderBy(r => r.depth).ThenBy(r => r.position).Take(32).OrderBy(r => r.position).Select(r => r.reward);
         public int Count { get { lock (_pending) return _pending.Count; } }
         public string[] Ids { get { lock (_pending) return _pending.Select(r => r["reward_id"]!.GetValue<string>()).ToArray(); } }
         public void Change(string id, Action<JsonObject> change)
@@ -73,7 +80,7 @@ internal static partial class LeadershipProgressionChecks
                 if (op == "progression_committed" && !KeepsCommitted)
                     _pending.RemoveAll(r => r["reward_id"]!.GetValue<string>() == request["reward_id"]!.GetValue<string>());
                 if (op == "progression_committed" && LosesAnswerFor == request["reward_id"]!.GetValue<string>()) return null;
-                response["rewards"] = new JsonArray(_pending.Take(32).Select(r => (JsonNode)r.DeepClone()).ToArray());
+                response["rewards"] = new JsonArray(Listed.Select(r => (JsonNode)r.DeepClone()).ToArray());
             }
             return response;
         }
