@@ -379,3 +379,6 @@ fn domination_frag_ground_keeps_terminal_when_helo_also_lacks_scene() {
 
 #[path = "domination_unsent_ground_tests.rs"]
 mod unsent_ground;
+
+#[path = "ground_vehicle_edge_tests.rs"]
+mod ground_vehicle_edge;
