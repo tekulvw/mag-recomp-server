@@ -827,3 +827,104 @@ fn a_left_apc_that_a_player_has_moved_is_looked_at_anew_once_it_stands() {
         assert!((due..due + 4500).contains(&took), "{took}, not {due}");
     }
 }
+
+/// A player gets in at the wheel one tick after it was begun to look for a place
+/// behind the APC: with the bots' first tick, or when the player's call is due.
+/// The bot that stays, and the time.
+fn at_the_wheel_during_the_search(domination: bool, at_the_call: bool) -> (World, u16, u64) {
+    let mut engine = with_something_beside(seated_at_the_wheel(domination));
+    sit(&mut engine, BACK);
+    if !at_the_call {
+        beside_its_road(&mut engine);
+    }
+    place_all(&mut engine);
+    let bot = the_one(&engine);
+    let mut now = FIRST_MS;
+    if at_the_call {
+        beside_its_road(&mut engine);
+        now = live(&mut engine, now, 71_000, |engine| engine.is_looked_at(OURS));
+        assert!(now >= FIRST_MS + 70_000);
+    }
+    run_all(&mut engine, now, now + 50, |_| {});
+    changes_to(&mut engine, OURS, WHEEL, now + 50);
+    let now = at_wheel(&mut engine, now + 50, 1000, (0., None), |_| {});
+    // Nobody looks on, and it is still open.
+    assert!(engine.is_looked_at(OURS) && !engine.bot_vehicles.ways.has_looked());
+    (engine, bot, now)
+}
+
+#[test]
+fn a_search_a_player_at_the_wheel_has_stopped_keeps_no_bot_by_the_apc() {
+    for domination in [true, false] {
+        for at_the_call in [false, true] {
+            let (mut engine, bot, now) = at_the_wheel_during_the_search(domination, at_the_call);
+            let until = FIRST_MS + 79_500;
+            let now = at_wheel(&mut engine, now, until - now, (0., None), |engine| {
+                assert!(on_duty(engine, bot) && has(0)(engine));
+            });
+            at_wheel(&mut engine, now, 1500, (0., None), |_| {});
+            assert_eq!(went(&engine), ["no_ride"], "{at_the_call}");
+        }
+    }
+}
+
+#[test]
+fn who_leaves_the_wheel_after_such_a_search_still_gets_a_bot() {
+    for domination in [true, false] {
+        // The call is due at once after 75 s. One who sat there from the opening
+        // has waited for nobody yet.
+        for at_the_call in [false, true] {
+            let (mut engine, bot, now) = at_the_wheel_during_the_search(domination, at_the_call);
+            let left = FIRST_MS + 75_000;
+            at_wheel(&mut engine, now, left - now, (0., None), |_| {});
+            changes_to(&mut engine, OURS, BACK, left);
+            let took = backs_up_and_drives_on(&mut engine, left) - left;
+            let at_most = if at_the_call { 2500 } else { 27_500 };
+            assert!(took < at_most, "{took}");
+            assert_eq!(driver_of(&engine, OURS), Some(bot));
+            assert_eq!(went(&engine).is_empty(), at_the_call);
+        }
+    }
+}
+
+/// The player waits in the second APC, whose turn comes after ours. That one
+/// stands beside its road, and bots leave it alone until `looked_at`.
+fn with_another_beside_its_road(looked_at: u64) -> (World, u16) {
+    let mut engine = two_apcs(20., 0.);
+    let squads = [
+        (SQUAD, 0, 1, 40 + 11),
+        (1, 0, 1, 51),
+        (ENEMIES, 1, 2, ON_FOOT),
+    ];
+    let own = spawns_of(&engine, 1, 2, &squads);
+    engine.active.as_mut().unwrap().squad_catalog = Arc::new(own);
+    place_all(&mut engine);
+    let bot = the_one(&engine);
+    engine.active.as_mut().unwrap().ground_seat = Some(in_seat(20, BACK));
+    let ours = engine.drivable(OURS).unwrap();
+    // It lasts for 60 s.
+    engine.give_up(ours, "blocked", at(FIRST_MS), 1).unwrap();
+    run_all(&mut engine, FIRST_MS, FIRST_MS + 25_000, |_| {});
+    let level = turned([0., 1., 0.], 90.);
+    put_vehicle(&mut engine, OURS, [START, 3., LINE_Z - 9.], level);
+    let since = at(looked_at - 60_000);
+    engine.give_up(ours, "blocked", since, 1).unwrap();
+    (engine, bot)
+}
+
+#[test]
+fn a_call_that_waits_for_a_look_at_another_apc_keeps_its_bot() {
+    // The call is due in the last look before the bot would go.
+    let due = FIRST_MS + 80_000;
+    for (looked_at, off) in [(due + 60_000, due), (due, due + 250)] {
+        let (mut engine, bot) = with_another_beside_its_road(looked_at);
+        let from = FIRST_MS + 60_500;
+        run_all(&mut engine, FIRST_MS + 25_000, from, |_| {});
+        let left = passes(&mut engine, 20, from, 9750, 0.);
+        let called = live(&mut engine, left, 60_000, |engine| calls(engine, 20) == 1);
+        assert_eq!(called, off);
+        assert!(!went(&engine).contains(&json!("no_ride")));
+        live(&mut engine, called, 1000, drives(20));
+        assert_eq!(driver_of(&engine, 20), Some(bot));
+    }
+}

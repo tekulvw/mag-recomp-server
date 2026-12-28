@@ -454,12 +454,17 @@ impl<W: Write> Engine<W> {
         self.check_standbys(now, wall)?;
         let first = self.bot_vehicles.apcs.first;
         apcs.sort_by_key(|(vehicle, _)| (vehicle.index < first, vehicle.index));
-        for (vehicle, squad) in apcs {
+        for (n, &(vehicle, squad)) in apcs.iter().enumerate() {
             let index = vehicle.index;
             // Looking at the ways of one onto its roads is enough for a tick. The
             // others have their turn before it is looked at again.
             if self.bot_vehicles.ways.has_looked() {
                 self.bot_vehicles.apcs.first = index;
+                for &(vehicle, squad) in &apcs[n..] {
+                    if self.player_calls(vehicle, squad, now) {
+                        self.call_waits_a_look(vehicle.index);
+                    }
+                }
                 break;
             }
             if self.bot_vehicles.crews.contains_key(&index)

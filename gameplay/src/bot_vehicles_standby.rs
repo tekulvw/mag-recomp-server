@@ -41,8 +41,8 @@ pub(super) struct Standby {
     followed_at: Duration,
     lost_since: Option<Duration>,
     since: Duration,
-    /// At the last look a player's call was held for it, or it wasn't known where
-    /// the APC can go.
+    /// At the last look a player's call was held for it, had to wait for a look at
+    /// another APC, or it was still looked where this one can go.
     awaited: bool,
     /// A player has driven the APC from its start.
     pub(super) driven_off: bool,
@@ -170,7 +170,9 @@ impl<W: Write> Engine<W> {
         let all = self.bot_vehicles.standbys.iter();
         let looked: Vec<_> = all
             .map(|(&vehicle, standby)| {
-                let held = self.call_is_held(vehicle, now) || self.is_looked_at(vehicle);
+                // Nobody looks on while a player has the wheel.
+                let looked_at = self.is_looked_at(vehicle) && !self.player_has_wheel(vehicle);
+                let held = self.call_is_held(vehicle, now) || looked_at;
                 (vehicle, held, over(standby, held))
             })
             .collect();
@@ -253,6 +255,13 @@ impl<W: Write> Engine<W> {
             let unfit = &self.bot_vehicles.unfit;
             steps.contains_key(&standby.bot.bot) || unfit.contains_key(&standby.bot)
         })
+    }
+
+    /// A player's call for this APC is made at the next look.
+    pub(super) fn call_waits_a_look(&mut self, vehicle: u16) {
+        if let Some(standby) = self.bot_vehicles.standbys.get_mut(&vehicle) {
+            standby.awaited = true;
+        }
     }
 
     /// Whether somebody stands by this APC and a player of the squad is aboard.
