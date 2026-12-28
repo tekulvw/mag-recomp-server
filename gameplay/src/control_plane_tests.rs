@@ -37,12 +37,7 @@ fn pending_reward(engine: &mut Engine<Vec<u8>>, reservation: &str, world: u32) {
         leadership: None,
         frago: None,
     };
-    engine
-        .reward_order
-        .push_back((reward.reward_id.clone(), Duration::ZERO));
-    engine
-        .pending_rewards
-        .insert(reward.reward_id.clone(), reward);
+    engine.commit_rewards(vec![reward]);
 }
 
 #[test]

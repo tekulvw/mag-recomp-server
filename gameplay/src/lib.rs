@@ -1722,8 +1722,7 @@ pub struct Engine<W: Write> {
     firearm_assists: firearm_assists::State,
     bot_resupply: bot_resupply::State,
     pending_rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
-    /// Pending reward IDs, oldest first, with the time each was queued.
-    reward_order: std::collections::VecDeque<(String, Duration)>,
+    reward_order: reward_outbox::Order,
     reward_backlog: reward_outbox::Backlog,
     committed_rewards: std::collections::BTreeMap<String, progression::CommittedReward>,
     committed_reward_order: std::collections::VecDeque<String>,

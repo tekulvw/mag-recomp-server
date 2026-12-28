@@ -25,7 +25,7 @@ namespace Server.Medius
 
         /// <summary>Only a worker whose rewards stay unsettled can fill this: entries leave it within minutes otherwise.</summary>
         const int MaximumRewardOwners = 4096;
-        /// <summary>The worker lists its oldest rewards, at most this many in one reply. A full list may not be all of them.
+        /// <summary>The worker lists at most this many rewards in one reply. A shorter list is all of them, a full one may not be.
         /// Must equal MAX_REWARD_BATCH in gameplay/src/progression.rs.</summary>
         const int RewardsPerReply = 32;
 
@@ -43,13 +43,13 @@ namespace Server.Medius
             return false;
         }
 
-        // Called with _gate held. The worker offers such a reward again every second.
+        // Called with _gate held. The worker offers such a reward again every second at least.
         void LogUnknownRewardOwners(List<string> reservations)
         {
             var now = DateTime.UtcNow;
             if (reservations.Count == 0 || now < _nextUnknownRewardOwnerLog) return;
-            _nextUnknownRewardOwnerLog = now.AddSeconds(30);
-            Logger.Warn($"Gameplay reward rejected: {StreamScope} rewards={reservations.Count} unknown owner reservation={reservations[0]}");
+            _nextUnknownRewardOwnerLog = now + RefusedRewardLogInterval;
+            Logger.Error($"Gameplay reward rejected: {StreamScope} rewards={reservations.Count} unknown owner reservation={reservations[0]}");
         }
 
         // Called with _gate held from world maintenance.

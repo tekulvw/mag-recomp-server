@@ -1248,40 +1248,44 @@ namespace Server.Medius
             await _rewardAcknowledgements.WaitAsync();
             try
             {
-                var owners = new List<(GameplayReward reward, Reservation owner)>();
+                var offered = new List<(GameplayReward reward, Reservation owner, string refusal)>();
                 var unknown = new List<string>();
                 lock (_gate)
                 {
-                    // Validate the whole reward batch against authenticated admission,
+                    // Validate each reward against authenticated admission,
                     // never an account name supplied by a gameplay/client packet alone.
                     foreach (var reward in reply.Rewards)
                     {
                         // No one is left to credit. It stays with the worker, and the others are settled.
-                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner)) { unknown.Add(reward.ReservationId); continue; }
-                        if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
-                            reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId)
-                        { _rewardRetry = true; Logger.Warn($"Gameplay reward rejected: {StreamScope} admission identity mismatch"); return; }
-                        if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled)
-                        { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: repair rewards were disabled at admission"); return; }
-                        if (reward.Kind == MagProgressionCatalog.AssistRewardKind &&
-                            (!owner.AssistRewardsEnabled || reward.Frago == true && !owner.AssistFragoBonusEnabled))
-                        { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: assist reward or context was disabled at admission"); return; }
-                        if (MagProgressionCatalog.IsExtendedObjectiveRewardKind(reward.Kind) && !owner.ExtendedObjectiveRewardsEnabled)
-                        { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: extended objectives were disabled at admission"); return; }
-                        if (reward.Frago == true && MagProgressionCatalog.IsFragoSupportKind(reward.Kind) && !owner.FragoActionBonusEnabled)
-                        { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: FRAGO support was disabled at admission"); return; }
-                        if (reward.Frago == true && MagProgressionCatalog.IsFragoObjectiveKind(reward.Kind) && !owner.FragoObjectiveBonusEnabled)
-                        { _rewardRetry = true; Logger.Warn("Gameplay reward rejected: FRAGO objectives were disabled at admission"); return; }
-                        owners.Add((reward, owner));
+                        if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner)) unknown.Add(reward.ReservationId);
+                        else offered.Add((reward, owner, AdmissionRefusal(reward, owner)));
                     }
                     LogUnknownRewardOwners(unknown);
                 }
-                bool retry = unknown.Count > 0; bool pending = false;
+                // Characters with a refused reward in this list, and its match. Their later rewards of that match wait
+                // behind it, because their order counts: the fraction of a point carries over, and nothing is stored
+                // after the result. Everything else is settled, also what they earned in another match.
+                // The worker keeps the refused one, so the next list tries it again, but in a backlog, whose lists
+                // follow each other at once, only after a second.
+                var held = new HashSet<(string account, uint character, string match)>();
+                if (DateTime.UtcNow >= _nextRefusedRewardTry)
+                {
+                    _justRefusedRewards.Clear();
+                    _nextRefusedRewardTry = DateTime.UtcNow.AddSeconds(1);
+                }
+                void Hold(GameplayReward reward, Reservation owner, string reason)
+                {
+                    held.Add((owner.Account, owner.CharacterId, reward.MatchId));
+                    if (!_justRefusedRewards.Add(reward.RewardId)) return;
+                    LogRefusedReward(reward, owner, reason);
+                }
+                bool failed = false; bool pending = false;
                 var settled = new HashSet<string>(StringComparer.Ordinal); bool moved = false;
-                foreach (var pair in owners)
+                foreach (var (reward, owner, refusal) in offered)
                 {
                     lock (_gate) if (_disposed && _independentMatchCohorts) return;
-                    var reward = pair.reward; var owner = pair.owner;
+                    if (held.Contains((owner.Account, owner.CharacterId, reward.MatchId))) continue;
+                    if (refusal != null || _justRefusedRewards.Contains(reward.RewardId)) { Hold(reward, owner, refusal); continue; }
                     try
                     {
                         // Replacement reservations share the surviving round's native XP carry and result basis.
@@ -1297,8 +1301,7 @@ namespace Server.Medius
                                 DurableProgressionCommitted?.Invoke(owner.Account, owner.CharacterId);
                         }
                         finally { _rewardSettlement.Release(); }
-                        if (result.Result != MagNetResult.Success)
-                        { retry = true; Logger.Warn($"Gameplay reward not committed: player={owner.Client.DmeId} reason={result.Reason}"); break; }
+                        if (result.Result != MagNetResult.Success) { Hold(reward, owner, result.Reason); continue; }
                         lock (_gate) _receipts.Settle(GameplayReceiptLedger.RewardKey(reward));
                         // Publish the latest account record, not an older receipt snapshot.
                         // A missed notification is also repaired by the next0238 query.
@@ -1330,23 +1333,30 @@ namespace Server.Medius
                         }
                         var ack = await _bridge.RequestProgressionAsync(request);
                         bool ackRouted;
-                        lock (_gate) { ackRouted = Route(ack); if (!ackRouted) retry = true; else pending = ack.Rewards.Count > 0; }
+                        lock (_gate) { ackRouted = Route(ack); if (!ackRouted) failed = true; else pending = ack.Rewards.Count > 0; }
                         settled.Add(reward.RewardId);
                         moved = ackRouted && ack.Rewards.All(next => !settled.Contains(next.RewardId));
                         if (ackRouted) await ObserveLoadoutSelectionsAsync(ack);
                         Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
                     }
-                    catch (Exception e) when (e is IOException || e is InvalidDataException || e is UnauthorizedAccessException)
-                    { retry = true; Logger.Warn($"Gameplay reward persistence deferred: player={owner.Client.DmeId} error={e.GetType().Name}" +
-                        (e is InvalidDataException ? $" reason={e.Message}" : "")); break; }
+                    // The database works, but it can't read or change this character.
+                    catch (Exception e) when (e is InvalidDataException || e is CharacterStoreConflictException)
+                    { Hold(reward, owner, $"{e.GetType().Name}: {e.Message}"); }
+                    // The database itself fails, and it would for every other character.
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                    { failed = true; Logger.Warn($"Gameplay reward persistence deferred: player={owner.Client.DmeId} error={e.GetType().Name}"); break; }
                 }
                 lock (_gate)
                 {
-                    _rewardRetry = (_independentMatchCohorts && _rewardRetry) || retry || pending;
-                    // A whole list is stored and the worker holds more: a backlog, which players wait for at the
-                    // results screen. Ask again at once. Anything refused, unanswered or offered again keeps the pause.
-                    if (_independentMatchCohorts && !retry && pending && moved && reply.Rewards.Count >= RewardsPerReply)
+                    bool full = reply.Rewards.Count >= RewardsPerReply;
+                    _rewardRetry = (_independentMatchCohorts && _rewardRetry) || failed || pending || held.Count > 0 || unknown.Count > 0;
+                    // The list was full and the worker holds more: a backlog, which players wait for at the results
+                    // screen. Ask again at once, also past refused rewards, as long as others were settled and are no
+                    // longer offered. A failure, or a list with nothing to settle, keeps the pause.
+                    if (_independentMatchCohorts && !failed && pending && moved && full)
                         _nextRewardPoll = DateTime.MinValue;
+                    else _justRefusedRewards.Clear();
+                    if (full && !failed && settled.Count == 0) LogBlockedRewards(held.Select(entry => (entry.account, entry.character)).Distinct().Count(), unknown.Count);
                 }
             }
             finally { _rewardAcknowledgements.Release(); }

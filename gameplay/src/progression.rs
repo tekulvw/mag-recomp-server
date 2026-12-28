@@ -535,9 +535,8 @@ impl<W: Write> Engine<W> {
 
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
         self.reward_order
-            .iter()
-            .filter_map(|(id, _)| self.pending_rewards.get(id).cloned())
-            .take(MAX_REWARD_BATCH)
+            .list(MAX_REWARD_BATCH)
+            .filter_map(|id| self.pending_rewards.get(id).cloned())
             .collect()
     }
     /// Whether a tick of this heal still earns its healer something. One who
@@ -814,16 +813,8 @@ impl<W: Write> Engine<W> {
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);
         }
         self.pending_rewards.remove(&reward_id);
-        // Horizon settles in order, so this is nearly always the front.
-        if self
-            .reward_order
-            .front()
-            .is_some_and(|(id, _)| id == &reward_id)
-        {
-            self.reward_order.pop_front();
-        } else {
-            self.reward_order.retain(|(id, _)| id != &reward_id);
-        }
+        self.reward_order.remove(&pending);
+        debug_assert_eq!(self.pending_rewards.len(), self.reward_order.len());
         self.committed_rewards.insert(reward_id.clone(), receipt);
         self.committed_reward_order.push_back(reward_id);
         while self.committed_reward_order.len() > RETAINED_ACKNOWLEDGEMENTS {
