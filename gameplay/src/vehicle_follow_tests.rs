@@ -18,8 +18,19 @@ const WIDTHS: [usize; 21] = [
 ];
 
 fn dialect_with(families: &str, follow: Option<&str>, fills: Option<&str>) -> Dialect {
+    let crews = families.contains("ground").then_some("apcs");
+    dialect_with_crews(families, crews, follow, fills)
+}
+
+fn dialect_with_crews(
+    families: &str,
+    crews: Option<&str>,
+    follow: Option<&str>,
+    fills: Option<&str>,
+) -> Dialect {
     let config = LiveConfig::default()
         .with_vehicles(Some(families), None, None)
+        .and_then(|config| config.with_bot_crews(crews))
         .and_then(|config| config.with_ground_create_fields(fills))
         .and_then(|config| config.with_vehicle_follow(follow));
     Dialect::new(OptIn::from_value(Some("1")).unwrap(), config.unwrap())
@@ -312,6 +323,31 @@ fn switched_off_every_message_is_what_it_was() {
         assert_eq!(sent(&mut engine, dialect(Some("0")), v1), plain);
     }
     assert!(engine.v212_sequences.values().all(|map| map.is_identity()));
+}
+
+/// Bots at the wheel are what the interval is for. A server without them sends
+/// what it sent before there was one, whatever the interval is set to.
+#[test]
+fn without_bots_in_vehicles_every_message_is_what_it_was() {
+    let families = "emplacement,turret,ground";
+    let all = |crews, follow| -> Vec<_> {
+        let to = dialect_with_crews(families, crews, follow, None);
+        let (mut engine, steps) = ride();
+        let sent: Vec<_> = steps
+            .into_iter()
+            .map(|v1| sent(&mut engine, to, v1))
+            .collect();
+        assert!(sent.iter().any(|sent| !sent.is_empty()));
+        sent
+    };
+    for crews in [None, Some(""), Some("turrets")] {
+        for follow in [None, Some("150"), Some("300")] {
+            assert_eq!(all(crews, follow), all(crews, Some("0")), "{crews:?}");
+        }
+    }
+    for crews in ["escorts", "apcs"] {
+        assert_ne!(all(Some(crews), None), all(Some(crews), Some("0")));
+    }
 }
 
 #[test]

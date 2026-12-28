@@ -54,13 +54,17 @@ fn spawns_of(
     game_type: i8,
     squads: &[(u16, u8, u8, u16)],
 ) -> SpawnCatalog {
+    serde_json::from_value(spawns_with(engine, own, game_type, squads)).unwrap()
+}
+
+fn spawns_with(engine: &World, own: u16, game_type: i8, squads: &[(u16, u8, u8, u16)]) -> Value {
     let on_foot = ON_FOOT;
     let squads = squads.iter().map(|&(index, team, faction, vehicle)| {
         json!({"index":index,"team":team,"platoon":0,"squad":index % 16,"faction":faction,
             "available":[vehicle, on_foot],"default_spawn":on_foot})
     });
     let squads: Vec<_> = squads.collect();
-    serde_json::from_value(json!({
+    json!({
         "format":"mag_spawn_catalog","schema_version":1,"source":"SYNTHETIC APC crews",
         "active":{"map_name":engine.map_name(),"squad_index":own,
             "default_spawn":on_foot,"available":[on_foot]},
@@ -71,8 +75,7 @@ fn spawns_of(
         "maps":[{"name":engine.map_name(),"owner_faction":2,"spawn_count":1,
             "locations":[{"index":on_foot,"token":1,"kind":"on_foot",
                 "position":{"x":AWAY[0],"y":AWAY[1],"z":AWAY[2]}}],
-            "squads":squads}]}))
-    .unwrap()
+            "squads":squads}]})
 }
 
 fn board() -> Board {
@@ -1211,4 +1214,153 @@ fn match_configured_names_the_posts_an_apc_has_no_road_to() {
         said(&engine, "apcs"),
         json!({"v212_bot_apcs":"not_in_this_mode"})
     );
+}
+
+/// Everything a match with this setting sends, records and does in 25 s, in
+/// which a player boards the squad's APC and takes the gun and the wheel. The
+/// bots of both sides are free to do whatever they are set to.
+fn whole_world(
+    crews: Option<&str>,
+    prepared: bool,
+    timings: Option<&str>,
+) -> (Vec<(u16, String)>, Vec<Value>, Vec<String>) {
+    use crate::{
+        protocol_v212::live::{Dialect, LiveConfig},
+        spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::{
+            client_packet, empty_update,
+        },
+    };
+    let others = [
+        (1, 110., 97.5),
+        (ENEMIES, 200., 118.),
+        (ENEMIES, 200., 122.),
+    ];
+    let (engine, _) = landing(&[&ROUND_IT[..], &others].concat());
+    let mut engine = walkable(engine);
+    let orders = &mut engine.bot_registry.director.squad_orders;
+    orders.current.insert(1, Some(BESIDE_ROAD));
+    let config = LiveConfig::default()
+        .with_vehicles(Some("emplacement,turret,ground"), None, None)
+        .and_then(|config| config.with_bot_crews(crews))
+        .and_then(|config| config.with_vehicle_follow(timings))
+        .and_then(|config| config.with_wheel_pause(timings));
+    let opt_in = protocol_v212::OptIn::from_value(Some("1")).unwrap();
+    engine.v212 = Some(Dialect::new(opt_in, config.unwrap()));
+    if !prepared {
+        engine.vehicle_routes = None;
+    }
+    let config = engine.bot_registry.config.as_mut().unwrap();
+    config.autonomous = true;
+    let mut policy = crate::bot_objectives::ObjectivePolicy::bundled();
+    // The clock of the machine is to decide nothing.
+    policy.planning_slice_us = u64::MAX;
+    policy.wave_planning_slice_us = u64::MAX;
+    config.objective_policy = Some(policy);
+    crate::bot_gunners::tests::vehicles::arm_apc(&mut engine, OURS);
+    clear(&mut engine);
+    engine.writer.clear();
+    engine.world_tick_enabled = true;
+    let client = engine.active.as_mut().unwrap();
+    let player = client.reservation.player;
+    client.ground_vehicle_batch = 0;
+    client.emplacement_creation = None;
+    let (mut sent, mut places) = (Vec::new(), Vec::new());
+    let ask = |engine: &mut World, seat: u8, ms: u64| {
+        let mut wire = 0x0216u16.to_be_bytes().to_vec();
+        let vehicle = 0x0100_0000 | u32::from(OURS);
+        for word in [vehicle, seat.into(), 0x0380_0000 | u32::from(player)] {
+            wire.extend(word.to_be_bytes());
+        }
+        let mut reply = Response::success(format!("synthetic-seat-{ms}"));
+        reply.messages = dispatch(engine, &wire, ms - 10).unwrap();
+        engine.v212_outbound(engine.v212.unwrap(), &mut reply, at(ms - 10), 1);
+        let seated = own_seat(engine) == Some(seat);
+        let actor = engine.active.as_ref().unwrap();
+        assert!(
+            seated || crews.is_some_and(|crews| !crews.is_empty()),
+            "{ms}: {:?}, {} lists",
+            engine.last_gameplay_denial,
+            actor.ground_vehicle_batch
+        );
+        reply.messages
+    };
+    for ms in (START_MS + 50..=START_MS + 25_000).step_by(50) {
+        engine.active.as_mut().unwrap().last_event = at(ms);
+        // Its first updates bring its client the vehicles.
+        let mut messages = Vec::new();
+        if ms - START_MS <= 500 {
+            let sequence = engine.active.as_ref().unwrap().latest_owner_sequence + 1;
+            let hello = empty_update(engine.wire_profile, sequence, ms as u32 - 20);
+            messages = client_packet(&mut engine, player, &hello, ms - 20);
+        }
+        match ms - START_MS {
+            1000 => {
+                let beside = pose(&engine, OURS).position;
+                walk_to(&mut engine, [beside.x, FLOOR, beside.z + 2.6], ms - 20);
+                messages.extend(ask(&mut engine, 5, ms));
+            }
+            3000 => messages.extend(ask(&mut engine, GUN, ms)),
+            6000 => messages.extend(ask(&mut engine, WHEEL, ms)),
+            _ => {}
+        }
+        let done = engine.tick_world(at(ms), 1, format!("synthetic-{ms}"));
+        assert!(done.ok, "{ms}: {:?}", done.error);
+        let messages = messages.into_iter().chain(done.messages);
+        sent.extend(messages.map(|message| (message.player_id, message.payload_hex)));
+        for (index, bot) in &engine.bot_registry.bots {
+            let runtime = bot.target.runtime.unwrap();
+            places.push(format!(
+                "{ms} {index} {:?} {:?}",
+                runtime.position, bot.seat
+            ));
+        }
+    }
+    let log = String::from_utf8(engine.writer).unwrap();
+    let rows = log.lines().map(|line| {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        without_timings(&mut row);
+        row
+    });
+    (sent, rows.collect(), places)
+}
+
+/// Leaves out how long the machine took.
+fn without_timings(row: &mut Value) {
+    match row {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !name.ends_with("_us"));
+            fields.values_mut().for_each(without_timings);
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(without_timings),
+        _ => {}
+    }
+}
+
+/// Without bot crews a match is what it was before there were any, to the byte:
+/// the roads in the data and the timings of the new drivers count for nothing.
+#[test]
+fn without_crews_a_whole_world_sends_records_and_does_the_same() {
+    let base = whole_world(None, false, Some("0"));
+    assert!(base.0.len() > 100, "{}", base.0.len());
+    let shots = |row: &&Value| row["op"] == "bot_firearm_shot";
+    assert!(base.1.iter().filter(shots).count() > 10);
+    for (crews, prepared, timings) in [
+        (None, true, Some("0")),
+        (None, true, None),
+        (Some(""), true, None),
+    ] {
+        let same = whole_world(crews, prepared, timings);
+        assert!(
+            same.0 == base.0,
+            "{crews:?} {prepared} {timings:?}: packets"
+        );
+        assert!(
+            same.1 == base.1,
+            "{crews:?} {prepared} {timings:?}: records"
+        );
+        assert!(same.2 == base.2, "{crews:?} {prepared} {timings:?}: places");
+    }
+    // With them the same scene is another one.
+    let with = whole_world(Some("apcs"), true, None);
+    assert!(with.0 != base.0 && with.2 != base.2);
 }

@@ -1286,19 +1286,32 @@ fn the_wait_for_the_wheel_is_100_ms_unless_set() {
 /// It is sent only where the client can hold the vehicle and take the field.
 #[test]
 fn the_vehicle_follow_interval_applies_to_vehicles_that_are_sent() {
-    let ground = |config: LiveConfig| {
-        let config = config.with_vehicles(Some("ground"), None, None).unwrap();
+    let with_crews = |config: LiveConfig, crews| {
+        let config = config
+            .with_vehicles(Some("turret,ground"), None, None)
+            .unwrap();
+        let config = config.with_bot_crews(crews).unwrap();
         config.follow_interval()
     };
+    let ground = |config| with_crews(config, Some("apcs"));
     let base = LiveConfig::default;
     assert_eq!(ground(base()), Some(150));
     assert_eq!(base().follow_interval(), None, "no ground vehicles");
+    for crews in [None, Some("")] {
+        assert_eq!(with_crews(base(), crews), None, "no bot drives");
+    }
+    assert_eq!(with_crews(base(), Some("escorts")), Some(150));
     let off = base().with_vehicle_follow(Some("0")).unwrap();
     assert_eq!(ground(off), None);
     let aid = |fills| {
-        let config = base().with_vehicles(Some("ground"), None, None).unwrap();
+        let config = base()
+            .with_vehicles(Some("turret,ground"), None, None)
+            .unwrap();
         let config = config.with_ground_create_fields(Some(fills)).unwrap();
-        config.follow_interval()
+        config
+            .with_bot_crews(Some("apcs"))
+            .unwrap()
+            .follow_interval()
     };
     assert_eq!(aid("f2=0"), None);
     assert_eq!(aid("f13=0"), Some(150));

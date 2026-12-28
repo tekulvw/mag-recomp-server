@@ -131,8 +131,9 @@ pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
 pub const BOT_APC_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_APC_STARTS";
 /// The follow interval, in ms: how long the 2.12 client of a player aboard a
 /// ground vehicle takes to follow each position the server sends (see
-/// [`super::follow`]). Unset or empty: 150. `0`: none is sent, and the client
-/// keeps its own default. Any other whole number up to 65535 is used.
+/// [`super::follow`]). Sent only with bot crews for `escorts` or `apcs`. Unset
+/// or empty: 150. `0`: none is sent, and the client keeps its own default. Any
+/// other whole number up to 65535 is used.
 pub const VEHICLE_FOLLOW_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS";
 const DEFAULT_VEHICLE_FOLLOW_MS: u16 = 150;
 /// How long, in ms, a player aboard waits for the wheel of a vehicle that a bot
@@ -987,14 +988,16 @@ impl LiveConfig {
         Ok(self)
     }
     /// The follow interval a client gets for the ground vehicle its player is
-    /// aboard; `None` when none is sent. The creation aid's own interval
+    /// aboard; `None` when none is sent, as without bots that drive. The
+    /// creation aid's own interval
     /// ([`super::live_vehicles::GROUND_CREATE_FIELDS_ENV`]) holds for everyone
     /// instead, and the bisecting aids can leave out what it needs.
     pub fn follow_interval(&self) -> Option<u16> {
         const GROUND: u8 = 1;
         const UPDATE_RATE: u8 = 2;
         let vehicles = self.indices.vehicles();
-        let sent = vehicles.ground()
+        let sent = self.bot_crews.vehicles()
+            && vehicles.ground()
             && !vehicles.creates_with_follow_interval()
             && self.snapshot_types & (1 << GROUND) != 0
             && self.fields.allowed(GROUND) & (1 << UPDATE_RATE) != 0
