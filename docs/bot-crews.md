@@ -31,18 +31,32 @@ before, except for these, which are new with or without it:
   `MAG_GAMEPLAY_V212_BOT_APC_STARTS`.
 
 **State of this feature:** bots choose guns, walk to them and fire them by themselves.
-Synthetic tests cover the behaviour below on the server, and runs on the real maps
-without players were counted ([Measurements](#measurements)). No bot has started at or
-walked to a gun, or fired one, in a real game yet.
+They crew the Escorts they capture and drive their squad's APC. Synthetic tests cover
+the behaviour below on the server, and runs on the real maps without players were
+counted ([Measurements](#measurements)). A 2.12 client has seen the main cases in real
+games.
 
-**What a real game has shown:** one 2.12 client on one map, a defender in
-Acquisition, tried it twice on 2026-12-25, the second time with the rule that a bot
-stays off the gun while a player is aboard. The test-only placement file put the
-bot at the gun both times
-([Putting a bot at a bunker gun](retail-v212-integration.md#putting-a-bot-at-a-bunker-gun)).
-Points marked **(seen)** worked there. Points marked **(not confirmed)** have only
-synthetic tests. How a second client sees any of this, and Domination, have not
-been tried.
+**What a real game has shown:** one 2.12 client, on test servers, between 2026-12-25 and
+2026-12-28. **All of it was seen with earlier builds.** The present one, with the latest
+fixes and the merge of `main`, has not been run with a real client yet.
+
+- **Guns, in Acquisition:** a defender took the gun from a bot and gave it back. The
+  test-only placement file had put the bot there
+  ([Putting a bot at a bunker gun](retail-v212-integration.md#putting-a-bot-at-a-bunker-gun)).
+- **Guns, in Domination:** bots manned all 16 guns by themselves at the start of three
+  matches. They fired at the player, hit and killed. The player also took guns from them.
+- **Escorts, in Acquisition:** bots captured one, crewed it, waited until a barrier was
+  broken, drove 632 m and delivered it. They also delivered one the player had captured.
+- **APCs, in Domination:** bots drove their squads' APCs to the end of the road, and came
+  to drive the player who waited in one.
+- **APCs, in Interdiction:** bots drove 680 m with the player aboard, who also took the
+  wheel at full speed. A test aid started these rides.
+
+Points marked **(seen)** worked there, by the client's picture or by the server's
+records of those games. Points marked **(not confirmed)** have only synthetic tests and
+runs without players. Not tried or not looked at in a real game: how a second client
+sees any of this, joining while bots are at guns or driving, a squad leader's orders to
+crews, a bunker destroyed with a player inside, and a bot firing the gun of a vehicle.
 
 ## Behaviour
 
@@ -50,12 +64,12 @@ been tried.
 
 - **You can't see from outside that a bot is at the gun until it fires.** The
   client showed no figure and no name at the gun from 13 m away, as one client saw
-  it on one map **(seen)**. Whether a player at the gun looks the same was not
-  compared. Its fire gives it away, as described [below](#how-a-gunner-fights)
-  **(not confirmed)**. The prompt to board is the normal one **(seen)**.
+  it **(seen)**. A player at the gun shows no figure either, but teammates see a
+  name. Its fire gives it away: muzzle flash and tracers are drawn
+  **(seen)**. The prompt to board is the normal one **(seen)**.
 - **You come near on foot.** If you could be given the gun and come within
   **5 m** of a place to board the bunker, the bot leaves the gun **(seen)**. It
-  moves to a passenger seat, or gets out when none is free **(not confirmed)**.
+  moves to a passenger seat **(seen)**, or gets out when none is free **(not confirmed)**.
   The gun then stays free for **10 seconds** **(seen)**. If those
   10 seconds are already running for someone else when you come near, you have
   what is left of them **(not confirmed)**. If you walk up and board in that time,
@@ -119,7 +133,8 @@ player in that seat **(not confirmed)**.
 
 ### Bots that start the match at their gun
 
-Everything here is **(not confirmed)** in a real game.
+At the start of three Domination matches all 16 guns had a bot **(seen)**. The rest is
+**(not confirmed)** in a real game.
 
 When the first bots of a side come into a match, one of them for each of its working
 guns starts beside that bunker instead of at its normal start point: on foot, on the
@@ -173,7 +188,8 @@ start of the match for that too: see
 
 ### How bots choose and reach a gun later
 
-Everything here is **(not confirmed)** in a real game.
+A gun that had lost its gunner got the next bot **(seen)**. The rest is **(not confirmed)**
+in a real game.
 
 Every bunker whose turret works and whose data the server knows has one post, from
 the moment the match starts. The test aid
@@ -248,7 +264,10 @@ A gun that wants a bot and has had none to send for **10 seconds** says why in a
 
 ### How a gunner fights
 
-Everything here is **(not confirmed)** in a real game.
+A player attacked such guns in Domination **(seen)**: flash and tracers were drawn, cover
+protected, no shot of any gunner went farther than 119 m, and the kill feed named the bot and
+the gun. The player died four times, always to a single gun, 1.6 to 12.6 seconds after its
+first hit, at 27 to 57 m. The rest is **(not confirmed)** in a real game.
 
 This is about bunkers. The bot at a vehicle's gun fights by the same rules;
 [what differs is below](#the-gun-of-a-vehicle).
@@ -487,8 +506,9 @@ Bots get into the Escorts their side has captured
 and Domination into their squad's APC
 ([Bots drive their squad's APC](#bots-drive-their-squads-apc)). In Acquisition they get into an
 APC only to clear it off an Escort's road. The test-only placement file can put them in either.
-This is what the server does with a bot in a vehicle. It has synthetic tests and headless
-runs on real maps **(not confirmed)** in a real game.
+This is what the server does with a bot in a vehicle. A bot at the wheel, the player taking the
+wheel from inside and from outside, and the bot moving to the back for it worked in a real game
+**(seen)**. The rest has synthetic tests and headless runs on real maps **(not confirmed)**.
 
 - **Trucks are for players.** Bots neither drive a [motor-pool
   truck](ground-vehicles.md#motor-pool-trucks-212) nor man its gun. One that is parked on a road is in
@@ -526,15 +546,17 @@ delivery has its `bot_seat` row inside the record of that tick, with `reason`
 
 In Acquisition, with `MAG_GAMEPLAY_V212_BOT_CREWS=escorts` (or `turrets,escorts`). The server
 refuses to start with it if it has no vehicle collision rules (`--vehicle-collision-rules`),
-because bots do not stop for enemies. **(not confirmed)** in a real game: it has synthetic
-tests and headless runs on real maps.
+because bots do not stop for enemies. In a real game a crew got in after the capture, waited until a
+barrier was broken, drove off, gave the player the wheel, drove on from there afterwards, moved a
+parked vehicle aside, stopped for the player on the road without touching them, and delivered the
+Escort **(seen)**. The rest has synthetic tests and headless runs on real maps **(not confirmed)**.
 
 - **When the capture is complete**, up to four bots of the attackers walk to the Escort: one
   drives, one takes the gun, two ride along. They are the nearest free ones within 150 m, those
   of squads whose player has given an order last. The last bot of a squad at its objective stays
   there, and so does a bot that arms, defuses, repairs or heals.
 - **They walk right up to it** before they get in: to the nearest of the places beside its body where
-  people get out, at most 1.5 m from it. **(not confirmed)** in a real game. A bot can board from 2 m off
+  people get out, at most 1.5 m from it **(seen** for the driver of a squad's APC**)**. A bot can board from 2 m off
   the body, or 1.5 m off any place where people get out, also those a few metres before and behind it.
   If it has not got to its side 2 seconds after that, has no way on or is threatened, it gets in from
   where it is. If it gets no nearer for 2 seconds before that, or there is no way to the side, it goes to
@@ -546,8 +568,9 @@ tests and headless runs on real maps.
   drives keeps it, with the bots as passengers. When they leave it, the 20 seconds count again,
   and bots drive on from there.
 - **Passing through the driver's seat is not driving.** The game puts whoever gets in at the wheel if
-  that is free, also if they only want to be driven. **(not confirmed)** in a real game. This is the
-  same for Escorts and a squad's APC:
+  that is free, also if they only want to be driven. This is the same for Escorts and a squad's APC. With an
+  APC it worked: sitting at the wheel for a few seconds was no drive, and after a real drive a bot
+  took over 20 seconds later **(seen)**. The rest is **(not confirmed)** in a real game:
   - You have driven once the vehicle has gone 3 m with the throttle pressed, forwards or backwards,
     since you took the wheel. Rolling down a slope, being pushed, standing still and a short touch of
     the throttle don't count, however far the vehicle gets.
@@ -652,8 +675,10 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
 ### Bots drive their squad's APC
 
 In Interdiction and Domination, with `MAG_GAMEPLAY_V212_BOT_CREWS=apcs` (or `turrets,apcs`). It
-needs the vehicle collision rules, as `escorts` does. **(not confirmed)** in a real game: it has
-synthetic tests and headless runs on real maps. `apcs` is accepted in every mode; in the others
+needs the vehicle collision rules, as `escorts` does. In Domination, bots drove APCs of their own
+accord to the end of the road. One left beside its road was backed up and driven on, and it stopped
+for the player standing behind it **(seen)**. In Interdiction only rides that a test aid had started
+were seen. The rest has synthetic tests and headless runs on real maps **(not confirmed)**. `apcs` is accepted in every mode; in the others
 `match_configured` says `not_in_this_mode`. This is what bots do in Interdiction.
 [In Domination](#in-domination) they go elsewhere and do the rest in the same way.
 
@@ -681,7 +706,9 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
   drives or is about to drive. An APC that is where it was to go is such a one, though its gunner
   stays in it. It takes a road that leads round such a vehicle if there is one.
 - **A bot comes to drive you if you wait in your squad's APC.** Without this rule nobody might: the
-  squad's bots can start nearer to the fight than the APC. **(not confirmed)** in a real game.
+  squad's bots can start nearer to the fight than the APC. In Domination a bot came, from up to 48 m
+  away, and drove the player to the end of the road. After the player had driven the APC back from
+  there, the next one came **(seen)**. The details below are **(not confirmed)** in a real game.
   - Once the squad's 60 seconds are over and you have been aboard for 10 seconds more, off the
     wheel, the nearest free bot comes, even if the ride is not worth its walk. Changing to another
     seat does not start the time again. At the wheel it stops, and starts again only if you drive.
@@ -739,7 +766,9 @@ synthetic tests and headless runs on real maps. `apcs` is accepted in every mode
 
 #### Bots that start the match at their APC
 
-Everything here is **(not confirmed)** in a real game. It is the same in Interdiction and Domination.
+It is the same in Interdiction and Domination. In a Domination match 56 bots started beside seven
+APCs and were aboard within 0.1 seconds, and all their rides arrived **(seen)**. The rest is
+**(not confirmed)** in a real game.
 
 When the first bots of a side come into a match, those of a squad without a player start beside the
 squad's APC instead of at their normal start points: on foot, on the ground, where people get out of
@@ -769,7 +798,9 @@ walk is not asked, because they have none.
 ##### One stays by the APC of a squad with players
 
 Without this the squad's bots are far ahead when a player who waits aboard gets a driver, and the
-one that is called may be shot on the way back.
+one that is called may be shot on the way back. In Domination the bot waited beside the APC, kept up
+with it while it rolled, and drove about 70 seconds after the start of the battle **(seen)**. The
+rest is **(not confirmed)** in a real game.
 
 - **One bot starts on foot beside the APC**, by the rules above, whoever of the squad sits in it
   already. The others start as ever. That is also so if a player is at the wheel by then, where the
@@ -800,7 +831,8 @@ one that is called may be shot on the way back.
 
 #### In Domination
 
-**(not confirmed)** in a real game. Only the attackers have APCs. The defenders' trucks have no
+Which road an APC takes here is **(not confirmed)** in a real game, only that it gets to the end of
+one **(seen)**. Only the attackers have APCs. The defenders' trucks have no
 seats, and bots leave them alone.
 
 - **To the bunker line first.** The crew stops there while the outermost bunker before the point
@@ -937,8 +969,11 @@ The test-only placement file can also have a bot drive
   together with the wheel. So your game gets no more positions of it once you have asked
   ([`MAG_GAMEPLAY_WHEEL_PAUSE_MS`](retail-v212-integration.md)). The game of everyone aboard is also
   told to follow the vehicle over a longer time, so that it still rolls on your screen when the wheel
-  is yours ([`MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS`](retail-v212-integration.md)). That this is enough is
-  **(not confirmed)**. If you change seats, get out or die in that moment, you don't get the wheel.
+  is yours ([`MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS`](retail-v212-integration.md)). The pause helps, but
+  it is no full cure **(seen)**: the speed broke down clearly in 12 of 12 takeovers in which the lab
+  undid it, and in none of 12 with it. In a later round with the pause the picture still slowed
+  down clearly in five of seven, for about a second. In one of these the vehicle really stood, as
+  before; for the others that is not known. If you change seats, get out or die in that moment, you don't get the wheel.
   Another player who asks for it in that moment is refused, as if you had it already.
 - **You walk up to it.** If you may have the wheel, it slows to walking pace while you walk
   towards it or stand within 2 m of it, for at most 10 seconds each time. If you only stand
