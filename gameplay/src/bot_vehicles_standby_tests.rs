@@ -588,6 +588,51 @@ fn the_call_waits_for_it_20_s_at_most() {
     assert_eq!(went(&engine), ["no_ride"]);
 }
 
+/// The bot stands by, and the call has just been made. The time then.
+fn just_called() -> (World, u16, u64) {
+    let (mut engine, bot) = placed_for_player(true, Some(BACK));
+    let mut now = DUE - 500;
+    run_all(&mut engine, FIRST_MS, now, |_| {});
+    loop {
+        assert!(now < DUE + 1000);
+        engine.call_apc_crews(at(now + 50), 1).unwrap();
+        if !events(&engine, "called").is_empty() {
+            break;
+        }
+        run_all(&mut engine, now, now + 50, |_| {});
+        now += 50;
+    }
+    assert!(events(&engine, "assigned").is_empty());
+    (engine, bot, now)
+}
+
+#[test]
+fn a_call_just_made_is_not_lost_when_nobody_else_could_come() {
+    let (mut engine, bot, now) = just_called();
+    for other in members(&engine, SQUAD) {
+        rests(&mut engine, other, now + 600_000);
+    }
+    rests(&mut engine, bot, now + 3000);
+    run_all(&mut engine, now, now + 2900, |engine| {
+        assert!(events(engine, "over").is_empty(), "{:#?}", rows(engine));
+    });
+    live(&mut engine, now + 2900, 1500, drives(OURS));
+    assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
+    assert_eq!(events(&engine, "called").len(), 1);
+}
+
+#[test]
+fn a_call_just_made_waits_20_s_for_it_at_most() {
+    let (mut engine, bot, now) = just_called();
+    rests(&mut engine, bot, now + 60_000);
+    let next = live(&mut engine, now, 60_000, |engine| {
+        !events(engine, "assigned").is_empty()
+    });
+    assert!((DUE + 19_500..=DUE + 21_000).contains(&next), "{next}");
+    assert_ne!(events(&engine, "assigned")[0]["object_index"], bot);
+    assert_eq!(events(&engine, "called").len(), 1);
+}
+
 /// The first wave of both sides, when the first bots come in.
 const OPENS: u64 = FIRST_MS + 100_000;
 const LOADS: CharacterLife = CharacterLife::AwaitingFirstSpawn;

@@ -605,9 +605,12 @@ impl<W: Write> Engine<W> {
         {
             let leaves = self.follow_post(crew, drives, now, wall)?;
             let places = self.apc_places(crew, number);
+            // A call that waits for the bot that stands by needs no other yet.
+            let held = crew.wants_a_driver() && self.call_is_held(index, now);
             if let Some(squad) = &mut crew.squad {
                 squad.bots = places;
-                squad.leaves = leaves.or((places == 0 && !drives).then_some("nobody_near"));
+                squad.leaves =
+                    leaves.or((places == 0 && !drives && !held).then_some("nobody_near"));
             }
         }
         let Some(reason) = crew.squad.as_ref().and_then(|squad| squad.leaves) else {

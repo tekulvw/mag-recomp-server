@@ -56,6 +56,8 @@ pub(super) struct Calls {
 pub(super) struct Call {
     /// Its bot has been chosen. There is no second one.
     pub(super) sent: bool,
+    /// When it last waited for the bot that stands by, which was away.
+    held_at: Option<Duration>,
 }
 
 /// The fight of the player at the gun.
@@ -270,9 +272,14 @@ impl<W: Write> Engine<W> {
         let Some(number) = crew.squad.as_ref().map(|squad| squad.index) else {
             return Ok(None);
         };
-        let Some(sent) = crew.call_to_start().map(|call| call.sent) else {
+        let held = self.call_is_held(index, now);
+        let Some(call) = crew.call_to_start() else {
             return Ok(None);
         };
+        if held && !call.sent {
+            call.held_at = Some(now);
+        }
+        let (sent, held_at) = (call.sent, call.held_at);
         let aboard = self.bots_aboard(index).count();
         let at_wheel = self.at_wheel(index, now).filter(|_| aboard == 0);
         if let Some(reason) = at_wheel.and_then(AtWheel::keeps_bots_away) {
@@ -283,7 +290,9 @@ impl<W: Write> Engine<W> {
             return Ok(None);
         }
         let nobody = aboard + crew.walking().len() == 0;
-        let long = now.saturating_sub(crew.open_since) >= CALLS_AGAIN_AFTER;
+        // The time to look for one begins when the call waits for its own no more.
+        let looks_since = held_at.map_or(crew.open_since, |held| held.max(crew.open_since));
+        let long = now.saturating_sub(looks_since) >= CALLS_AGAIN_AFTER;
         if nobody && (sent || long) {
             return Ok(Some("nobody_near"));
         }
