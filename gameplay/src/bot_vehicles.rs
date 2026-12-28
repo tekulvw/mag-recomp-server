@@ -61,6 +61,8 @@ mod clients;
 pub(crate) mod crews;
 #[path = "bot_vehicles_mates.rs"]
 mod mates;
+#[path = "bot_vehicles_nobody_comes.rs"]
+mod nobody_comes;
 #[path = "bot_vehicles_players.rs"]
 mod players;
 #[path = "bot_vehicles_rides.rs"]

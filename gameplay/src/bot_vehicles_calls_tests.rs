@@ -15,6 +15,8 @@ mod back_first;
 mod boarding;
 #[path = "bot_vehicles_driven_back_tests.rs"]
 mod driven_back;
+#[path = "bot_vehicles_nobody_comes_tests.rs"]
+mod nobody;
 
 /// 105 m and more from the APC, the nearest first, and 35 m and less from the
 /// post, but none at it.

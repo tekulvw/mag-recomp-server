@@ -566,6 +566,8 @@ fn the_call_waits_for_it_even_past_its_own_time() {
     run_all(&mut engine, DUE - 1000, DUE + 14_900, |engine| {
         assert!(events(engine, "called").is_empty() && on_duty(engine, bot));
     });
+    let told = events(&engine, "nobody_comes");
+    assert_eq!((told.len(), &told[0]["reason"]), (1, &json!("held")));
     live(&mut engine, DUE + 14_900, 1500, drives(OURS));
     assert_eq!(engine.bot_driver(OURS).unwrap().bot, bot);
     assert!(went(&engine).is_empty());

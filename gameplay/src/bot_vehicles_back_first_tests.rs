@@ -247,6 +247,9 @@ fn nobody_is_called_for_a_player_without_a_way_and_the_record_says_why() {
         (&json!("bunker_line"), &json!(format!("line-{OURS}-0")))
     );
     assert!(when(row) >= CALLED_MS && when(row) < CALLED_MS + 5000);
+    // Only once.
+    let others = events(&engine, "nobody_comes");
+    assert!(others.is_empty(), "{others:#?}");
 }
 
 #[test]

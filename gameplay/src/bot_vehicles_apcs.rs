@@ -304,7 +304,7 @@ impl<W: Write> Engine<W> {
     /// there. They don't get in again for that. A player may have driven it away
     /// since. Bots drive it there again once that is worth it at all: each ride
     /// takes it [`WORTH_M`] on or more, wherever on the road the last one ended.
-    fn is_there(&self, vehicle: Key, goal: Goal) -> bool {
+    pub(super) fn is_there(&self, vehicle: Key, goal: Goal) -> bool {
         let reached = self.bot_vehicles.apcs.reached.get(&vehicle.index);
         reached.is_some_and(|&(its, last, end)| {
             let current = self.current(vehicle);
@@ -337,16 +337,18 @@ impl<W: Write> Engine<W> {
             }
     }
 
-    /// Whether a vehicle that nobody drives or is about to drive stands across
-    /// the road between here and the post. Bots have no way to move it.
     fn is_parked_on(&self, vehicle: u16, road: &Arc<Route>) -> bool {
-        let (Some(place), Some(runtime)) = (self.joins_at(vehicle, road), &self.ground_runtime)
-        else {
-            return false;
-        };
+        self.parked_on(vehicle, road).is_some()
+    }
+
+    /// A vehicle that nobody drives or is about to drive and that stands across
+    /// the road between here and the post. Bots have no way to move it.
+    pub(super) fn parked_on(&self, vehicle: u16, road: &Arc<Route>) -> Option<u16> {
+        let place = self.joins_at(vehicle, road)?;
+        let runtime = self.ground_runtime.as_ref()?;
         let until = place.track.length() - NEAR_THE_END_M;
         let [half_width, half_length] = road.half_extents;
-        runtime.vehicles().any(|other| {
+        let across = |other: &&ground::Vehicle| {
             let index = other.key.index;
             if index == vehicle || other.body == ground::Body::Inactive {
                 return false;
@@ -365,7 +367,8 @@ impl<W: Write> Engine<W> {
                 .map(|n| outline_on(&place.track, first + n as f64, road.half_extents))
                 .any(|own| road::overlap(&own, &its))
                 && !self.is_driven(index)
-        })
+        };
+        runtime.vehicles().find(across).map(|other| other.key.index)
     }
 
     /// Whether somebody drives a vehicle or is about to. Those left in an APC that
@@ -497,14 +500,21 @@ impl<W: Write> Engine<W> {
             if self.is_looked_at(index) {
                 continue;
             }
-            let Some(goal) = goal.filter(|_| rides) else {
+            let Some(to) = goal.filter(|_| rides) else {
                 if calls && let Some(goal) = goal.or_else(|| self.goal_out_of_reach(index, squad)) {
                     self.tell_no_way_back(vehicle, goal, now, wall)?;
+                }
+                // That may have asked for another road.
+                if !self.is_looked_at(index) {
+                    self.tell_nobody_comes(vehicle, squad, goal, now, wall)?;
                 }
                 self.standby_not_needed(index, squad, now, wall)?;
                 continue;
             };
-            let mut crew = VehicleCrew::of_squad(vehicle, goal, squad, now);
+            if let Some(told) = self.bot_vehicles.calls.told.get_mut(&index) {
+                told.note_called();
+            }
+            let mut crew = VehicleCrew::of_squad(vehicle, to, squad, now);
             if let Some(squad) = &mut crew.squad {
                 squad.call = called.then(Call::default);
             }

@@ -835,8 +835,35 @@ In the records, `bot_vehicle_crew` has an `event`:
 | `refused` | a bot could not change its seat; `code` says why |
 | `steps_aside` | a bot on foot is sent out of the vehicle's way |
 | `no_way_back` | the vehicle was left beside its roads, and it can get onto none of them, not even by backing up; once for each place, when its crew gets out or when a player waits in it for a driver. `roads` has for each a `route`, `why` and, if the ground behind was looked at, `room_behind_m`, how far it could go back. `why` is what is in the way forward from where it stands: `too_far`, `faces_away`, `road_ends_too_soon` (before it would be on it), `ground` (none, or too steep), `map`, `structure` or `vehicle` |
+| `nobody_comes` | the call of a player who waits in their squad's APC is due, and no bot is called; `reason` says why (see below) and `waited_ms` how long they have waited |
 | `gives_up` | bots leave the vehicle for at least `for_ms`; `reason` is `blocked`, `off_the_road`, `on_its_side`, `no_ground`, `cannot_start` or `gives_turn` |
 | `over` | there is no crew any more; `reason` is `delivered`, `vehicle_gone`, `not_needed` or that of `gives_up`; for a squad's APC also `arrived`, `no_road_to_post`, `left_to_players` (its head start), `player_drives`, `player_at_wheel` or `nobody_near` |
+
+`nobody_comes` only tells; it changes nothing about who drives when. It has the first `reason` that
+applies in this order:
+
+| `reason` | |
+|---|---|
+| `no_post` | the squad has nowhere to go with it, or no road there is open (`for` is `null`) |
+| `arrived` | bots have driven it there, and it still stands less than 60 m from where that ended |
+| `given_up` | bots have left it for a while; `given_up_for` is the `reason` of their `gives_up`, such as `gives_turn` |
+| `held` | the call waits for the bot that stays by the APC, which is out of the way for the moment |
+| `again_later` | the last bot called for this player was lost; the next may come in `again_in_ms` |
+| `no_bot` | no bot of the squad would come |
+| `at_the_end` | less than 60 m is left of every road there |
+| `parked_on` | the vehicle `parked`, which nobody drives, stands on the road, or right behind if the APC has to go back first |
+| `off_the_road` | it can't get onto a road there from where it stands |
+
+- `left_m` is how much is left of the road with the most, counted as the 60 m are: from the middle of the
+  APC to the very end. It is missing without a post.
+- `nearest_bot_m` is how far the nearest living bot of the squad is, in a straight line, and
+  `nearest_bot` what keeps it: `threatened`, `too_far` (more than 200 m), `at_the_post` (within 30 m of
+  what the squad fights for), `other_work`, `found_no_way` (to an APC, a moment ago) or `free`. Both are
+  missing if none is alive.
+- A reason is told once. Another one is told when it applies, but not within 10 seconds of the last
+  record. It starts anew when nobody waits any more, or once a bot has been called.
+- Nothing is told while it is still looked at where the APC can go, nor of a squad without a player
+  aboard. Where a `no_way_back` has been recorded for the place, the last three reasons are not told.
 
 `match_configured` has `v212_bot_apc_starts` with `apcs`: whether squads start at their APCs. If they
 do, two more records tell how it went, once that is settled:

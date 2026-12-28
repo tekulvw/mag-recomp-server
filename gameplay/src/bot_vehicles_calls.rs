@@ -43,7 +43,9 @@ pub(super) struct Calls {
     /// When that was noted last.
     noted_at: Duration,
     /// When a bot may be called to each vehicle again.
-    again_at: BTreeMap<u16, Duration>,
+    pub(super) again_at: BTreeMap<u16, Duration>,
+    /// What was told of each vehicle in which a player waits in vain.
+    pub(super) told: BTreeMap<u16, nobody_comes::Told>,
     /// When a player last fired the gun of each vehicle, and who.
     fired_at: BTreeMap<u16, (Key, u16, Duration)>,
     seen: Seen,
@@ -179,6 +181,8 @@ impl<W: Write> Engine<W> {
         }
         let calls = &mut self.bot_vehicles.calls;
         calls.noted_at = now;
+        let waits = |vehicle| waiting.range((vehicle, 0)..=(vehicle, u16::MAX)).next();
+        calls.told.retain(|&vehicle, _| waits(vehicle).is_some());
         calls.waiting = waiting;
         calls.again_at.retain(|_, again_at| now < *again_at);
     }
@@ -189,6 +193,12 @@ impl<W: Write> Engine<W> {
         let waiting = waiting.range((vehicle, 0)..=(vehicle, u16::MAX));
         let due = waiting.map(|(_, (_, since))| *since + WAITS_FOR).min();
         due.filter(|due| now >= *due)
+    }
+
+    /// How long a player has waited in this vehicle, if that is long enough.
+    pub(super) fn has_waited(&self, vehicle: u16, now: Duration) -> Option<Duration> {
+        let due = self.call_due(vehicle, now)?;
+        Some(now.saturating_sub(due) + WAITS_FOR)
     }
 
     /// Whether a player's call waits for the bot that stands by this APC, which
