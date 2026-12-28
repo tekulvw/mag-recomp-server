@@ -16,9 +16,6 @@ use std::{
     time::Duration,
 };
 
-/// The last place on X and Z a position can name, and how far up or down Y goes.
-const LAST_INSIDE_M: f32 = 2048. - 1. / 32.;
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
@@ -120,6 +117,9 @@ impl PolicyKind {
         })
     }
 }
+
+/// The last place on X and Z a position can name, and how far up or down Y goes.
+const LAST_INSIDE_M: f32 = 2048. - 1. / 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Policy {

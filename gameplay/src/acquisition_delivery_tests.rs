@@ -212,6 +212,46 @@ fn acquisition_delivery_defers_for_wrong_binding_or_unqualified_current_exit() {
     );
 }
 
+/// The Escort's exit points are beyond the edge of the world: nobody has a place
+/// there, so the delivery waits, as for any other without room.
+#[test]
+fn acquisition_delivery_waits_while_the_exits_are_outside_the_world() {
+    let mut engine = delivery_fixture();
+    position(&mut engine, 1000., 1040.);
+    let doors = |engine: &mut Engine<Vec<u8>>,
+                 new: &dyn Fn(&mut Vec<vehicle_exit::ExitCandidate>)| {
+        let mut vehicles = engine.ground_vehicles.as_mut().unwrap().creations_mut();
+        let escort = vehicles.find(|vehicle| vehicle.index == 4).unwrap();
+        let before = escort.passenger_exit_candidates.clone();
+        new(&mut escort.passenger_exit_candidates);
+        before
+    };
+    let state = |engine: &Engine<Vec<u8>>| {
+        let runtime = engine.ground_runtime.as_ref().unwrap();
+        runtime.get(4).unwrap().state
+    };
+    let real = doors(&mut engine, &|doors| {
+        for door in doors {
+            door.ranking_offset = [-1200., 0., 0.];
+            door.position_offset = door.ranking_offset;
+        }
+    });
+    for ms in [3300, 3400] {
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(ms), 3)
+            .unwrap();
+        assert_eq!(state(&engine), 2);
+        assert_eq!(engine.active.as_ref().unwrap().ground_seat.unwrap().seat, 0);
+    }
+    // With them back it is delivered.
+    doors(&mut engine, &|doors| doors.clone_from(&real));
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3500), 4)
+        .unwrap();
+    assert_ne!(state(&engine), 2);
+    assert_eq!(engine.active.as_ref().unwrap().ground_seat, None);
+}
+
 #[test]
 fn acquisition_delivery_rejection_and_log_failure_leave_seat_and_escort_installed() {
     let mut engine = delivery_fixture();

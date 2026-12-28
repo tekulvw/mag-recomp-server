@@ -382,9 +382,10 @@ fn strafe_endpoints(origin: [f32; 3], spawn: [f32; 3], pass: u8, length: f32) ->
     let (sin, cos) = [0.0_f32, -1.047, 1.047][usize::from(pass)].sin_cos();
     let offset_x = x.mul_add(cos, -(z * sin)) * (length * 0.5);
     let offset_z = x.mul_add(sin, z * cos) * (length * 0.5);
+    // A pass comes in from the spawn's side and leaves on the far one.
     [
-        [origin[0] + offset_x, origin[2] + offset_z],
         [origin[0] - offset_x, origin[2] - offset_z],
+        [origin[0] + offset_x, origin[2] + offset_z],
     ]
 }
 

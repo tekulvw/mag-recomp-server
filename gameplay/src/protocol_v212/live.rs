@@ -1500,11 +1500,18 @@ impl Dialect {
                     .map_err(|_| "v212_squad_index_out_of_range")?;
             }
             Message::CommandAbility => {
-                // u16 squad, then the target handle at 22.
+                // u16 squad, u16 ability, then the target handle at 22.
                 let squad = out.get(2..4).ok_or("invalid_v212_command_ability")?;
                 let squad = u16::from_be_bytes(squad.try_into().expect("two bytes"));
                 let squad = self.cx(live_objects::Direction::ToV1).squad(squad);
                 out[2..4].copy_from_slice(&squad.to_be_bytes());
+                // The ability number at 4 follows the engine's order; one
+                // 2.12 does not have stays and is refused by the parser.
+                let ability = out.get(4..6).ok_or("invalid_v212_command_ability")?;
+                let ability = u16::from_be_bytes(ability.try_into().expect("two bytes"));
+                if let Ok(ability) = crate::active_abilities::Ability::from_v212_code(ability) {
+                    out[4..6].copy_from_slice(&ability.code().to_be_bytes());
+                }
                 handles_at(&mut out, &[22], back)?;
             }
             other => handles_at(&mut out, inbound_handles(other), back)?,
@@ -1649,12 +1656,7 @@ impl Dialect {
             OBJECT_UPDATE => {
                 let deferred = self.config.defer_types & self.config.snapshot_types;
                 let carried = live_objects::v1_mask(bytes)
-                    .map(|mask| {
-                        (0..live_objects::V1_TYPE_BITS as u8)
-                            .filter(|t| mask & (1 << t) != 0)
-                            .filter_map(live_objects::type_to_v212)
-                            .fold(0u32, |m, t| m | 1 << t)
-                    })
+                    .map(live_objects::carried_types)
                     .unwrap_or(0);
                 if carried & deferred != 0 {
                     let part = |allowed| {

@@ -132,6 +132,9 @@ namespace Server.Medius
                     return new CharacterStoreUnavailableException($"Character database unavailable ({pg.SqlState}).", e);
                 case PostgresException pg:
                     return new CharacterStoreUnavailableException($"Character database error ({pg.SqlState}).", e);
+                case System.Text.Json.JsonException or InvalidCastException or OverflowException:
+                    // The database answered with a value that does not fit: that row is damaged, not the connection.
+                    return new InvalidDataException($"Character database holds an unreadable value ({e.GetType().Name}).", e);
                 case NpgsqlException or TimeoutException or System.Net.Sockets.SocketException or InvalidOperationException:
                     Trip();
                     return new CharacterStoreUnavailableException("Character database unavailable: " + e.GetType().Name + ".", e);

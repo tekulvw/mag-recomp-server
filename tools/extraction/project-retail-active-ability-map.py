@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Project retail leadership ability map bindings from caller-supplied inputs."""
+"""Project retail leadership ability map bindings from caller-supplied inputs.
+
+`--source-set retail-v2.12` binds the 2.12 levels: the objective slots and each
+objective's trigger order come from the pool census layer the worker's catalog names,
+and everything else from the level itself. An input of the other build is refused.
+"""
 
 import argparse
 import hashlib
@@ -12,6 +17,10 @@ import struct
 import sys
 
 TOOLS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS))
+import source_sets  # noqa: E402
+import v212_census  # noqa: E402
+
 RETAIL_SHA256 = '0089f0d6d17e48533ce7ff8d943dddd03487b925e7b04a1a055bfb907568694c'
 TERRAIN_CLASS = '284c2f78'
 TERRAIN_INSTANCE = 0x82BA3FF2
@@ -84,15 +93,17 @@ def f32(value):
     return struct.unpack('>f', struct.pack('>f', value))[0]
 
 
-def bounds(clv, terrain):
+def bounds(clv, terrain, v212=False):
     require(len(clv) >= 20, 'Truncated compiled level')
     version, _, columns, _, count = struct.unpack_from('>IIIfI', clv)
     header = 20 + count * 20
-    require(version == 31 and 0 < columns <= 64 and count == columns * columns
-            and header + 158 <= len(clv) and struct.unpack_from('>H', clv, header)[0] == 128,
+    # 2.12 levels hold three boundary polygons where v1.0 held one; none is filled in.
+    polygons = struct.pack('>4I', 3, 0, 0, 0) if v212 else struct.pack('>I', 0)
+    require(version == (33 if v212 else 31) and 0 < columns <= 64 and count == columns * columns
+            and header + 154 + len(polygons) <= len(clv) and struct.unpack_from('>H', clv, header)[0] == 128,
             'Unsupported compiled level bounds header')
     box = struct.unpack_from('>6f', clv, header + 130)
-    require(struct.unpack_from('>I', clv, header + 154)[0] == 0,
+    require(clv[header + 154:header + 154 + len(polygons)] == polygons,
             'Unsupported explicit level boundary polygon')
     require(tuple(terrain) == box, 'Compiled terrain AABB differs from level header')
     require(all(map(math.isfinite, box)) and all(value > 0 for value in box[3:]),
@@ -136,9 +147,23 @@ def acquisition_inputs(receipt, receipt_sha, catalog, indices):
     return level['source'], rows
 
 
-def domination_inputs(poses, catalog, indices):
+def census_slots(census_raw, catalog, indices):
+    """The census's objective slots and trigger order, proven to be the catalog's own source."""
     source = catalog['source']
-    require(poses['retail_elf_sha256'] == RETAIL_SHA256 and poses['map'] == catalog['map_name']
+    census = v212_census.objective_slots(census_raw, catalog['map_name'])
+    require(source['binding_capture_sha256'] == census['sha256']
+            and source['source_image_sha256'] == census['source']['engine_sha256']
+            and source['capture_qualification'] == v212_census.QUALIFICATION,
+            'Objective catalog is not bound by this census layer')
+    require({token: row['object_index'] for token, row in census['objects'].items()} == indices,
+            'Census Objective token/index join differs from catalog')
+    return census, {trigger: (row['object_index'], position) for row in census['objects'].values()
+                    for position, trigger in enumerate(row['triggers'])}
+
+
+def domination_inputs(poses, catalog, indices, elf_sha256=RETAIL_SHA256):
+    source = catalog['source']
+    require(poses['retail_elf_sha256'] == elf_sha256 and poses['map'] == catalog['map_name']
             and poses['metadata_sha256'] == source['authored_catalog_sha256']
             and poses['client_source_bindings_sha256'] == source['binding_capture_sha256'],
             'Domination Objective pose source differs from catalog')
@@ -222,8 +247,17 @@ def domination_trigger_slots(proof, catalog, poses, source, volumes):
     return slots
 
 
-def precision_target_rows(graph, indices):
-    """Project the native type-1 and nonzero-category receiver guard."""
+def translation(instance):
+    axes = unique(instance['fields'], lambda row: row['name'], 'Objective instance property')
+    position = [axes[f'Translate{axis}']['value'] for axis in 'XYZ']
+    require(all(map(math.isfinite, position)), 'Invalid Objective position')
+    return position
+
+
+def precision_target_rows(graph, indices, positions=False):
+    """Project the native type-1 and nonzero-category receiver guard.
+
+    With `positions` each target also says where its Objective stands."""
     instances = unique(graph['instances'], lambda row: int(row['name_token'], 16), 'Objective instance')
     definitions = unique(graph['definitions'], lambda row: row['definition_token'], 'Objective definition')
     targets = []
@@ -236,11 +270,14 @@ def precision_target_rows(graph, indices):
             continue
         owner = fields['OwnerTeam']['value']
         require(owner in (0, 1), 'Unsupported Precision Strike Objective owner team')
-        targets.append({'object_index': index, 'team': owner})
+        row = {'object_index': index, 'team': owner}
+        if positions:
+            row['position'] = translation(instances[token])
+        targets.append(row)
     return sorted(targets, key=lambda row: row['object_index'])
 
 
-def objective_rows(graph, indices, source_rows, membership, mode):
+def objective_rows(graph, indices, source_rows, membership, mode, v212=False):
     instances = unique(graph['instances'], lambda row: int(row['name_token'], 16), 'Objective instance')
     definitions = unique(graph['definitions'], lambda row: row['definition_token'], 'Objective definition')
     assets = []
@@ -257,12 +294,12 @@ def objective_rows(graph, indices, source_rows, membership, mode):
         require(definition['class_name'] in LINKED_CLASSES, 'Unsupported Objective class at bound slot')
         axes = unique(instance['fields'], lambda row: row['name'], 'Objective instance property')
         coordinates = [axes[f'Translate{axis}'] for axis in 'XYZ']
-        position = [field['value'] for field in coordinates]
-        require(all(map(math.isfinite, position)), 'Invalid Objective position')
+        position = translation(instance)
         index = indices[token]
-        source = source_rows[token]
+        source = None if v212 and mode == 1 else source_rows[token]
         if mode == 1:
-            require(instance['definition_token'] == source['definition_token']
+            # The 2.12 census names the slot of an authored token; it records no level offsets.
+            require(v212 or instance['definition_token'] == source['definition_token']
                     and instance['source'] == source['instance_source'],
                     'Acquisition Objective instance identity or source range differs')
             if token in membership:
@@ -290,20 +327,33 @@ def objective_rows(graph, indices, source_rows, membership, mode):
 
 
 def project(archive_bytes, objective_bytes, evidence_bytes, spawn, properties, maps, helpers, psarc,
-            parse_zrb, trigger_evidence=None):
+            parse_zrb, trigger_evidence=None, *, source_set=source_sets.V1, census=None):
+    v212 = source_set == source_sets.V212
+    elf_sha256 = source_sets.identity(source_set, 'engine') if v212 else RETAIL_SHA256
+    require(v212 == (census is not None) and not (v212 and trigger_evidence is not None),
+            'A 2.12 projection takes the census layer, and only that build has one')
     catalog = json.loads(objective_bytes)
-    evidence = json.loads(evidence_bytes)
+    evidence = json.loads(evidence_bytes) if evidence_bytes is not None else None
     name, mode = catalog['map_name'], catalog['game_type']
     require(re.fullmatch(r'mag_[a-z0-9_]+', name) and mode in (1, 2)
             and catalog['application_id'] == 20231 and catalog['network_type'] == 12
-            and catalog['source']['source_image_sha256'] == RETAIL_SHA256,
+            and catalog['source']['source_image_sha256'] == elf_sha256,
             'Expected retail Domination or Acquisition Objective catalog')
     indices = catalog_indices(catalog)
-    evidence_sha = digest(evidence_bytes)
-    if mode == 1:
+    vector_slots = {}
+    if v212:
+        require((mode == 2) == (evidence is not None), 'Qualified poses belong to a 2.12 Domination catalog')
+        layer, vector_slots = census_slots(census, catalog, indices)
+        level = {'archive_sha256': source_sets.identity(source_set, source_sets.level_role(name)),
+                 'clv_sha256': source_sets.level_clv(source_set, name)}
+    evidence_sha = digest(evidence_bytes if evidence_bytes is not None else census)
+    if v212 and mode == 1:
+        source, source_rows = level, layer['objects']
+    elif mode == 1:
         source, source_rows = acquisition_inputs(evidence, evidence_sha, catalog, indices)
     else:
-        source, source_rows = domination_inputs(evidence, catalog, indices)
+        source, source_rows = domination_inputs(evidence, catalog, indices, elf_sha256)
+        require(not v212 or source == level, 'Qualified poses are not from the 2.12 level')
     require(digest(archive_bytes) == source['archive_sha256'], 'Wrong original level archive SHA-256')
     archive = psarc(archive_bytes)
     def member(path):
@@ -314,10 +364,10 @@ def project(archive_bytes, objective_bytes, evidence_bytes, spawn, properties, m
     bank_names = [path for path in archive.names if path.endswith('/resource_blocks/globaldata.zrb')]
     require(len(bank_names) == 1, 'Missing or ambiguous globaldata resource bank')
     bank = member(bank_names[0])
-    horizontal, vertical = bounds(clv, terrain_extent(clv, parse_zrb(bank, retail13_compat=True)['records']))
+    horizontal, vertical = bounds(clv, terrain_extent(clv, parse_zrb(bank, retail13_compat=True)['records']), v212)
     membership = platoon_membership(clv, mode, spawn, properties)
     graph = maps['objective_graph'](clv, helpers)
-    aaa, objectives, roots = objective_rows(graph, indices, source_rows, membership, mode)
+    aaa, objectives, roots = objective_rows(graph, indices, source_rows, membership, mode, v212)
     volume_tool = runpy.run_path(str(TOOLS / 'extract-retail-objective-volumes.py'))
     parsed = spawn['retail_clv'](clv)
     volume_projection = volume_tool['project_level'](
@@ -325,7 +375,6 @@ def project(archive_bytes, objective_bytes, evidence_bytes, spawn, properties, m
         helpers['euler_basis'],
     )
     volumes = [trigger for row in volume_projection['objectives'] for trigger in row['triggers']]
-    vector_slots = {}
     if trigger_evidence is not None:
         require(mode == 2, 'Trigger-vector evidence requires Domination')
         vector_slots = domination_trigger_slots(json.loads(trigger_evidence), catalog, evidence, source, volumes)
@@ -334,37 +383,45 @@ def project(archive_bytes, objective_bytes, evidence_bytes, spawn, properties, m
     if mode == 1:
         root_receipt = {
             'schema': 'mag_private_retail_acquisition_ability_roots_v1',
-            'retail_elf_sha256': RETAIL_SHA256, 'objective_initial_binding_sha256': evidence_sha,
+            'retail_elf_sha256': elf_sha256, 'objective_initial_binding_sha256': evidence_sha,
             'level_archive_sha256': source['archive_sha256'], 'level_clv_sha256': source['clv_sha256'],
             'map': name, 'roots': roots,
         }
     binding = {
         'schema_version': 3, 'application_id': 20231, 'map_name': name,
         'source': {
-            'retail_elf_sha256': RETAIL_SHA256, 'level_archive_sha256': source['archive_sha256'],
+            'retail_elf_sha256': elf_sha256, 'level_archive_sha256': source['archive_sha256'],
             'level_clv_sha256': source['clv_sha256'], 'terrain_resource_bank_sha256': digest(bank),
             'gameplay_objectives_sha256': digest(objective_bytes),
             'qualified_objective_poses_sha256': digest(json_bytes(root_receipt)) if root_receipt else evidence_sha,
         },
         'boundary': horizontal, 'vertical_bounds': vertical, 'aaa': aaa, 'objectives': objectives,
         'damage_triggers': damage_triggers,
-        'precision_targets': precision_target_rows(graph, indices),
+        'precision_targets': precision_target_rows(graph, indices, v212),
     }
     return binding, root_receipt
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    source_sets.add_argument(parser)
     parser.add_argument('--level-archive', required=True, type=Path, help='Original retail level PSARC')
     parser.add_argument('--gameplay-objectives', required=True, type=Path, help='Exact worker Objective catalog')
-    evidence = parser.add_mutually_exclusive_group(required=True)
+    evidence = parser.add_mutually_exclusive_group()
     evidence.add_argument('--domination-qualified-poses', type=Path, help='Qualified per-map Objective root receipt')
     evidence.add_argument('--acquisition-initial-bindings', type=Path, help='Retail initial Objective identity receipt')
     parser.add_argument('--domination-trigger-bindings', type=Path,
                         help='Qualified Domination Objective trigger-vector receipt')
+    parser.add_argument('--census-bindings', type=Path, help="retail-v2.12: the catalog's objective slot census layer")
     parser.add_argument('--output', required=True, type=Path)
     parser.add_argument('--acquisition-roots-output', type=Path, help='Optional generated Acquisition root receipt')
     args = parser.parse_args()
+    v212 = args.source_set == source_sets.V212
+    if v212 and (not args.census_bindings or args.acquisition_initial_bindings or args.domination_trigger_bindings):
+        parser.error('retail-v2.12 takes --census-bindings, and --domination-qualified-poses for Domination')
+    if not v212 and (args.census_bindings
+                     or not (args.domination_qualified_poses or args.acquisition_initial_bindings)):
+        parser.error('retail-v1.0 takes --domination-qualified-poses or --acquisition-initial-bindings')
     sys.path.insert(0, str(TOOLS.parent / 'collision'))
     from archive import Psarc
     from zrb_records import parse
@@ -374,17 +431,19 @@ def main():
 
     try:
         objectives = args.gameplay_objectives.read_bytes()
-        expected_mode = 1 if args.acquisition_initial_bindings else 2
+        expected_mode = 2 if args.domination_qualified_poses else 1
+        poses = args.domination_qualified_poses or args.acquisition_initial_bindings
         require(json.loads(objectives)['game_type'] == expected_mode,
                 'Objective catalog mode and evidence choice disagree')
         require(not args.acquisition_roots_output or expected_mode == 1,
                 'Acquisition roots output requires Acquisition evidence')
         binding, roots = project(
             args.level_archive.read_bytes(), objectives,
-            (args.domination_qualified_poses or args.acquisition_initial_bindings).read_bytes(),
+            poses.read_bytes() if poses else None,
             tools('extract-retail-spawns.py'), tools('project-retail-sabotage-objectives.py'),
             tools('extract-retail-maps.py'), tools('retail_map_helpers.py'), Psarc, parse,
             args.domination_trigger_bindings.read_bytes() if args.domination_trigger_bindings else None,
+            source_set=args.source_set, census=args.census_bindings.read_bytes() if v212 else None,
         )
         args.output.write_bytes(json_bytes(binding))
         if args.acquisition_roots_output:

@@ -18,6 +18,30 @@ pub struct SensorRules {
     pub attacker_radius: f32,
     pub defender_radius: f32,
     pub speed_threshold: f32,
+    /// Only 2.12 authors it; v1.0 always marks for [`MARK_DURATION`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detection_seconds: Option<f32>,
+}
+
+/// The 2.12 attackers' Recon UAV: while it is up, every update looks at one
+/// opposing squad that has members, around the point the leader chose.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReconUavRules {
+    pub delay_ms: u32,
+    pub duration_ms: u32,
+    pub radius: f32,
+    pub speed_threshold: f32,
+    pub detection_seconds: f32,
+}
+
+/// The opposing team's squad pool indices.
+pub fn opposing_squads(team: u8) -> Range<u16> {
+    if team == 0 {
+        DEFENDER_SQUAD_SLOTS
+    } else {
+        0..DEFENDER_SQUAD_SLOTS.start
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,6 +49,7 @@ pub struct Detector {
     radius: f32,
     radius_squared: f32,
     speed_threshold: f32,
+    hold_seconds: f32,
 }
 
 impl Detector {
@@ -41,7 +66,21 @@ impl Detector {
             radius,
             radius_squared,
             speed_threshold,
+            hold_seconds: MARK_DURATION.as_secs_f32(),
         })
+    }
+
+    /// How long a found target stays marked, when the build authors it.
+    pub fn with_hold(mut self, seconds: f32) -> Result<Self, &'static str> {
+        if !seconds.is_finite() || seconds <= 0. {
+            return Err("invalid_command_sensor_detector");
+        }
+        self.hold_seconds = seconds;
+        Ok(self)
+    }
+
+    pub fn hold_seconds(self) -> f32 {
+        self.hold_seconds
     }
 
     pub fn radius(self) -> f32 {

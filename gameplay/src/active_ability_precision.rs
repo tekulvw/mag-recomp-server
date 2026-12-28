@@ -5,11 +5,14 @@ use crate::{
     structure_damage::Source,
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PrecisionTarget {
     pub object_index: u16,
     pub team: u8,
+    /// Where the objective stands. The 2.12 bindings always say.
+    #[serde(default)]
+    pub position: Option<[f32; 3]>,
 }
 
 fn objective_index(target_id: u32) -> Option<u16> {
@@ -72,6 +75,18 @@ impl<W: Write> Engine<W> {
         ))
     }
 
+    /// The target's own position, when the map bindings give it.
+    pub(crate) fn precision_target_position(&self, target_id: u32) -> Option<[f32; 3]> {
+        let index = objective_index(target_id)?;
+        self.active_abilities
+            .as_ref()?
+            .setup
+            .precision_targets
+            .iter()
+            .find(|target| target.object_index == index)?
+            .position
+    }
+
     /// The sealed activation target is re-resolved in the current candidate.
     /// The objective update consumes its desired state later in the same pass.
     pub(crate) fn stage_precision_strike(
@@ -114,14 +129,17 @@ mod tests {
             PrecisionTarget {
                 object_index: 10,
                 team: 1,
+                position: None,
             },
             PrecisionTarget {
                 object_index: 11,
                 team: 1,
+                position: None,
             },
             PrecisionTarget {
                 object_index: 12,
                 team: 1,
+                position: None,
             },
         ];
         assert!(target_allowed(&targets, &world, 0x0c80_000b, 0));

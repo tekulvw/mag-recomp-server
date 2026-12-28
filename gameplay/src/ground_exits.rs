@@ -4,6 +4,7 @@ use crate::{
     bunker_seats::{
         EXIT_BODY_CLEARANCE_M, EXIT_SEARCH_RADII_M, ExitWorld, compass, occupied_by_body,
     },
+    ground_seats::EXIT_BLOCKED,
     replication::CharacterPosition,
     spawn_catalog::{SpawnKind, SpawnLocation},
     *,
@@ -105,9 +106,8 @@ impl<W: Write> Engine<W> {
         squad: u16,
         reserved: &[CharacterPosition],
     ) -> Result<QualifiedGroundExit, &'static str> {
-        const BLOCKED: &str = "ground_exit_no_qualified_current_candidate";
         match self.ground_exit_with_reserved(vehicle, character, reserved) {
-            Err(BLOCKED) => {}
+            Err(EXIT_BLOCKED) => {}
             exit => {
                 return exit.map(|exit| QualifiedGroundExit {
                     exit,
@@ -117,7 +117,7 @@ impl<W: Write> Engine<W> {
             }
         }
         let policy = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
-        let preferred = policy.exit(u32::MAX)?;
+        let preferred = policy.exit_unplaced(u32::MAX)?;
         // `ground_exit` has checked that this is the current map's scene.
         let world = self.exit_world(
             self.collision_world
@@ -151,7 +151,7 @@ impl<W: Write> Engine<W> {
             });
         }
         let points = on_foot_points(catalog, squad);
-        let (point, position) = at_insertion(&world, &points, &occupied)?.ok_or(BLOCKED)?;
+        let (point, position) = at_insertion(&world, &points, &occupied)?.ok_or(EXIT_BLOCKED)?;
         Ok(QualifiedGroundExit {
             exit: vehicle_exit::BunkerExit {
                 position,

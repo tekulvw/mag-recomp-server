@@ -65,6 +65,7 @@ pub(crate) fn setup() -> Setup {
                     attacker_radius: 29.,
                     defender_radius: 19.,
                     speed_threshold: 0.,
+                    detection_seconds: None,
                 }),
             ));
         }

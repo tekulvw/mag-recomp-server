@@ -20,7 +20,7 @@ python3 tools/extraction/build-retail-spawn-catalog.py --source-set SET --disc D
 python3 tools/extraction/project-retail-sabotage-objectives.py --source-set SET --disc DISC --game-archive GAME [--map SABOTAGE_MAP] --output OBJECTIVE_METADATA
 python3 tools/extraction/project-retail-sabotage-structures.py [--build v212] --level-archive LEVEL_PSARC [--animated-root-packs ROOTS] --output STRUCTURES_DIRECTORY
 python3 tools/extraction/extract-retail-objective-volumes.py --source-set SET --disc DISC [--game-archive GAME] --output OBJECTIVE_VOLUMES
-python3 tools/extraction/project-retail-abilities.py --rules RULES --output ABILITIES
+python3 tools/extraction/project-retail-abilities.py --source-set SET --rules RULES --output ABILITIES
 python3 tools/extraction/extract-retail-mediation-profile.py --elf RETAIL_ELF --output MEDIATION_PROFILE
 ```
 

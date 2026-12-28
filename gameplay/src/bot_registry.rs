@@ -1652,6 +1652,12 @@ impl<W: Write> Engine<W> {
             });
         bot.into_iter().chain(dummies)
     }
+    /// Whether this bot lies on the field waiting for a medic. It has no health
+    /// then either, but is not dead.
+    pub(crate) fn bot_is_downed(&self, index: u16) -> bool {
+        let bot = self.bot_registry.bots.get(&index);
+        bot.is_some_and(|bot| bot.downed.is_some())
+    }
     /// The number of [`Self::detectable_bots`]. Detection visits the Character
     /// slots below the world's count of characters, and a seated bot still
     /// fills its slot: without it the highest slot would never be visited.
@@ -4655,7 +4661,9 @@ pub(crate) mod identity_tests {
             );
             assert_eq!(
                 engine.current_detection_identity(index),
-                scanned.first().map(|g| format!("bot:{index}:{g}"))
+                scanned
+                    .first()
+                    .map(|g| crate::active_ability_engine::bot_identity(index, *g))
             );
             let squad = (0..32)
                 .find(|s| engine.bot_registry.members(*s).any(|id| id == index))

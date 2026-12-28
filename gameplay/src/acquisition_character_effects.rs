@@ -1018,6 +1018,10 @@ impl Candidate {
     pub(crate) fn messages(&self) -> &[OutboundMessage] {
         &self.messages
     }
+    /// The ability runtime alone, for an update without any published result.
+    pub(crate) fn into_active_abilities(self) -> Option<active_ability_engine::Runtime> {
+        self.state.active_abilities
+    }
     pub fn native_states(&self) -> &NativeMap {
         &self.native
     }
