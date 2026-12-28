@@ -122,7 +122,7 @@ An ability manifest can use absolute paths or paths relative to its own director
 }
 ```
 
-Use `tools/extraction/project-retail-active-ability-effects.py` with the original
+Use `tools/extraction/project-retail-active-ability-effects.py --source-set retail-v1.0` with the original
 retail rules archive to extract schema-2 effect tuning and its six source members.
 The complete inventory has 33 rows: six side/faction rows for each effect except
 Precision Strike, whose three faction rows are shared by both sides. Reproject map
@@ -150,6 +150,38 @@ The ray scenes retain the established reference transforms for parent-attached
 geometry. They do not establish complete animated-parent fidelity. The current
 replacement movement samples are Engine-owned accepted positions, rather than an
 independent native movement simulation.
+
+## Retail 2.12
+
+2.12 has eight commands: the six above, Mortar Barrage and Recon UAV. It numbers
+them differently and lists them by game type. Its inputs are a separate set: rules
+schema 2, effects schema 3 and map bindings of the 2.12 engine, all projected with
+`--source-set retail-v2.12`. Setup refuses any mix with v1.0 inputs
+(`active_ability_inputs_mix_builds`), and effects schema 3 has one row per command
+and faction because 2.12 no longer separates the sides.
+
+- **Mortar Barrage** runs the Cluster Bomb program over its own table.
+- **Recon UAV** starts after its delay and watches the chosen point for its
+  duration. Each update looks at the next enemy squad that has anyone in it, and
+  marks every living member inside the radius who moves faster than the threshold,
+  for the time the table gives. It needs no line of sight.
+- **Sensor** is the defender platoon's surveillance only.
+- A target point must lie inside the invoking team's own map border as well as the
+  terrain limits. Precision Strike (its target is an objective) and Sensor (it has
+  no target) are not tested. A profile without a border file uses the terrain
+  limits alone.
+- The Domination and Acquisition scripts switch the two new commands per platoon
+  with the six others.
+
+The boundary to a 2.12 client translates the command number of a request and sends
+the squad, platoon and company ability state in the 2.12 layout. Without 2.12
+ability inputs nothing is sent and every request is refused with
+`command_ability_execution_pending`, under the ability's right name.
+
+Not modelled: 2.12 Sensor, Recon UAV and Sensor Sweep also mark vehicles. The
+server marks characters only.
+Interdiction has commands in 2.12; the worker does not load rules for that mode, so
+they stay refused.
 
 ## Transactions and verification
 

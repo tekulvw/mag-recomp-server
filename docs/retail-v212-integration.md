@@ -269,7 +269,7 @@ world only. The worker logs
 - **Client to engine.** Message IDs come from the 2.12 table. Packed handles in
   Hit, Repair, Mount/Dismount, `03EA`, TaggedObject, Resupply, Heal,
   Resuscitate, FireGrenade, rocket lock and command ability bodies move back
-  to v1.0 numbering; a handle to a Deployable, Turret or GroundDrone is
+  to v1.0 numbering, and a command ability's own number to the engine's; a handle to a Deployable, Turret or GroundDrone is
   refused, except that a Repair or Hit aimed at a Turret goes to its parent
   vehicle (see the ground vehicles below). Two entity families past the
   replication types were renumbered too and move back the same way: spawn
@@ -1329,6 +1329,10 @@ only numbers, widths and orders are recorded in source.
     entries, then one more field (probably ability data).
   - **Company (type 12).** 9 u16 (2 to 10), then iterated signed-char entries,
     then one more field.
+  - **Ability state.** With 2.12 ability rules the engine sends squad and platoon
+    ability state in updates of their own, which become types 9 and 11 with the
+    eight 2.12 data fields in 2.12 order; Company state becomes type 12. Without
+    those rules no ability state is sent.
   - **Entry counts.** The iterated entry counts are runtime data, not code
     constants, so they need a capture or a live field-count read before the
     first join.
