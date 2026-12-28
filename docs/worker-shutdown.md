@@ -53,8 +53,9 @@ thousands can wait in the worker's memory. Medius stores them one after another
 in lists of 32, at most one list per 100 ms tick, so the speed depends on the
 database: at 5 ms per reward, the default flush of 5 seconds saves about 800.
 After a database error or a missing answer, Medius waits a second before the
-next list. A refused reward holds up only its own character. While more than 256 wait, the worker prints every 30
-seconds
+next list. A refused reward holds up only the later rewards of the same
+character in the same match. While more than 256 wait, the worker prints every
+30 seconds
 
     {"event":"reward_backlog","pending":...,"oldest_seconds":...,"dropped":...}
 

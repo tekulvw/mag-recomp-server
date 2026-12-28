@@ -53,11 +53,12 @@ internal static partial class LeadershipProgressionChecks
         public void Change(string id, Action<JsonObject> change)
         { lock (_pending) change(_pending.Single(r => r["reward_id"]!.GetValue<string>() == id)); }
 
-        public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed", string fields = "")
+        public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed", string fields = "",
+            string match = "synthetic-match-123")
         {
             var reward = RewardReply(kind, fields)["rewards"]![0]!.DeepClone().AsObject();
             foreach (string key in new[] { "reservation_id", "world_id", "player_id" }) reward[key] = reservation[key]!.DeepClone();
-            reward["reward_id"] = id; reward["account_id"] = account; reward["character_id"] = character;
+            reward["reward_id"] = id; reward["match_id"] = match; reward["account_id"] = account; reward["character_id"] = character;
             lock (_pending) _pending.Add(reward);
         }
 
