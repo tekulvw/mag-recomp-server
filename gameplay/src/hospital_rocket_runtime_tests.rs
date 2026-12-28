@@ -459,6 +459,53 @@ fn hospital_rocket_world_tick_applies_one_damage_and_orders_inactive_after_termi
     );
 }
 
+/// SYNTHETIC: `tick_fixture` with hospital `index`'s operational body placed
+/// so its face crosses the muzzle, square to the flight.
+fn tick_fixture_with_hospital_at_muzzle(index: u16) -> Engine<Vec<u8>> {
+    let mut engine = tick_fixture();
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    state.filter_rows[23] |= 1 << 22;
+    state.collisions.synthetic_projectile_hospital_at(
+        index,
+        dynamic_collision::Pose {
+            translation: [1.25, 2.5, 0.125],
+            rotation: [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
+        },
+        "a".repeat(64),
+    );
+    engine
+}
+
+#[test]
+fn hospital_rocket_leaves_the_hospital_it_was_fired_from() {
+    let mut engine = tick_fixture_with_hospital_at_muzzle(5);
+    launch_for_tick(&mut engine);
+    engine
+        .tick_hospital_rockets(Duration::from_millis(1050), 1)
+        .unwrap();
+    let terminals = audit(&engine, "hospital_rocket_terminal");
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(
+        terminals[0]["terminal"]["obstacle"]["instance"],
+        "test-wall"
+    );
+}
+
+#[test]
+fn hospital_rocket_stops_at_another_hospital_against_its_muzzle() {
+    let mut engine = tick_fixture_with_hospital_at_muzzle(6);
+    launch_for_tick(&mut engine);
+    engine
+        .tick_hospital_rockets(Duration::from_millis(1050), 1)
+        .unwrap();
+    let terminals = audit(&engine, "hospital_rocket_terminal");
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(
+        terminals[0]["terminal"]["obstacle"]["placement"],
+        "hospital-6"
+    );
+}
+
 #[test]
 fn hospital_rocket_terminal_record_failure_is_atomic() {
     let mut engine = tick_fixture();
