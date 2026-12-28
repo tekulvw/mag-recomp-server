@@ -228,11 +228,10 @@ impl LogSet {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let mut files = Vec::new();
-        for run in self
-            .readable(root, std::fs::read_dir(root))
-            .into_iter()
-            .flatten()
-        {
+        let runs = std::fs::read_dir(root)
+            // Even a missing directory: the prefix is most likely mistyped.
+            .inspect_err(|error| self.report_skipped(root, error));
+        for run in runs.into_iter().flatten() {
             let Some(run) = self.readable(root, run) else {
                 continue;
             };
@@ -280,17 +279,18 @@ impl LogSet {
     }
     /// What a scan step found. A failure is reported, unless the entry is just gone.
     fn readable<T>(&self, path: &Path, found: io::Result<T>) -> Option<T> {
-        match found {
-            Ok(found) => Some(found),
-            Err(error) => {
+        found
+            .inspect_err(|error| {
                 if error.kind() != io::ErrorKind::NotFound {
-                    (self.report)(
-                        serde_json::json!({"event":"log_earlier_run_skipped","path":path.to_string_lossy(),"error":error.to_string()}),
-                    );
+                    self.report_skipped(path, error);
                 }
-                None
-            }
-        }
+            })
+            .ok()
+    }
+    fn report_skipped(&self, path: &Path, error: &io::Error) {
+        (self.report)(
+            serde_json::json!({"event":"log_earlier_run_skipped","path":path.to_string_lossy(),"error":error.to_string()}),
+        );
     }
     /// Open a NEW log whose segments count towards this set.
     pub fn open(&self, base: PathBuf) -> io::Result<RotatingLog> {
@@ -881,14 +881,14 @@ mod tests {
                 })
                 .collect()
         };
-        // A directory that does not exist holds no earlier runs.
+        // A missing directory is most likely a mistyped prefix.
         set.count_earlier_runs(&root.join("missing/run."), &[&base])
             .unwrap();
-        assert!(skipped().is_empty());
+        assert_eq!(skipped(), [root.join("missing")]);
         std::fs::write(root.join("file"), b"").unwrap();
         set.count_earlier_runs(&root.join("file/run."), &[&base])
             .unwrap();
-        assert_eq!(skipped(), [root.join("file")]);
+        assert_eq!(skipped(), [root.join("missing"), root.join("file")]);
 
         earlier_file(root.join("run.a/events.jsonl"), 1_000, 1);
         earlier_file(root.join("run.b/events.jsonl"), 2_000, 1);
@@ -903,7 +903,7 @@ mod tests {
         mode(0o700);
         counted.unwrap();
         if !readable {
-            assert_eq!(skipped(), [root.join("file"), locked.clone()]);
+            assert_eq!(skipped()[2..], *std::slice::from_ref(&locked));
             assert_eq!(set.ledger().total, 2_000);
         }
         std::fs::remove_dir_all(root).unwrap();
