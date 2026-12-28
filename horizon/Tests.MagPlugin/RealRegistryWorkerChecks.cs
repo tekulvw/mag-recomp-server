@@ -249,8 +249,8 @@ internal static partial class LeadershipProgressionChecks
                     "Real worker acknowledgments lost the owning world, endpoint or unique access key");
                 Check(registry.Worlds.All(world => world.Ready && world.ReservedPlayers == 2),
                     "Both real workers did not retain independent reserved quorums");
-                aReservations = Reservations(first);
-                bReservations = Reservations(second);
+                aReservations = Written(() => Reservations(first), 2);
+                bReservations = Written(() => Reservations(second), 2);
                 CheckReserves(aReservations, aWorld, "alpha", "bravo");
                 CheckReserves(bReservations, bWorld, "charlie", "delta");
                 Check(!Ids(aReservations).Overlaps(Ids(bReservations)), "Reservation IDs overlapped across real workers");
@@ -357,8 +357,9 @@ internal static partial class LeadershipProgressionChecks
                         await Task.Delay(10, deadline.Token);
                     }
                 var replies = await Task.WhenAll(queued);
+                int reserved = Written(() => Reservations(worker), 2).Count;
                 var configured = worker.ReadJournal().Where(row => row["op"]?.GetValue<string>() == "match_configured").ToArray();
-                Check(replies.All(reply => reply.Result == 0 && reply.WorldId == world.WorldId) && Reservations(worker).Count == 2 &&
+                Check(replies.All(reply => reply.Result == 0 && reply.WorldId == world.WorldId) && reserved == 2 &&
                     configured.Length == 1 && configured[0]["maximum_players"]!.GetValue<int>() == 32,
                     "A real 128-Character world did not admit humans under a 32-human configuration");
             }
@@ -370,6 +371,20 @@ internal static partial class LeadershipProgressionChecks
 
     private static IReadOnlyList<JsonObject> Releases(RealRegistryWorkerChecks.Worker worker) =>
         worker.ReadJournal().Where(row => row["op"]?.GetValue<string>().StartsWith("released", StringComparison.Ordinal) == true).ToArray();
+
+    /// <summary>A worker answers before its journal thread has written the record, so wait a little for
+    /// <paramref name="count"/> rows. Returns what is there after five seconds, for the caller's check to judge.</summary>
+    private static IReadOnlyList<JsonObject> Written(Func<IReadOnlyList<JsonObject>> read, int count)
+    {
+        var waited = Stopwatch.StartNew();
+        var rows = read();
+        while (rows.Count < count && waited.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Thread.Sleep(10);
+            rows = read();
+        }
+        return rows;
+    }
 
     private static HashSet<string> Ids(IEnumerable<JsonObject> rows) =>
         rows.Select(row => row["reservation_id"].GetValue<string>()).ToHashSet(StringComparer.Ordinal);
@@ -384,7 +399,7 @@ internal static partial class LeadershipProgressionChecks
 
     private static void CheckDisposal(RealRegistryWorkerChecks.Worker worker, IReadOnlyList<JsonObject> reservations)
     {
-        var rows = Releases(worker);
+        var rows = Written(() => Releases(worker), reservations.Count);
         Check(rows.All(row => row["op"].GetValue<string>() == "released") && rows.Count == 2 && Ids(rows).SetEquals(Ids(reservations)),
             "Registry shutdown failed to release only the exact reservations recorded on their owning worker");
     }
