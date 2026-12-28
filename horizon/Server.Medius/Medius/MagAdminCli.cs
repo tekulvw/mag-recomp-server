@@ -34,7 +34,10 @@ namespace Server.Medius
         [--apply]                            and kits). Live characters are refused, and so are those
                                              deleted less than an hour ago: rewards they earned may still
                                              arrive, and nothing can store them after the purge. Purge only
-                                             while no gameplay worker reports a reward_backlog.
+                                             while no gameplay worker reports a reward_backlog (printed only
+                                             above 256 waiting rewards) and Medius no longer logs Gameplay
+                                             reward not committed (repeated every five minutes) or
+                                             Gameplay reward persistence deferred.
 
   A <character> is an account with one character, an account with --slot N (0 to 2), or a character
   name. Accounts have up to three character slots. A character the player deletes in game keeps its

@@ -49,7 +49,6 @@ pub(crate) struct Order {
     lanes: BTreeMap<(u32, String), VecDeque<u64>>,
 }
 impl Order {
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.queue.len()
     }
@@ -74,6 +73,7 @@ impl Order {
     pub(crate) fn remove(&mut self, reward: &RewardEvent) {
         let lane = (reward.character_id, reward.match_id.clone());
         let Some(waiting) = self.lanes.get_mut(&lane) else {
+            debug_assert!(false, "{} has no lane", reward.reward_id);
             return;
         };
         let is_it = |position: &u64| {
@@ -81,7 +81,9 @@ impl Order {
                 .get(position)
                 .is_some_and(|(id, _)| *id == reward.reward_id)
         };
-        if let Some(index) = waiting.iter().position(is_it) {
+        let index = waiting.iter().position(is_it);
+        debug_assert!(index.is_some(), "{} is not in its lane", reward.reward_id);
+        if let Some(index) = index {
             let position = waiting.remove(index).expect("just found");
             if waiting.is_empty() {
                 self.lanes.remove(&lane);
@@ -98,10 +100,16 @@ impl Order {
             self.queue.insert(position, (id, since));
             return false;
         }
-        if let Some(reward) = rewards.remove(&id) {
+        let reward = rewards.remove(&id);
+        debug_assert!(reward.is_some(), "{id} is queued but not waiting");
+        debug_assert_eq!(rewards.len(), self.queue.len(), "rewards and queue");
+        if let Some(reward) = reward {
             let lane = (reward.character_id, reward.match_id);
-            if let Some(waiting) = self.lanes.get_mut(&lane) {
-                waiting.pop_back();
+            let waiting = self.lanes.get_mut(&lane);
+            debug_assert!(waiting.is_some(), "{id} has no lane");
+            if let Some(waiting) = waiting {
+                let newest = waiting.pop_back();
+                debug_assert_eq!(newest, Some(position), "{id} is not the newest of its lane");
                 if waiting.is_empty() {
                     self.lanes.remove(&lane);
                 }

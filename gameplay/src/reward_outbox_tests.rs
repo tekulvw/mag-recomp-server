@@ -949,8 +949,10 @@ fn every_list_shares_its_places_among_the_players_and_matches_that_wait() {
             // Horizon stores any of them.
             for _ in 0..pick(4).min(list.len()) {
                 let stored = &list[pick(list.len())];
-                engine.pending_rewards.remove(&stored.reward_id);
-                engine.reward_order.remove(stored);
+                // The same one may be picked twice.
+                if engine.pending_rewards.remove(&stored.reward_id).is_some() {
+                    engine.reward_order.remove(stored);
+                }
             }
         }
         while let Some(stored) = engine.pending_reward_batch().first() {

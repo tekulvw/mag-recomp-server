@@ -397,7 +397,8 @@ cannot read, holds up only that character's later rewards from the same match. A
 server reports for a single row (a lock held too long, a damaged page) cannot be told from a failing
 database and stops the whole list, which loses nothing. The worker lists the oldest reward of each
 character and match first, then the second oldest of each, up to 32 in queue order. So a stuck
-character takes only its share of the list; 32 of them would still hide the rest. A worker without
+character takes only its share of the list. The list has 32 places, one for each character in each
+match before anyone gets a second, so 32 stuck ones would still hide the rest. A worker without
 `independent_match_cohorts_v1` is asked once a second. The queue lives in the worker's memory: a worker
 that stops before it has drained loses what is left, and a new Medius process does not settle what the previous one's players earned (both are logged).
 

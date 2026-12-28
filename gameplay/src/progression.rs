@@ -814,6 +814,7 @@ impl<W: Write> Engine<W> {
         }
         self.pending_rewards.remove(&reward_id);
         self.reward_order.remove(&pending);
+        debug_assert_eq!(self.pending_rewards.len(), self.reward_order.len());
         self.committed_rewards.insert(reward_id.clone(), receipt);
         self.committed_reward_order.push_back(reward_id);
         while self.committed_reward_order.len() > RETAINED_ACKNOWLEDGEMENTS {
