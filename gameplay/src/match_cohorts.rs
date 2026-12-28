@@ -33,6 +33,12 @@ impl ResultsCohort {
     }
 }
 
+/// Which of an old actor's queues a results message came from, in send order.
+enum Queue {
+    Direct,
+    Shared,
+    Notices,
+}
 impl<W: Write> Engine<W> {
     pub(crate) fn check_cohort_rollover(&self) -> Result<(), &'static str> {
         if self.match_terminal.is_none() {
@@ -352,17 +358,24 @@ impl<W: Write> Engine<W> {
             // heads untouched once the combined bridge budget is consumed.
             let mut planned = Vec::new();
             let mut size: usize = messages.iter().map(|m| m.payload_hex.len() / 2).sum();
-            let mut actors: Vec<_> = c.actors.values().filter(|a| a.ready_for_updates).collect();
+            // One that never became ready takes no frames or results, but what
+            // waited for it when the match ended still goes out, as live.
+            let mut actors: Vec<_> = c
+                .actors
+                .values()
+                .filter(|a| a.ready_for_updates || !a.pending_direct.is_empty())
+                .collect();
             actors.sort_unstable_by_key(|a| a.reservation.player.wrapping_sub(c.cursor));
             for a in actors {
                 let mut sequence = a.next_sequence()?;
-                let notices = a.pending_shared.iter().map(|w| (w, true, true)).chain(
-                    a.pending_notifications.iter().map(|n| match n {
-                        match_flow::Publication::Application(w) => (w, false, false),
-                        match_flow::Publication::Replication(w) => (w, true, false),
-                    }),
-                );
-                for (source, replicated, shared) in notices {
+                let direct = a.pending_direct.iter().map(|w| (w, false, Queue::Direct));
+                let shared = a.pending_shared.iter().map(|w| (w, true, Queue::Shared));
+                let notices = a.pending_notifications.iter().map(|n| match n {
+                    match_flow::Publication::Application(w) => (w, false, Queue::Notices),
+                    match_flow::Publication::Replication(w) => (w, true, Queue::Notices),
+                });
+                let ready = shared.chain(notices).filter(|_| a.ready_for_updates);
+                for (source, replicated, queue) in direct.chain(ready) {
                     let wire = if replicated {
                         replication::multiplayer::for_recipient_with_profile(
                             source, sequence, c.profile,
@@ -385,7 +398,7 @@ impl<W: Write> Engine<W> {
                         replicated,
                         a.reservation.world,
                         a.reservation.player,
-                        shared,
+                        queue,
                     ));
                 }
             }
@@ -406,15 +419,19 @@ impl<W: Write> Engine<W> {
                 )?;
             }
             let c = self.results_cohorts.get_mut(&key).unwrap();
-            for (id, wire, replicated, _, player, shared) in planned {
+            for (id, wire, replicated, _, player, queue) in planned {
                 let a = c.actors.get_mut(&id).unwrap();
                 if replicated {
                     a.remember(wire)?;
                 }
-                if shared {
-                    a.pop_shared();
-                } else {
-                    a.pending_notifications.pop_front();
+                match queue {
+                    Queue::Direct => {
+                        a.pending_direct.pop_front();
+                    }
+                    Queue::Shared => a.pop_shared(),
+                    Queue::Notices => {
+                        a.pending_notifications.pop_front();
+                    }
                 }
                 c.cursor = player.wrapping_add(1);
             }
