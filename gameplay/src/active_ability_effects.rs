@@ -3,7 +3,8 @@
 
 use crate::active_abilities::{Ability, Side};
 use crate::active_ability_sensor::{
-    DEFENDER_SQUAD_SLOTS, Detector, SensorRules, SquadScan, Surveillance,
+    DEFENDER_SQUAD_SLOTS, Detector, MARK_DURATION, ReconUavRules, SensorRules, SquadScan,
+    Surveillance, opposing_squads,
 };
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +40,9 @@ pub enum EffectRules {
     GuidedArtillery(GuidedArtilleryRules),
     GasBombardment(GasBombardmentRules),
     StrafingRun(StrafingRunRules),
+    /// 2.12: a Cluster Bomb's program over its own table.
+    MortarBarrage(ClusterRules),
+    ReconUav(ReconUavRules),
 }
 
 impl EffectRules {
@@ -50,6 +54,8 @@ impl EffectRules {
             Self::GuidedArtillery(_) => Ability::GuidedArtillery,
             Self::GasBombardment(_) => Ability::GasBombardment,
             Self::StrafingRun(_) => Ability::StrafingRun,
+            Self::MortarBarrage(_) => Ability::MortarBarrage,
+            Self::ReconUav(_) => Ability::ReconUav,
         }
     }
 
@@ -61,6 +67,8 @@ impl EffectRules {
             Self::GuidedArtillery(rules) => rules.delay_ms,
             Self::GasBombardment(rules) => rules.delay_ms,
             Self::StrafingRun(rules) => rules.delay_ms,
+            Self::MortarBarrage(rules) => rules.delay_ms,
+            Self::ReconUav(rules) => rules.delay_ms,
         }
     }
 }
@@ -129,6 +137,12 @@ enum Schedule {
         expire_after_ms: u32,
         detector: Detector,
     },
+    ReconUav {
+        available_after_ms: u32,
+        expire_after_ms: u32,
+        detector: Detector,
+        slot: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -158,7 +172,8 @@ impl Effect {
                 .ok_or("invalid_command_effect_deadline")
         };
         let schedule = match (ability, rules) {
-            (Ability::ClusterBomb, EffectRules::Cluster(rules)) => {
+            (Ability::ClusterBomb, EffectRules::Cluster(rules))
+            | (Ability::MortarBarrage, EffectRules::MortarBarrage(rules)) => {
                 if rules.count == 0
                     || rules.interval_ms == 0
                     || rules.delay_ms == 0
@@ -195,6 +210,7 @@ impl Effect {
                         damage: rules.damage,
                         material_penetration: 0.,
                         inner_radius: rules.inner_radius,
+                        // Both builds read an authored 0 as a half.
                         inner_scale: 0.5,
                         outer_radius: rules.outer_radius,
                         outer_scale: rules.outer_scale,
@@ -205,8 +221,14 @@ impl Effect {
                 if rules.delay_ms == 0 || rules.duration_ms == 0 {
                     return Err("invalid_command_sensor_duration");
                 }
-                let attacker = Detector::new(rules.attacker_radius, rules.speed_threshold)?;
-                let defender = Detector::new(rules.defender_radius, rules.speed_threshold)?;
+                // `active_ability_config` refuses a 2.12 row without it.
+                let hold = rules
+                    .detection_seconds
+                    .unwrap_or(MARK_DURATION.as_secs_f32());
+                let attacker =
+                    Detector::new(rules.attacker_radius, rules.speed_threshold)?.with_hold(hold)?;
+                let defender =
+                    Detector::new(rules.defender_radius, rules.speed_threshold)?.with_hold(hold)?;
                 match side {
                     Side::Attacker => {
                         let available_after_ms = deadline(activate_ms, rules.delay_ms)?;
@@ -221,6 +243,19 @@ impl Effect {
                         expire_after_ms: deadline(activate_ms, rules.duration_ms)?,
                         detector: defender,
                     },
+                }
+            }
+            (Ability::ReconUav, EffectRules::ReconUav(rules)) => {
+                if rules.delay_ms == 0 || rules.duration_ms == 0 {
+                    return Err("invalid_command_sensor_duration");
+                }
+                let available_after_ms = deadline(activate_ms, rules.delay_ms)?;
+                Schedule::ReconUav {
+                    available_after_ms,
+                    expire_after_ms: deadline(available_after_ms, rules.duration_ms)?,
+                    detector: Detector::new(rules.radius, rules.speed_threshold)?
+                        .with_hold(rules.detection_seconds)?,
+                    slot: opposing_squads(u8::from(side == Side::Defender)).start,
                 }
             }
             (ability, rules) if rules.ability() == ability => {
@@ -274,6 +309,9 @@ impl Effect {
                 Schedule::AttackerSensor { slot: previous, .. },
                 Schedule::AttackerSensor { slot, .. },
             ) => *slot = previous,
+            (Schedule::ReconUav { slot: previous, .. }, Schedule::ReconUav { slot, .. }) => {
+                *slot = previous;
+            }
             (Schedule::DefenderSensor { .. }, Schedule::DefenderSensor { .. }) => {}
             (Schedule::Platoon(previous), Schedule::Platoon(schedule)) => {
                 schedule.retain(previous, successful)?;
@@ -310,7 +348,7 @@ impl Effect {
     /// Prepare one native manager update from the retained state. The caller
     /// installs the returned state only after the corresponding work commits.
     pub fn prepare_tick(&self, now_ms: u32) -> Result<(Self, Work), &'static str> {
-        self.prepare_tick_with_platoon(now_ms, None)
+        self.prepare_tick_in_world(now_ms, None, u32::MAX)
     }
 
     /// The optional position is the first category-1 spawn of the squad
@@ -319,6 +357,17 @@ impl Effect {
         &self,
         now_ms: u32,
         alternate_spawn: Option<[f32; 3]>,
+    ) -> Result<(Self, Work), &'static str> {
+        self.prepare_tick_in_world(now_ms, alternate_spawn, u32::MAX)
+    }
+
+    /// `occupied_squads` has one bit per squad pool index that has members;
+    /// a Recon UAV passes over the others.
+    pub fn prepare_tick_in_world(
+        &self,
+        now_ms: u32,
+        alternate_spawn: Option<[f32; 3]>,
+        occupied_squads: u32,
     ) -> Result<(Self, Work), &'static str> {
         if alternate_spawn.is_some_and(|point| !point.into_iter().all(f32::is_finite)) {
             return Err("invalid_strafe_alternate_spawn");
@@ -402,6 +451,35 @@ impl Effect {
                     *slot = DEFENDER_SQUAD_SLOTS.start;
                 }
                 work
+            }
+            Schedule::ReconUav {
+                expire_after_ms, ..
+            } if now_ms > *expire_after_ms => {
+                next.complete = true;
+                Work::Complete
+            }
+            Schedule::ReconUav {
+                available_after_ms,
+                detector,
+                slot,
+                ..
+            } if self.successful && now_ms > *available_after_ms => {
+                let squads = opposing_squads(u8::from(self.side == Side::Defender));
+                let count = squads.end - squads.start;
+                let found = (0..count)
+                    .map(|step| squads.start + (*slot - squads.start + step) % count)
+                    .find(|squad| occupied_squads & (1 << squad) != 0);
+                match found {
+                    Some(squad) => {
+                        *slot = squads.start + (squad - squads.start + 1) % count;
+                        Work::ScanSquad(SquadScan {
+                            slot: squad,
+                            origin: self.origin,
+                            detector: *detector,
+                        })
+                    }
+                    None => Work::Idle,
+                }
             }
             Schedule::DefenderSensor {
                 expire_after_ms, ..

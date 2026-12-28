@@ -5,7 +5,7 @@ use crate::{
     acquisition_ground_runtime as ground,
     acquisition_spawn_effects::Clearance,
     acquisition_world::Settings,
-    active_abilities::Ability,
+    active_abilities::{Ability, CommandTable},
     active_ability_state::native_ability_mask,
     domination_fsp::{self as fsp, FspType, SpawnIdentity, SquadMembership, Team, VehicleHook},
     domination_gameplay_effects::Structural,
@@ -420,8 +420,29 @@ impl Hook {
         }
     }
 
-    fn commands(&self) -> Option<(u16, bool, &[Ability])> {
+    /// The commands a tactical asset's script switches for its platoon. 2.12
+    /// changed two of the lists with its new abilities.
+    fn commands(&self, table: CommandTable) -> Option<(u16, bool, &'static [Ability])> {
         match self {
+            Self::Antiaircraft { platoon, .. } if table == CommandTable::V212 => Some((
+                *platoon,
+                true,
+                &[
+                    Ability::ClusterBomb,
+                    Ability::PrecisionStrike,
+                    Ability::ReconUav,
+                    Ability::StrafingRun,
+                ],
+            )),
+            Self::Mortar { platoon } if table == CommandTable::V212 => Some((
+                *platoon,
+                false,
+                &[
+                    Ability::MortarBarrage,
+                    Ability::GasBombardment,
+                    Ability::GuidedArtillery,
+                ],
+            )),
             Self::Antiaircraft { platoon, .. } => Some((
                 *platoon,
                 true,
@@ -622,9 +643,11 @@ impl Bindings {
                             .spawn_targets()
                             .iter()
                             .any(|target| !self.rows.contains_key(target))
-                        || hook.commands().is_some_and(|(index, attacker, _)| {
-                            !(if attacker { [0, 1] } else { [4, 5] }).contains(&index)
-                        })
+                        || hook
+                            .commands(CommandTable::V1)
+                            .is_some_and(|(index, attacker, _)| {
+                                !(if attacker { [0, 1] } else { [4, 5] }).contains(&index)
+                            })
                 })
             {
                 return Err("invalid_acquisition_structural_objective");
@@ -1343,7 +1366,9 @@ impl Runtime {
         frame: &mut Frame<'_, W>,
     ) -> Result<(), &'static str> {
         let completed = state == ObjectiveState::Completed;
-        if let Some((platoon, enable_if_completed, abilities)) = hook.commands() {
+        if let Some((platoon, enable_if_completed, abilities)) =
+            hook.commands(frame.engine.command_table())
+        {
             let mask = abilities.iter().try_fold(0, |mask, &ability| {
                 Ok::<_, &'static str>(mask | native_ability_mask(ability)?)
             })?;
@@ -1619,3 +1644,29 @@ mod field_hospital_tests;
 #[cfg(test)]
 #[path = "acquisition_lalo_tests.rs"]
 mod lalo_tests;
+
+#[cfg(test)]
+mod command_list_tests {
+    use super::*;
+
+    #[test]
+    fn the_212_scripts_switch_the_212_commands() {
+        let anti_air = Hook::Antiaircraft {
+            platoon: 1,
+            spawns: [0; 4],
+        };
+        let mortar = Hook::Mortar { platoon: 4 };
+        let has = |hook: Hook, table, ability| hook.commands(table).unwrap().2.contains(&ability);
+        for (table, recon, barrage) in [
+            (CommandTable::V1, false, false),
+            (CommandTable::V212, true, true),
+        ] {
+            assert_eq!(has(anti_air.clone(), table, Ability::ReconUav), recon);
+            assert_eq!(has(anti_air.clone(), table, Ability::Sensor), !recon);
+            assert_eq!(has(mortar.clone(), table, Ability::MortarBarrage), barrage);
+            assert_eq!(has(mortar.clone(), table, Ability::ClusterBomb), !barrage);
+            assert_eq!(anti_air.commands(table).unwrap().0, 1);
+            assert!(!mortar.commands(table).unwrap().1);
+        }
+    }
+}

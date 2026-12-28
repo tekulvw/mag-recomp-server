@@ -160,7 +160,7 @@
     {
       "output": "retail-abilities.json",
       "status": "direct",
-      "command": "project-retail-abilities.py --rules RULES --output OUTPUT",
+      "command": "project-retail-abilities.py --source-set SET --rules RULES --output OUTPUT",
       "inputs": "Regenerated retail-rules.json",
       "dependencies": [
         "Python 3.11+ standard library"

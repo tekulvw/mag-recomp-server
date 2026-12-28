@@ -5,6 +5,7 @@ use crate::{
     acquisition_ground_runtime as ground,
     acquisition_spawn_effects::Clearance,
     acquisition_world::Settings,
+    active_abilities::CommandTable,
     domination_callbacks::Context,
     domination_control::Ability,
     domination_fsp::{VehicleHook, VehicleRequest},
@@ -307,6 +308,22 @@ struct Provider<'a, W: Write> {
     audit: Vec<Value>,
     messages: Vec<OutboundMessage>,
     packets: Vec<Vec<u8>>,
+}
+
+/// The engine's number of a scripted ability, if the ability rules have it.
+fn ability_number(ability: Ability, table: CommandTable) -> Option<u16> {
+    use crate::active_abilities::Ability as Command;
+    let command = match ability {
+        Ability::ClusterBomb => Command::ClusterBomb,
+        Ability::PrecisionStrike => Command::PrecisionStrike,
+        Ability::Sensor => Command::Sensor,
+        Ability::GasBombardment => Command::GasBombardment,
+        Ability::StrafingRun => Command::StrafingRun,
+        Ability::GuidedArtillery => Command::GuidedArtillery,
+        Ability::MortarBarrage => Command::MortarBarrage,
+        Ability::ReconUav => Command::ReconUav,
+    };
+    table.abilities().contains(&command).then(|| command.code())
 }
 
 impl<W: Write> Provider<'_, W> {
@@ -1470,22 +1487,14 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             .platoons
             .get(&platoon_token)
             .ok_or("domination_ability_platoon_unbound")?;
-        let native = match ability {
-            Ability::ClusterBomb => 1,
-            Ability::PrecisionStrike => 2,
-            Ability::Sensor => 3,
-            Ability::GasBombardment => 4,
-            Ability::StrafingRun => 5,
-            Ability::GuidedArtillery => 6,
-            // 2.12's two new abilities: their numbers are not known and no
-            // server feature reads them, so the toggle is only recorded.
-            Ability::MortarBarrage | Ability::ReconUav => {
-                self.audit.push(
-                    json!({"op":"domination_ability_unmodelled","platoon":platoon,
-                    "ability":format!("{ability:?}"),"enabled":enabled}),
-                );
-                return Ok(());
-            }
+        // 2.12's two new abilities have no meaning without 2.12 ability
+        // rules: nothing reads the toggle then, so it is only recorded.
+        let Some(native) = ability_number(ability, self.engine.command_table()) else {
+            self.audit.push(
+                json!({"op":"domination_ability_unmodelled","platoon":platoon,
+                "ability":format!("{ability:?}"),"enabled":enabled}),
+            );
+            return Ok(());
         };
         let mask = self
             .state
@@ -2512,5 +2521,23 @@ impl<W: Write> Engine<W> {
         self.ground_runtime = ground;
         self.bunker_world = bunkers;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ability_number_tests {
+    use super::*;
+
+    #[test]
+    fn the_two_212_abilities_have_a_number_only_under_212_rules() {
+        for (ability, v1, v212) in [
+            (Ability::ClusterBomb, Some(1), Some(1)),
+            (Ability::GuidedArtillery, Some(6), Some(6)),
+            (Ability::MortarBarrage, None, Some(7)),
+            (Ability::ReconUav, None, Some(8)),
+        ] {
+            assert_eq!(ability_number(ability, CommandTable::V1), v1);
+            assert_eq!(ability_number(ability, CommandTable::V212), v212);
+        }
     }
 }

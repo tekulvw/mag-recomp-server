@@ -13,7 +13,8 @@ platoon leader addresses the canonical first squad of that platoon, as the retai
 client does. Neither a client-supplied address nor a saved leadership level grants
 command authority. A command uses the server clock and the round-owned unit timers;
 squad and platoon instances have distinct individual timers and share the platoon
-gate. Replacing the leader does not reset those timers. A dead character cannot execute. Availability follows the
+gate. Replacing the leader does not reset those timers. Only a leader who is alive and on
+the field can give an order: not one who is dead, down or still to spawn. Availability follows the
 retail mode switch and authored lists: Sabotage grants no command abilities,
 Acquisition uses each side's own 128-player lists, and Domination uses each side's
 own 256-player lists. In Acquisition, defender squad leaders get Cluster Bomb and
@@ -68,7 +69,8 @@ see [Acquisition gameplay](acquisition-gameplay.md).
 Guided Artillery emits a single point blast at the accepted location, using its
 vehicle damage channel and its own overlap/cover rules. It does not apply that
 channel's amount to characters or objective structures. Strafing Run derives its
-three paths from the canonical squad's first authored Alternate spawn, retaining
+three paths from the canonical squad's first authored Alternate spawn. Each pass comes
+in from that side of the target and leaves on the other, retaining
 native pass timing, direction changes, scatter and vertical impact casts.
 
 Gas Bombardment combines separately scheduled bomblets with a persistent chemical
@@ -122,7 +124,7 @@ An ability manifest can use absolute paths or paths relative to its own director
 }
 ```
 
-Use `tools/extraction/project-retail-active-ability-effects.py` with the original
+Use `tools/extraction/project-retail-active-ability-effects.py --source-set retail-v1.0` with the original
 retail rules archive to extract schema-2 effect tuning and its six source members.
 The complete inventory has 33 rows: six side/faction rows for each effect except
 Precision Strike, whose three faction rows are shared by both sides. Reproject map
@@ -150,6 +152,66 @@ The ray scenes retain the established reference transforms for parent-attached
 geometry. They do not establish complete animated-parent fidelity. The current
 replacement movement samples are Engine-owned accepted positions, rather than an
 independent native movement simulation.
+
+## Retail 2.12
+
+2.12 has eight commands: the six above, Mortar Barrage and Recon UAV. It numbers
+them differently and lists them by game type. Its inputs are a separate set: rules
+schema 2, effects schema 3 and map bindings of the 2.12 engine, all projected with
+`--source-set retail-v2.12`. Setup refuses any mix with v1.0 inputs
+(`active_ability_inputs_mix_builds`), and effects schema 3 has one row per command
+and faction because 2.12 no longer separates the sides.
+
+- **Mortar Barrage** runs the Cluster Bomb program over its own table.
+- **Recon UAV** starts after its delay and watches the chosen point for its
+  duration. Each update looks at the next enemy squad that has anyone in it, and
+  marks every living member inside the radius whose speed is at least the threshold,
+  for the time the table gives. 2.12 authors a threshold of 0, so people who stand
+  still are marked too. It needs no line of sight.
+- **Sensor** is the defender platoon's surveillance only.
+- A target point must lie inside the invoking team's own map border as well as the
+  terrain limits. Precision Strike (its target is an objective) and Sensor (it has
+  no target) are not tested. A profile without a border file uses the terrain
+  limits alone.
+- A mark ends with its time or with the marked life. 2.12's own scans have no test for
+  the dead; the server adds one, because it keeps a dead player's last position.
+  Whoever is down and waits for a medic, player or bot, is not dead.
+- **Precision Strike** picks the anti-air site nearest to its objective. 2.12 uses the
+  point in the request, which a changed client could move to a dead site.
+- **Officers' orders** kept their numbers: 1 Sensor Sweep, 3 Blockade, 6 Signals
+  Jamming, 7 Rapid Redeploy, 8 Tactical Strike. They cross the boundary as they are;
+  2, 4, 5 and 9 are other orders without an effect here and are refused.
+- **Who is hurt.** Shells, bomblets and gas spare nobody. The caller takes full damage;
+  a teammate takes the level's own friendly-fire share (one half on all six maps).
+  Guided Artillery damages ground vehicles only, in 2.12 as in v1.0.
+- **What the client draws.** The bursts are the client's own work, from the start time
+  and target of the ability state; there is no message for them. Mortar and cluster
+  shells burst on the ground, a table delay before their damage. Guided Artillery is
+  a single burst in the air above the target, and a small one above each ground
+  vehicle in reach.
+- **Menu.** On the keyboard, hold the left arrow key, choose with G and Q, and confirm
+  with the left mouse button.
+- The Domination and Acquisition scripts switch the two new commands per platoon
+  with the six others.
+
+Program constants that are in no table were established from the 2.12 program, not
+taken over from v1.0: an inner damage scale of 0 means one half, gas hurts every half
+second, gas bomblets scatter over three quarters of their inner radius, the second and
+third strafing pass turn by 1.047 radians to either side, and Guided Artillery does
+10,000 damage.
+
+The boundary to a 2.12 client translates the command number of a request and sends
+the squad, platoon and company ability state in the 2.12 layout. Without 2.12
+ability inputs nothing is sent and every request is refused with
+`command_ability_execution_pending`, under the ability's right name.
+
+Known limits: a gas cloud whose caller has left hurts everyone as an unresolved source
+would, without the team's share; one update stages at most 2,048 character effects.
+
+Not modelled: 2.12 Sensor, Recon UAV and Sensor Sweep also mark vehicles. The
+server marks characters only.
+Interdiction has commands in 2.12; the worker does not load rules for that mode, so
+they stay refused.
 
 ## Transactions and verification
 

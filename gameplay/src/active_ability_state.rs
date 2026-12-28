@@ -1,11 +1,19 @@
 //! Retail command availability, per-round cooldowns and native state fields.
 use crate::{
-    active_abilities::{Ability, CommandRole, Rules, Side},
+    active_abilities::{
+        Ability, CommandRole, CommandTable, Rules, Side, V1_ABILITIES, V212_ABILITIES,
+    },
     replication::{BitWriter, SquadAddress, UpdateHeader},
     wire_profile::WireProfile,
 };
 
-const ABILITY_COUNT: usize = 6;
+const ABILITY_COUNT: usize = V212_ABILITIES;
+/// Free v1.0 type numbers that carry a 2.12 ability update to the 2.12
+/// transcoder, which sends them as the client's Squad and Platoon types.
+/// Nothing else may use them: no v1.0 client knows these numbers.
+pub(crate) const V212_SQUAD_ABILITIES: u8 = 14;
+pub(crate) const V212_PLATOON_ABILITIES: u8 = 15;
+
 const SQUAD_COUNT: usize = 32;
 const PLATOON_COUNT: usize = 8;
 
@@ -21,6 +29,8 @@ pub fn native_command_availability(
     match mode {
         0 => rules.allowed(64, side, role),
         1 => rules.allowed(128, side, role),
+        // 2.12 gives Interdiction its own lists, which the rules do not hold.
+        3 if rules.command_table() == CommandTable::V212 => Some(&[]),
         3 => rules.allowed(128, Side::Attacker, role),
         2 => rules.allowed(256, side, role),
         _ => Some(&[]),
@@ -244,8 +254,12 @@ impl NativeAbilityData {
 /// Ability fields shared by type8 Squad and type10 Platoon. Supply the
 /// active and owner fields when creating a Platoon object. Squad members
 /// continue to be created by the standard roster snapshot.
+///
+/// `data` and the masks use the engine's ability numbers. A 2.12 table is
+/// written in the 2.12 order, under the two carrier type numbers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NativeAbilityUpdate {
+    pub table: CommandTable,
     pub scope: NativeAbilityScope,
     pub owner_index: Option<u16>,
     pub active: Option<bool>,
@@ -281,6 +295,7 @@ impl Value {
 impl NativeAbilityUpdate {
     pub fn new(scope: NativeAbilityScope) -> Self {
         Self {
+            table: CommandTable::V1,
             scope,
             owner_index: None,
             active: None,
@@ -290,6 +305,20 @@ impl NativeAbilityUpdate {
             active_mask: None,
             available_mask: None,
             shadow_modifier_percent: None,
+        }
+    }
+
+    pub fn for_table(mut self, table: CommandTable) -> Self {
+        self.table = table;
+        self
+    }
+
+    fn object_type(&self) -> u8 {
+        match (self.table, self.scope) {
+            (CommandTable::V1, NativeAbilityScope::Squad(_)) => 8,
+            (CommandTable::V1, NativeAbilityScope::Platoon(_)) => 10,
+            (CommandTable::V212, NativeAbilityScope::Squad(_)) => V212_SQUAD_ABILITIES,
+            (CommandTable::V212, NativeAbilityScope::Platoon(_)) => V212_PLATOON_ABILITIES,
         }
     }
 
@@ -315,16 +344,16 @@ impl NativeAbilityUpdate {
         if updates.len() > 8 {
             return Err("invalid_native_ability_batch_count");
         }
-        let object_type = match first.scope {
-            NativeAbilityScope::Squad(_) => 8,
-            NativeAbilityScope::Platoon(_) => 10,
-        };
-        let mut bits = begin_update(object_type, sequence, timestamp_ms, profile)?;
+        let object_type = first.object_type();
+        let mut bits = begin_update(object_type.into(), sequence, timestamp_ms, profile)?;
         for update in updates {
-            if std::mem::discriminant(&update.scope) != std::mem::discriminant(&first.scope) {
+            if update.object_type() != object_type {
                 return Err("mixed_native_ability_batch_scopes");
             }
-            update.write_fields(&mut bits)?;
+            match update.table {
+                CommandTable::V1 => update.write_fields(&mut bits)?,
+                CommandTable::V212 => update.write_v212_fields(&mut bits)?,
+            }
         }
         bits.write(0, 1)?;
         Ok(bits.finish())
@@ -332,6 +361,15 @@ impl NativeAbilityUpdate {
 
     fn write_fields(&self, bits: &mut BitWriter) -> Result<(), &'static str> {
         self.scope.platoon()?;
+        // v1.0 has no slot for the 2.12 abilities.
+        if self.data[V1_ABILITIES..].iter().any(Option::is_some)
+            || [self.active_mask, self.available_mask]
+                .into_iter()
+                .flatten()
+                .any(|mask| mask >> V1_ABILITIES != 0)
+        {
+            return Err("native_ability_without_v1_slot");
+        }
         let (object_type, index, field_count, data_start, leader, active_mask, shadow) =
             match self.scope {
                 NativeAbilityScope::Squad(index) => {
@@ -350,7 +388,7 @@ impl NativeAbilityUpdate {
         if object_type == 10 {
             fields[9] = self.enabled_mask.map(Value::U16);
         }
-        for (field, data) in fields[data_start..data_start + ABILITY_COUNT]
+        for (field, data) in fields[data_start..data_start + V1_ABILITIES]
             .iter_mut()
             .zip(self.data)
         {
@@ -364,6 +402,66 @@ impl NativeAbilityUpdate {
         }
         Ok(())
     }
+
+    /// The 2.12 order: ability data by 2.12 number, then for a platoon the
+    /// leader and enabled mask, then the two masks and the shadow byte.
+    fn write_v212_fields(&self, bits: &mut BitWriter) -> Result<(), &'static str> {
+        self.scope.platoon()?;
+        let mut data = [None; V212_ABILITIES];
+        for ability in CommandTable::V212.abilities() {
+            data[usize::from(ability.v212_code()) - 1] =
+                self.data[ability_slot(*ability)?].map(Value::Ability);
+        }
+        let mask = |mask: Option<u16>| mask.map(|mask| Value::U16(v212_mask(mask)));
+        let tail = [
+            mask(self.active_mask),
+            mask(self.available_mask),
+            self.shadow_modifier_percent.map(Value::Byte),
+        ];
+        let mut fields = Vec::with_capacity(V212_ABILITIES + 7);
+        let index = match self.scope {
+            NativeAbilityScope::Squad(index) => {
+                if self.enabled_mask.is_some() {
+                    return Err("native_squad_has_no_enabled_mask");
+                }
+                if self.active.is_some()
+                    || self.owner_index.is_some()
+                    || self.leader_index.is_some()
+                {
+                    return Err("v212_squad_ability_update_has_roster_fields");
+                }
+                fields.extend(data);
+                index
+            }
+            NativeAbilityScope::Platoon(index) => {
+                fields.push(self.active.map(Value::Bit));
+                fields.push(self.owner_index.map(Value::U16));
+                fields.extend(data);
+                fields.push(self.leader_index.map(Value::U16));
+                fields.push(mask(self.enabled_mask));
+                index
+            }
+        };
+        fields.extend(tail);
+        write_object_index(bits, index)?;
+        for value in fields {
+            Value::write_optional(value, bits)?;
+        }
+        Ok(())
+    }
+}
+
+/// An engine ability mask in the 2.12 bit order. Bits past the abilities are
+/// "everything enabled" filler and stay.
+pub(crate) fn v212_mask(mask: u16) -> u16 {
+    let known = (1 << V212_ABILITIES) - 1;
+    CommandTable::V212
+        .abilities()
+        .iter()
+        .filter(|ability| mask & (1 << (ability.code() - 1)) != 0)
+        .fold(mask & !known, |out, ability| {
+            out | 1 << (ability.v212_code() - 1)
+        })
 }
 
 /// Type3 Character fields for the common detection bit and the MAG jammer bit.

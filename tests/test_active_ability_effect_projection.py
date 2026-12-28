@@ -91,6 +91,50 @@ def tables():
     }
 
 
+def v212_tables():
+    def once(properties, rows):
+        return catalog(properties, rows, groups=1)
+    return {
+        'cluster': once('ClusterBombProps', cluster_properties),
+        'mortar_barrage': once('MortarBarrageProps', lambda index: {**cluster_properties(index), 'Damage': 61}),
+        'precision_strike': once('PrecisionStrikeProps', lambda _: {}),
+        'sensor': once('AbilitySensorProps', lambda index: {**sensor_properties(index), 'DetectionDuration': 6}),
+        'recon_uav': once('AbilityReconUAVProps',
+                          lambda index: {**sensor_properties(index), 'DetectionDuration': 7}),
+        'gas_bombardment': once('GasBombardmentProps', lambda index: {**gas_properties(index), 'DamageDelay_ms': 9}),
+        'strafing_run': once('StrafingRunProps', strafe_properties),
+        'guided_artillery': once('GuidedArtilleryProps', guided_properties),
+    }
+
+
+class V212EffectProjectionTests(unittest.TestCase):
+    def test_projects_eight_tables_by_faction_without_a_side(self):
+        rows = projector['project_v212_tables'](v212_tables())
+        self.assertEqual(len(rows), 24)
+        self.assertTrue(all(row.keys() == {'faction', 'rules'} for row in rows))
+        chosen = {(row['faction'], ability): rules for row in rows for ability, rules in row['rules'].items()}
+        self.assertEqual(chosen['red', 'mortar_barrage']['damage'], 61)
+        self.assertEqual(chosen['red', 'mortar_barrage']['count'], 4)
+        self.assertEqual(chosen['green', 'sensor']['detection_seconds'], 6)
+        self.assertEqual(chosen['green', 'recon_uav'], {
+            'delay_ms': 123, 'duration_ms': 83, 'radius': 12, 'speed_threshold': 1.25, 'detection_seconds': 7})
+        self.assertEqual(chosen['black', 'gas_bombardment']['damage_delay_ms'], 9)
+
+    def test_rejects_v1_row_groups_and_missing_212_fields(self):
+        supplied = v212_tables()
+        supplied['cluster'] = catalog('ClusterBombProps', cluster_properties)
+        with self.assertRaisesRegex(ValueError, 'cluster properties rows'):
+            projector['project_v212_tables'](supplied)
+        supplied = v212_tables()
+        supplied['gas_bombardment'] = catalog('GasBombardmentProps', gas_properties, groups=1)
+        with self.assertRaisesRegex(ValueError, 'gas damage delay'):
+            projector['project_v212_tables'](supplied)
+        supplied = v212_tables()
+        del supplied['recon_uav']['PropsList']['AbilityReconUAVProps1']['AbilityReconUAVProps']['DetectionDuration']
+        with self.assertRaises(KeyError):
+            projector['project_v212_tables'](supplied)
+
+
 class EffectProjectionTests(unittest.TestCase):
     def test_preserves_authored_side_groups_and_named_faction_not_list_index(self):
         rows = projector['project_tables'](tables())

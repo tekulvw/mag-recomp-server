@@ -17,9 +17,73 @@ pub enum Ability {
     GasBombardment,
     StrafingRun,
     GuidedArtillery,
+    /// Only 2.12 has this one and the next.
+    MortarBarrage,
+    ReconUav,
+}
+
+/// Command abilities of the v1.0 table and of the 2.12 table.
+pub const V1_ABILITIES: usize = 6;
+pub const V212_ABILITIES: usize = 8;
+
+/// The commands in the order of their 2.12 wire numbers (1 to 8).
+const V212_ORDER: [Ability; V212_ABILITIES] = [
+    Ability::ClusterBomb,
+    Ability::MortarBarrage,
+    Ability::PrecisionStrike,
+    Ability::Sensor,
+    Ability::ReconUav,
+    Ability::GasBombardment,
+    Ability::StrafingRun,
+    Ability::GuidedArtillery,
+];
+
+/// Which build's command abilities a rule set holds. It also decides how the
+/// ability state is numbered for the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CommandTable {
+    V1,
+    V212,
+}
+
+impl CommandTable {
+    pub fn abilities(self) -> &'static [Ability] {
+        match self {
+            Self::V1 => &[
+                Ability::ClusterBomb,
+                Ability::PrecisionStrike,
+                Ability::Sensor,
+                Ability::GasBombardment,
+                Ability::StrafingRun,
+                Ability::GuidedArtillery,
+            ],
+            Self::V212 => &V212_ORDER,
+        }
+    }
 }
 
 impl Ability {
+    /// The number a 2.12 client uses: it inserted its two new abilities at 2
+    /// and 5, so every later one moved.
+    pub fn v212_code(self) -> u16 {
+        V212_ORDER
+            .iter()
+            .position(|ability| *ability == self)
+            .map_or(0, |slot| slot as u16 + 1)
+    }
+
+    /// The ability a 2.12 client's number names.
+    pub fn from_v212_code(code: u16) -> Result<Self, &'static str> {
+        match usize::from(code).checked_sub(1) {
+            None => Ok(Self::None),
+            Some(slot) => V212_ORDER
+                .get(slot)
+                .copied()
+                .ok_or("unknown_command_ability"),
+        }
+    }
+
+    /// The engine's own number: v1.0's, with the 2.12 additions after them.
     pub fn code(self) -> u16 {
         match self {
             Self::None => 0,
@@ -29,6 +93,8 @@ impl Ability {
             Self::GasBombardment => 4,
             Self::StrafingRun => 5,
             Self::GuidedArtillery => 6,
+            Self::MortarBarrage => 7,
+            Self::ReconUav => 8,
         }
     }
 
@@ -41,6 +107,8 @@ impl Ability {
             4 => Ok(Self::GasBombardment),
             5 => Ok(Self::StrafingRun),
             6 => Ok(Self::GuidedArtillery),
+            7 => Ok(Self::MortarBarrage),
+            8 => Ok(Self::ReconUav),
             _ => Err("unknown_command_ability"),
         }
     }
@@ -210,8 +278,18 @@ impl Rules {
         Ok(result)
     }
 
+    /// Schema 1 holds the v1.0 table, schema 2 the 2.12 one.
+    pub fn command_table(&self) -> CommandTable {
+        if self.schema_version == 2 {
+            CommandTable::V212
+        } else {
+            CommandTable::V1
+        }
+    }
+
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.schema_version != 1
+        let table = self.command_table().abilities();
+        if !matches!(self.schema_version, 1 | 2)
             || self.application_id != 20231
             || !digest(&self.rules_sha256)
             || !digest(&self.source_archive_sha256)
@@ -222,14 +300,14 @@ impl Rules {
             || self.authority.effects
             || self.authority.target_validation
             || self.authority.ability_replication
-            || self.commands.len() != 6
+            || self.commands.len() != table.len()
             || self.modes.len() != 6
         {
             return Err("invalid_retail_ability_rules");
         }
         let commands: Vec<_> = self.commands.iter().map(|p| p.ability).collect();
         if !unique(&commands)
-            || commands.contains(&Ability::None)
+            || commands.iter().any(|ability| !table.contains(ability))
             || self.commands.iter().any(|p| {
                 !duration(p.cooldown_ms)
                     || !duration(p.delay_ms)
@@ -355,11 +433,11 @@ pub enum Scope {
 #[derive(Clone, Debug)]
 struct ScopeCooldowns {
     scope: Scope,
-    last_by_ability: [Option<u64>; 6],
+    last_by_ability: [Option<u64>; V212_ABILITIES],
 }
 
 /// One ledger per authoritative team/platoon/round. Bounded by the roster supplied
-/// at construction, with six fixed entries per scope and no request history.
+/// at construction, with fixed entries per scope and no request history.
 /// Retain it across leader replacement, disconnect, death and reconnect.
 /// This bookkeeping does not create, accept, schedule or cancel an effect.
 #[derive(Clone, Debug)]
@@ -378,7 +456,7 @@ impl Cooldowns {
             .chain(squad_ids.iter().copied().map(Scope::Squad))
             .map(|scope| ScopeCooldowns {
                 scope,
-                last_by_ability: [None; 6],
+                last_by_ability: [None; V212_ABILITIES],
             })
             .collect();
         Ok(Self {

@@ -384,6 +384,187 @@ fn failed_world_update_is_recorded_with_its_cause() {
     assert_eq!(recorded["timestamp_ms"], 5_000);
 }
 
+mod retail_212 {
+    //! The 2.12 rules in a running Domination world.
+    use super::*;
+    use crate::{
+        active_ability_effects::EffectRules, active_ability_engine::Setup,
+        active_ability_v212_tests,
+    };
+
+    const KILLS: u8 = 10;
+
+    fn world(mutate: impl FnOnce(&mut Setup)) -> Engine<Vec<u8>> {
+        let mut engine = domination_world();
+        let mut setup = active_ability_v212_tests::setup();
+        setup.map_name = engine.map_name().to_owned();
+        mutate(&mut setup);
+        engine.active_abilities = Some(Arc::new(setup).runtime().unwrap());
+        engine
+    }
+
+    fn statistic(engine: &Engine<Vec<u8>>, number: u8) -> i32 {
+        let leader = engine.active.as_ref().unwrap();
+        leader.reward_statistics.get(&number).copied().unwrap_or(0)
+    }
+
+    /// The shells spare nobody: a foe and the caller take the whole blast, a
+    /// teammate the level's share of it (a half in `arm_world`).
+    #[test]
+    fn a_mortar_barrage_hurts_foe_and_caller_in_full_and_the_own_team_by_the_rule() {
+        let mut engine = world(|setup| {
+            for row in &mut setup.effects {
+                if let EffectRules::MortarBarrage(rules) = &mut row.3 {
+                    rules.count = 1;
+                    rules.scatter_radius = 0.001;
+                    rules.damage = 12.;
+                    rules.inner_radius = 4.;
+                }
+            }
+        });
+        // Squad 17 is the caller's team, squad 1 the other one.
+        let bots = add_bots(
+            &mut engine,
+            &[(17, [101., 1., 100.], 400), (1, [99., 1., 100.], 400)],
+        );
+        bombard(&mut engine, Ability::MortarBarrage, [100., 1., 100.], 1_000);
+        let rows = staged_rows(&engine);
+        assert!(
+            rows.iter()
+                .all(|row| row["op"] != "active_ability_effect_failed")
+        );
+        let raw = |id: u16| {
+            let hit = rows
+                .iter()
+                .find(|row| {
+                    row["on_character_hit"] == true
+                        && row["character_id"] == (0x0380_0000 | u32::from(id))
+                })
+                .unwrap_or_else(|| panic!("{id} was not hit"));
+            assert_eq!(hit["damage_source_type"], 4);
+            assert_eq!(hit["attacker"], 0x0380_0000 | u32::from(LEADER));
+            hit["calculation"]["incoming_damage_scale"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(raw(LEADER), 1.);
+        assert_eq!(raw(bots[1]), 1.);
+        assert_eq!(raw(bots[0]), 0.5);
+    }
+
+    #[test]
+    fn a_mortar_barrage_kills_with_credit_and_books_its_friendly_kill() {
+        let mut engine = world(|setup| {
+            for row in &mut setup.effects {
+                if let EffectRules::MortarBarrage(rules) = &mut row.3 {
+                    rules.damage = 150.;
+                }
+            }
+        });
+        place_human(&mut engine, LEADER, [160., 1., 160.]);
+        let before = human_health(&engine, LEADER).unwrap();
+        let bots = add_bots(
+            &mut engine,
+            &[
+                (17, [101., 1., 100.], 8),
+                (1, [99., 1., 100.], 8),
+                (1, [130., 1., 130.], 8),
+            ],
+        );
+        bombard(&mut engine, Ability::MortarBarrage, [100., 1., 100.], 1_000);
+        for &id in &bots[..2] {
+            let bot = &engine.bot_registry.bots[&id];
+            assert_eq!(bot.health, 0, "{id}");
+            assert_eq!(bot.damage.last_attacker, 0x0380_0000 | u32::from(LEADER));
+        }
+        assert_eq!(engine.bot_registry.bots[&bots[2]].health, 8, "out of range");
+        assert_eq!(human_health(&engine, LEADER), Some(before));
+        assert_eq!(statistic(&engine, KILLS), 1);
+        assert_eq!(statistic(&engine, FRIENDLY_KILLS), 1);
+    }
+
+    /// The Recon UAV of the running world: foes who stand still are marked,
+    /// the own team, the distant and the dead are not.
+    #[test]
+    fn a_recon_uav_marks_the_living_foes_in_reach() {
+        let mut engine = world(|setup| {
+            for row in &mut setup.effects {
+                if let EffectRules::ReconUav(rules) = &mut row.3 {
+                    rules.duration_ms = 3_000;
+                    rules.detection_seconds = 20.;
+                }
+            }
+        });
+        let bots = add_bots(
+            &mut engine,
+            &[
+                (1, [101., 1., 100.], 400),
+                (1, [102., 1., 100.], 0),
+                (1, [190., 1., 190.], 400),
+                (17, [99., 1., 100.], 400),
+            ],
+        );
+        let ended = bombard(&mut engine, Ability::ReconUav, [100., 1., 100.], 1_000);
+        let marked =
+            |engine: &Engine<Vec<u8>>| engine.active_abilities.as_ref().unwrap().marked_for_test();
+        assert_eq!(marked(&engine), [bots[0]]);
+        // Death ends the mark at once, long before its time is up.
+        let bot = engine.bot_registry.bots.get_mut(&bots[0]).unwrap();
+        bot.health = 0;
+        bot.damage.health_quarter_points = 0;
+        assert!(engine.tick_world(ms(ended + 50), 0, "after".into()).ok);
+        assert!(marked(&engine).is_empty());
+    }
+
+    /// A bot that is down for a medic has no health either, yet is as much on
+    /// the field as a downed player: it is marked and keeps its mark.
+    #[test]
+    fn a_downed_bot_is_marked_like_a_downed_player() {
+        let mut engine = world(|setup| {
+            for row in &mut setup.effects {
+                if let EffectRules::ReconUav(rules) = &mut row.3 {
+                    rules.duration_ms = 3_000;
+                    rules.detection_seconds = 20.;
+                }
+            }
+        });
+        let bots = add_bots(
+            &mut engine,
+            &[(1, [101., 1., 100.], 400), (1, [102., 1., 100.], 400)],
+        );
+        let down = |engine: &mut Engine<Vec<u8>>, id: u16, downed: bool| {
+            let state = incapacitation::Downed {
+                deadline: Duration::from_secs(900),
+                accumulated_damage_hp: 0.,
+            };
+            let state =
+                downed.then(|| bot_incapacitation::BotDowned::new(state, ms(1_000), None, &None));
+            let bot = engine.bot_registry.bots.get_mut(&id).unwrap();
+            bot.health = 0;
+            bot.damage.health_quarter_points = 0;
+            bot.downed = state;
+        };
+        let marked =
+            |engine: &Engine<Vec<u8>>| engine.active_abilities.as_ref().unwrap().marked_for_test();
+        down(&mut engine, bots[0], true);
+        let ended = bombard(&mut engine, Ability::ReconUav, [100., 1., 100.], 1_000);
+        assert_eq!(marked(&engine), bots, "down before the flight");
+        down(&mut engine, bots[1], true);
+        assert!(engine.tick_world(ms(ended + 50), 0, "down".into()).ok);
+        assert_eq!(marked(&engine), bots, "down after the flight");
+        for &id in &bots {
+            assert!(engine.current_detection_identity(id).is_some());
+        }
+        // Finished off, both are dead.
+        for &id in &bots {
+            down(&mut engine, id, false);
+            assert!(engine.current_detection_identity(id).is_none());
+        }
+        assert!(engine.tick_world(ms(ended + 100), 0, "dead".into()).ok);
+        assert!(marked(&engine).is_empty());
+    }
+}
+
 mod staged {
     //! The shared command stage every mode runs, one update at a time, for
     //! each platoon command ability.
