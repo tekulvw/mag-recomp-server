@@ -1221,7 +1221,7 @@ one squad of 16 had it and started as ever. A point taken in Domination is secur
 
 | Map | Matches each | APCs with starters | Rides begun in the first minute, on and off | First capture begun, on | Off |
 |---|---|---|---|---|---|
-| Raven, Interdiction | 3 | 15 of 16 | 15, 10 to 12 | 59 s | 71 to 106 s |
+| Raven, Interdiction | 3 | 15 of 16 | 15, 10 to 12 | 59 s (71 s since, see below) | 71 to 106 s |
 | SVER, Interdiction | 3 | 15 of 16 | 15, 15 | 48 s | 55 to 58 s |
 
 All who started beside an APC were aboard one tick later, and most APCs set off within 2 s, the last after
@@ -1230,7 +1230,9 @@ All who started beside an APC were aboard one tick later, and most APCs set off 
 Since then the places keep clear of every road another APC may leave by, not only of its main one. Every
 squad of bots still starts at its APC on all five maps, with eight bots each but for one on Raven, which
 has five. There the first capture now begins after 71 s, and those of the other two posts 13 to 45 s
-earlier than before. On Canal the first three points are taken at the same seconds.
+earlier than before. Why the first is 12 s later is not known. On Canal the first three points are taken
+at the same seconds. Baku, Unalaska and SVER have not been run for longer than 5 s since, so their rows
+above are from before.
 
 Moving the bots takes 8 to 10 ms once in a Domination match on Canal, in the tick that places all 255 bots
 anyway: 61 to 64 ms instead of 53, and the longest of the first 30 s with and without it. It is 69 ms on
