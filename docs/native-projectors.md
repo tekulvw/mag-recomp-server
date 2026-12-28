@@ -912,8 +912,9 @@ their motor pools (spawn type 7). It works on finished rows; rows without it kee
 1. `ground`, per row: `--spawn-catalog`, `--ground-catalog`, `--exits` (the full output of
    `project-retail-v212-ground-exits.py project`), `--game-archive`, `--elf`. Every truck gets driver
    seat 0, the authored passenger seats and capacity, exits and seat visibility. A seat that authors no
-   visibility takes the default the 2.12 engine itself sets. The bound on the driver's reported speed is
-   the truck's authored top speed, which is higher than an APC's.
+   visibility takes the default the 2.12 engine itself sets. The number authored as the truck's top speed
+   becomes the server's own limit on the driver's reported speed, in m/s; the unit of the authored number
+   is unconfirmed.
 2. `turrets`, over the six rows of one mode: the roof guns (seat 1), as
    `mag_domination_truck_turrets_v1` or `mag_acquisition_truck_turrets_v1`. Name the file as
    `truck_turrets` in each row's configuration (Domination: in its `core`).

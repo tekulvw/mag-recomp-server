@@ -667,7 +667,7 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
 
 /// One client packet through the whole request path, where shared packets are
 /// relayed to the other players.
-fn client_packet(
+pub(super) fn client_packet(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     wire: &[u8],
@@ -694,7 +694,7 @@ fn client_packet(
 }
 
 /// The object updates in a response for one recipient, in order.
-fn updates(messages: &[OutboundMessage], id: &str) -> Vec<Vec<u8>> {
+pub(super) fn updates(messages: &[OutboundMessage], id: &str) -> Vec<Vec<u8>> {
     messages
         .iter()
         .filter(|message| message.reservation_id == id)
@@ -744,7 +744,7 @@ fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
 }
 
 /// A joiner on its first update, before any of its creation lists.
-fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
+pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     reserve_faction(engine, player, 1);
     let joiner = engine.active.as_mut().unwrap();
     ready(joiner);
@@ -754,7 +754,11 @@ fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     };
 }
 
-fn empty_update(profile: wire_profile::WireProfile, sequence: u32, timestamp_ms: u32) -> Vec<u8> {
+pub(super) fn empty_update(
+    profile: wire_profile::WireProfile,
+    sequence: u32,
+    timestamp_ms: u32,
+) -> Vec<u8> {
     ObjectUpdate {
         header: UpdateHeader {
             sequence,

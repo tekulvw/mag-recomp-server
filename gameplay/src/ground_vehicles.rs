@@ -976,7 +976,8 @@ impl Catalog {
             if interdiction && !shape.apc_passengers(v) {
                 return Err("invalid_interdiction_apc_seats");
             }
-            let crewed_truck = trucks > 0 && source.is_some_and(|source| source.spawn_type == 7);
+            let truck = source.is_some_and(|source| source.spawn_type == 7);
+            let crewed_truck = truck && trucks > 0;
             if crewed_truck && !shape.truck_passengers(v) {
                 return Err("invalid_ground_truck_seats");
             }
@@ -989,6 +990,9 @@ impl Catalog {
                 if invalid_seats {
                     return Err("invalid_domination_ground_driver_passenger_policy");
                 }
+            }
+            if truck && !crewed_truck && !v.passenger_seats.is_empty() {
+                return Err("ground_truck_passengers_need_crews");
             }
             if self.source.creation_scope.as_deref() == Some("native_vehicle_source_points")
                 && !self.is_apc_slot(v)

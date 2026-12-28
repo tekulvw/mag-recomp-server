@@ -2,7 +2,9 @@
 //! roof gun (1) and the passengers (2..=9), four occupants in all. Every map,
 //! vehicle and number here is invented.
 use super::{
-    domination_ground_driver::{armored_loadout, destroy_vehicle},
+    domination_ground_driver::{
+        armored_loadout, client_packet, destroy_vehicle, empty_update, joining, updates,
+    },
     *,
 };
 use crate::{
@@ -165,9 +167,124 @@ fn a_truck_holds_four_defenders_and_no_attacker() {
     assert_eq!(engine.ground_driver_owner(TRUCK), Some(1));
     assert_eq!(gunner(&engine), Some(2));
 
-    // Who joins later is told the driver and the gunner of the truck.
     let vehicle = engine.current_ground_vehicle(TRUCK).unwrap();
     assert!(engine.ground_occupancy_full(&vehicle));
+}
+
+/// What `updates` tell a 2.12 client of the truck, in its own layout: the owner
+/// of the truck (the driver) and the one of its Turret (the gunner).
+fn owners_212(updates: &[Vec<u8>]) -> (Option<u64>, Option<u64>) {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{Dialect, LiveConfig},
+    };
+    const GROUND: [usize; 21] = [
+        1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+    ];
+    const TURRET_OWNER: usize = 2;
+    let dialect = Dialect::new(
+        OptIn::from_value(Some("1")).unwrap(),
+        LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap(),
+    );
+    let (mut driver, mut gunner) = (None, None);
+    for wire in updates
+        .iter()
+        .flat_map(|update| dialect.outbound(update).messages)
+    {
+        let mut position = 96;
+        let mut read = |width: usize| {
+            (0..width).fold(0u64, |value, _| {
+                let bit = wire[position / 8] >> (7 - position % 8) & 1;
+                position += 1;
+                value << 1 | u64::from(bit)
+            })
+        };
+        let mask = read(23);
+        read(32);
+        if mask & (1 << 1) != 0 {
+            while read(1) == 1 {
+                let index = read(16);
+                for (field, width) in GROUND.into_iter().enumerate() {
+                    if read(1) == 1 {
+                        let value = read(width);
+                        if field == 1 && index == u64::from(TRUCK) {
+                            driver = Some(value);
+                        }
+                    }
+                }
+            }
+        }
+        if mask & (1 << 3) != 0 {
+            while read(1) == 1 {
+                read(16);
+                for field in 0..23 {
+                    if read(1) == 1 {
+                        read(match field {
+                            4 => 32,
+                            5 => 49,
+                            7 => 10,
+                            other => panic!("unexpected Character field {other}"),
+                        });
+                    }
+                }
+            }
+        }
+        if mask & (1 << 21) != 0 {
+            while read(1) == 1 {
+                let slot = read(16);
+                for field in 0..9 {
+                    if read(1) == 0 {
+                        continue;
+                    }
+                    let value = match field {
+                        0 => read(1),
+                        1 | TURRET_OWNER => read(16),
+                        3 => read(11),
+                        4 => read(10),
+                        5 => {
+                            read(8);
+                            for _ in 0..3 {
+                                if read(1) == 1 {
+                                    read(12);
+                                }
+                            }
+                            0
+                        }
+                        other => panic!("unexpected Turret field {other}"),
+                    };
+                    if field == TURRET_OWNER && slot == 32 + u64::from(TRUCK) {
+                        gunner = Some(value);
+                    }
+                }
+            }
+        }
+    }
+    (driver, gunner)
+}
+
+/// Seat changes and the first look of a player who joins later, both as a 2.12
+/// client reads them.
+#[test]
+fn who_joins_later_is_told_the_driver_and_the_gunner_of_a_truck() {
+    const FIRST: &str = "synthetic-reservation-0001";
+    const JOINER: &str = "synthetic-reservation-0003";
+    let mut engine = engine();
+    let profile = engine.wire_profile;
+    beside(&mut engine, 1, DEFENDERS, 100);
+    let wheel = ground_seat_event(&mut engine, true, OBJECT, 0, 1, 105);
+    assert_eq!(owners_212(&updates(&wheel, FIRST)).0, Some(1));
+    beside(&mut engine, 2, DEFENDERS, 200);
+    let gun = ground_seat_event(&mut engine, true, OBJECT, 1, 2, 205);
+    assert_eq!(
+        owners_212(&updates(&gun, "synthetic-reservation-0002")).1,
+        Some(2)
+    );
+
+    joining(&mut engine, 3);
+    let messages = client_packet(&mut engine, 3, &empty_update(profile, 1, 800), 800);
+    assert_eq!(owners_212(&updates(&messages, JOINER)), (Some(1), Some(2)));
 }
 
 #[test]

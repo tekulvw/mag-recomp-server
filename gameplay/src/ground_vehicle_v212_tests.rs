@@ -527,10 +527,16 @@ fn v212_trucks_are_crewed_all_together_or_not_at_all() {
         // One truck without its driver, without visibility, or with other seats.
         let mut partial = value.clone();
         partial["driver_seats"].as_array_mut().unwrap().pop();
-        assert!(load(&spawns, &partial).is_err());
+        assert_eq!(
+            load(&spawns, &partial).unwrap_err(),
+            "invalid_ground_truck_crews"
+        );
         let mut unseen = value.clone();
         unseen.as_object_mut().unwrap().remove("seat_visibility");
-        assert!(load(&spawns, &unseen).is_err());
+        assert_eq!(
+            load(&spawns, &unseen).unwrap_err(),
+            "invalid_ground_truck_crews"
+        );
         let last = value["vehicles"].as_array().unwrap().len() - 1;
         let mut crowded = value.clone();
         crowded["vehicles"][last]["maximum_occupancy"] = json!(5);
@@ -538,10 +544,81 @@ fn v212_trucks_are_crewed_all_together_or_not_at_all() {
             load(&spawns, &crowded).unwrap_err(),
             "invalid_ground_truck_seats"
         );
-        // v1.0 catalogs have no truck crews.
-        let mut v1 = value.clone();
-        v1["source"]["native_elf_sha256"] = json!("a".repeat(64));
-        assert!(load(&spawns, &v1).is_err());
+    }
+}
+
+/// Seats for the trucks' passengers, and nobody who may drive them.
+fn with_truck_passengers_alone(value: &mut Value) {
+    let drivers = value["driver_seats"].clone();
+    with_trucks(value);
+    value["driver_seats"] = drivers;
+    for vehicle in value["seat_visibility"]["vehicles"].as_array_mut().unwrap() {
+        if vehicle["properties_member_sha256"] == "4".repeat(64) {
+            vehicle["seats"].as_array_mut().unwrap().remove(0);
+        }
+    }
+}
+
+/// An Acquisition with trucks as v1.0 data: its APC seats, its executable.
+fn v1_acquisition_with_trucks() -> (SpawnCatalog, Value) {
+    let (spawns, mut value) = acquisition_with_trucks(4, 4, 2);
+    value["source"]["native_elf_sha256"] = json!("a".repeat(64));
+    for row in 4..8 {
+        let vehicle = &mut value["vehicles"][row];
+        vehicle["passenger_seats"] = json!((2..=9).collect::<Vec<_>>());
+        vehicle["maximum_occupancy"] = json!(8);
+        value["seat_visibility"]["vehicles"][row]["seats"] = json!(
+            std::iter::once(0)
+                .chain(2..=9)
+                .map(|seat| json!({"seat":seat,"occupant_visible":false}))
+                .collect::<Vec<_>>()
+        );
+    }
+    (spawns, value)
+}
+
+#[test]
+fn v1_trucks_have_no_crews() {
+    let (engine, domination) = super::domination_ground_driver::driver_setup(0);
+    for ((spawns, mut value), error) in [
+        (
+            (engine.spawn_catalog.unwrap(), domination),
+            "incomplete_domination_ground_vehicle_population",
+        ),
+        (
+            v1_acquisition_with_trucks(),
+            "invalid_acquisition_apc_crew_scope",
+        ),
+    ] {
+        load(&spawns, &value).unwrap();
+        with_trucks(&mut value);
+        assert_eq!(load(&spawns, &value).unwrap_err(), error);
+    }
+}
+
+/// Without a driver seat a truck takes nobody, in either build and mode.
+#[test]
+fn trucks_take_no_passengers_without_their_crews() {
+    let (engine, v1_domination) = super::domination_apc_setup();
+    for (name, (spawns, mut value)) in [
+        ("2.12 Domination without drivers", canal(8)),
+        ("2.12 Acquisition", acquisition_with_trucks(3, 2, 4)),
+        (
+            "v1.0 Domination without drivers",
+            (engine.spawn_catalog.unwrap(), v1_domination),
+        ),
+        ("v1.0 Acquisition", v1_acquisition_with_trucks()),
+    ] {
+        if value["driver_seats"].is_null() {
+            value["driver_seats"] = json!([]);
+        }
+        load(&spawns, &value).expect(name);
+        with_truck_passengers_alone(&mut value);
+        assert_eq!(
+            load(&spawns, &value).unwrap_err(),
+            "ground_truck_passengers_need_crews",
+            "{name}"
+        );
     }
 }
 

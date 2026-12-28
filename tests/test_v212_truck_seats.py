@@ -103,7 +103,7 @@ class TruckCrewTests(unittest.TestCase):
         for game_type in (1, 2):
             spawns, ground, exits = row(game_type=game_type)
             result = crew(spawns, ground, exits)
-            # The server's bound on a driver's movement is the truck's authored top speed.
+            # The number authored as the truck's top speed is the server's limit on a driver's movement.
             self.assertEqual([(d['vehicle_index'], d['maximum_speed_mps']) for d in result['driver_seats']],
                              [(0, 25.), (4, 35.), (6, 35.)])
             for vehicle in result['vehicles'][1:]:
@@ -120,26 +120,30 @@ class TruckCrewTests(unittest.TestCase):
             result = crew(*row_with(files), files=files, default=default)
             seats = result['seat_visibility']['vehicles'][1]['seats']
             self.assertEqual([s['occupant_visible'] for s in seats], [default] + [False] * 5)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'Missing or invalid authored occupant visibility'):
             crew(*row_with(files), files=files, default=None)
 
     def test_refusals(self):
         spawns, ground, exits = row()
 
-        def refused(change):
+        def refused(message, change):
             parts = copy.deepcopy([spawns, ground, exits])
             change(*parts)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, message):
                 crew(*parts)
 
-        refused(lambda s, g, e: s.update(source='another'))  # the ground catalog names another spawn catalog
-        refused(lambda s, g, e: g['vehicles'][1].update(health_quarter_points=4))
-        refused(lambda s, g, e: g['vehicles'][1].update(team=0))
-        refused(lambda s, g, e: e['rows'].pop())
-        refused(lambda s, g, e: e['rows'][1].update(rotation_xyzw=[0., 0., 0., 1.]))
-        refused(lambda s, g, e: g['driver_seats'].clear())
-        refused(lambda s, g, e: g['source'].update(native_elf_sha256=APC.RETAIL_ELF_SHA256))
-        with self.assertRaises(ValueError):  # twice
+        unfinished = 'Require the finished 2.12 domination ground catalog of this spawn catalog, with its crews'
+        other_truck = "Vehicle 4 is not the defenders' uncrewed 2.12 truck"
+        refused(unfinished, lambda s, g, e: s.update(source='another'))  # names another spawn catalog
+        refused(unfinished, lambda s, g, e: g['driver_seats'].clear())
+        refused(other_truck, lambda s, g, e: g['vehicles'][1].update(health_quarter_points=4))
+        refused(other_truck, lambda s, g, e: g['vehicles'][1].update(team=0))
+        refused('Truck 0x00000106 has no qualified exits', lambda s, g, e: e['rows'].pop())
+        refused('The exits of truck 0x00000104 were qualified at another rotation',
+                lambda s, g, e: e['rows'][1].update(rotation_xyzw=[0., 0., 0., 1.]))
+        refused('2.12 ground catalog names v1.0 evidence',
+                lambda s, g, e: g['source'].update(native_elf_sha256=APC.RETAIL_ELF_SHA256))
+        with self.assertRaisesRegex(ValueError, 'or they already have crews'):
             crew(spawns, crew(spawns, ground, exits), exits)
 
 
@@ -164,11 +168,11 @@ class RuleTests(unittest.TestCase):
             self.assertEqual((mode, len(profiles)), (name, 6))
             self.assertEqual([v['vehicle_index'] for v in profiles[0]['vehicles']], [4, 6])
             self.assertEqual({v['faction'] for p in profiles for v in p['vehicles']}, {OWNER})
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'Require a row with crewed trucks'):
             TOOL.placements([(spawn, bare) for spawn, bare, _ in rows])
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'Require six distinct rows of one mode'):
             TOOL.placements([(spawn, crewed) for spawn, _, crewed in rows[:5]])
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'Require six rows of one mode'):
             TOOL.placements([(s, c) for s, _, c in self.rows(1)[:3] + self.rows(2)[3:]])
 
     def test_rebind_renews_the_digests_of_the_same_rows_only(self):
@@ -179,11 +183,11 @@ class RuleTests(unittest.TestCase):
             renewed = TOOL.rebind(raw(rules), [(old, new) for _, old, new in rows])
             self.assertEqual([p[key] for p in renewed['profiles']], [sha(new) for _, _, new in rows])
             self.assertEqual(renewed['kept'], [1.5])
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'The rules name other ground catalogs'):
                 TOOL.rebind(raw(rules), [(old, new) for _, old, new in rows[:5]])
             changed = json.loads(rows[0][2])
             changed['vehicles'][0]['health_quarter_points'] = 1
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'The new catalog differs in more than its trucks'):
                 TOOL.rebind(raw(rules), [(rows[0][1], raw(changed))] + [(old, new) for _, old, new in rows[1:]])
 
     def test_the_gunner_seat_accepts_a_defaulted_driver_visibility(self):
@@ -200,7 +204,7 @@ class RuleTests(unittest.TestCase):
                 t: sources.models[t] for t in tokens}, {}, {}, TOOL.ESCORT['named_pose'], bind, **default)
 
         self.assertEqual(len(variants(default_visible=False)[0]), len(FACTIONS))
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, 'invalid authored seat'):
             variants()
 
 
@@ -242,7 +246,7 @@ class SeatDefaultTests(unittest.TestCase):
         load_word = d_form(32, 0, 3, 0)
         for words in ((base, li(0, 7), store, CALL), (base, li(0, 1), load_word, store, CALL), (base, CALL),
                       (li(0, 0), store, CALL), (base, li(0, 0), store)):
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'passes no stack record|sets no constant default'):
                 self.record(*words)
 
     def test_the_offset_is_the_one_registered_for_the_name(self):
@@ -251,7 +255,7 @@ class SeatDefaultTests(unittest.TestCase):
         names = {start: 'mountableIsVisible', start + 16: 'occupantIsVisible'}
         with mock.patch.object(TOOL.native_matcher, 'string_at', lambda _image, site, _depth: names.get(site)):
             self.assertEqual(TOOL.property_offset(image, 'occupantIsVisible'), 0x44)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, 'registers no single seat property anotherProperty'):
                 TOOL.property_offset(image, 'anotherProperty')
 
 

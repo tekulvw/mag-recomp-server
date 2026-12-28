@@ -7,9 +7,10 @@ without seats. This tool adds them afterwards, so a set of rows without it stays
 `ground` (per row) takes the row's finished ground catalog and gives every truck driver seat 0, the
 passenger seats and the capacity its 2.12 properties author, the qualified 2.12 exits of its point and
 the authored visibility of every occupant. A seat that authors no visibility takes the engine's own
-default, read from the 2.12 engine (`seat_default`). The bound on a driver's reported movement is the
-truck's authored top speed. Mount distance and position age are the server's replacement policy, as for
-APCs and Escorts. Nothing else of the catalog changes.
+default, read from the 2.12 engine (`seat_default`). The number the truck's properties author as its top
+speed becomes the server's own limit on a driver's reported movement, which the server counts in m/s. The
+unit of the authored number is unconfirmed. Mount distance and position age are the server's replacement
+policy, as for APCs and Escorts. Nothing else of the catalog changes.
 
 `turrets` binds the roof guns (seat 1, `turret_01`) to the six rows of one mode: the item each faction's
 truck authors and the gun's place in its 2.12 render model.
@@ -162,9 +163,10 @@ def truck_facts(read_member):
         member = '/run/mag/ps3/scripts/vehicle/' + name
         raw = read_member(member)
         props = VISIBILITY['literal'](raw, name)['GroundVehicleProperties']
+        # Its unit is unconfirmed; `add_trucks` uses the number as the server's limit in m/s.
         speed = props['DynamicsProperties']['Transmission_TopSpeed']
         require(type(speed) in (int, float) and 0 < speed <= 100, f'Invalid top speed in {member}')
-        facts[faction] = dict(SOURCES['variant_facts'](props, member, raw), top_speed_mps=float(speed))
+        facts[faction] = dict(SOURCES['variant_facts'](props, member, raw), authored_top_speed=float(speed))
     return facts
 
 
@@ -209,7 +211,7 @@ def add_trucks(spawn_raw, ground_raw, exits_raw, facts, default_visible, archive
             vehicle, passenger_seats=fact['passenger_seats'], maximum_occupancy=fact['maximum_occupancy'], **MOUNT,
             passenger_exit_candidates=INSERTION['exit_policy'](
                 exit_row, name, point, faction, [place[axis] for axis in 'xyz'], rotation)))
-        drivers.append(dict(vehicle_index=vehicle['index'], seat=0, maximum_speed_mps=fact['top_speed_mps']))
+        drivers.append(dict(vehicle_index=vehicle['index'], seat=0, maximum_speed_mps=fact['authored_top_speed']))
     prior = ground['seat_visibility']
     bare = {key: value for key, value in ground.items() if key != 'seat_visibility'}
     drivers.sort(key=lambda row: row['vehicle_index'])

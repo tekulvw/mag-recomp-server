@@ -94,8 +94,8 @@ defenders can use the trucks of their motor pools in Domination and Acquisition:
 gun in seat 1, passengers in seats 2-9, four occupants at most.
 
 - A row crews all its trucks or none, and crewed trucks need the `truck_turrets` rules of their guns. The
-  server refuses to load anything else. Without truck crews in the data nothing changes: a mount is
-  refused as `invalid_ground_mount_target`.
+  server refuses to load anything else, passenger seats without a driver seat included. Without truck
+  crews in the data nothing changes: a mount is refused as `invalid_ground_mount_target`.
 - Driving, seat changes, leaving, repair, AutoRepair and destruction with the occupants work as for APCs.
 - The gun hurts characters, ground vehicles and helicopters with the damage of the same gun on an Escort.
 - In Acquisition, bullets damage trucks once they have crews.
