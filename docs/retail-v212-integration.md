@@ -304,8 +304,10 @@ world only. The worker logs
   48), and Projectile, Mine
   and DmgVolume under their new numbers. Handles inside fields (the squad tag,
   damage attacker and source, ability targets, projectile shooter) are
-  renumbered. Vehicles, emplacements, platoons, companies, AiSquad, Observer
-  and the new 2.12 types are dropped from the update; when a dropped list sits
+  renumbered. Platoon and Company carry the ability state of worlds with 2.12
+  ability rules ("Squad, Platoon and Company layouts" below), vehicles and
+  emplacements have their own section, and AiSquad, Observer and the new 2.12
+  types without an engine source are dropped from the update; when a dropped list sits
   in front of a list that must be transcoded, only the header goes out, with
   the same sequence, so the client sees no gap. Every drop is noted.
 - **Oversized updates are split, not dropped.** 2.12 objects are wider (an
@@ -401,9 +403,8 @@ sides of a list must be unique. The Sabotage Cosmodrome level authors no
 objective IDs, and its objective and squad order matches v1.0, so no remap is
 needed there.
 
-Platoon and Company stay dropped until a live send confirms their layouts
-(each is expected to end with exactly one signed char); vehicle,
-emplacement and turret worlds are not supported under 1793.
+Platoon and Company are sent only by worlds with 2.12 ability rules; the engine
+makes no such object otherwise.
 
 **Vehicles, emplacements and turrets.** 2.12 moves every vehicle's turrets
 into separate Turret (21) objects that the parent references by slot index, so
@@ -1295,8 +1296,6 @@ only numbers, widths and orders are recorded in source.
   - vehicles and emplacements, whose turret blocks moved into separate Turret
     objects and whose throttle field uses an underived codec;
   - Turret, GroundDrone and Deployable;
-  - Squad, Platoon and Company, whose trailing entries are registered while
-    iterating a runtime container, so their count needs a capture (below);
   - AiSquad and Observer, which are low confidence.
 
   The live transcoder (above) supplies the infantry-path bodies and handle
@@ -1312,7 +1311,8 @@ only numbers, widths and orders are recorded in source.
 - **Other unnamed members.** The CharacterStats trailing bit and the two Repair
   vectors are unnamed. So are team values 2 and 3 in ScoreChange and
   EndOfGame; they are presumably the third team.
-- **Squad, Platoon and Company layouts** (refused in code):
+- **Squad, Platoon and Company layouts.** Read from the 2.12 constructors; in each,
+  only the ability-data fields are registered in a loop, everything else once.
   - **Squad (type 9).** The base has 18 fields:
     - common active and owner;
     - 8 member u16;
@@ -1322,20 +1322,23 @@ only numbers, widths and orders are recorded in source.
     - bool;
     - a new bool and a new u32 (indices 16 and 17).
 
-    The MAG part follows: 8 ability-data fields (18 to 25), two u16 (26, 27),
-    then iterated (signed char, u16) entries from index 28. With no entries a
-    Squad has 28 fields.
-  - **Platoon (type 11).** 8 member u16 (2 to 9), then iterated signed-char
-    entries, then one more field (probably ability data).
-  - **Company (type 12).** 9 u16 (2 to 10), then iterated signed-char entries,
-    then one more field.
-  - **Ability state.** With 2.12 ability rules the engine sends squad and platoon
-    ability state in updates of their own, which become types 9 and 11 with the
-    eight 2.12 data fields in 2.12 order; Company state becomes type 12. Without
-    those rules no ability state is sent.
-  - **Entry counts.** The iterated entry counts are runtime data, not code
-    constants, so they need a capture or a live field-count read before the
-    first join.
+    The MAG part follows: 8 ability-data fields (18 to 25), then u16 running and
+    available commands (26, 27) and the trailing entries from index 28 (signed
+    char, u16). The live client registers one of each: 30 fields.
+  - **Platoon (type 11), 15 fields.** Common active and owner, 8 ability-data
+    fields (2 to 9), u16 leader, enabled, running and available commands (10 to
+    13), one signed char.
+  - **Company (type 12), 15 fields.** Common active and owner, 9 ability-data
+    fields (2 to 10), u16 leader, running and available orders (11 to 13), one
+    signed char.
+  - **Ability data** is 177 bits: a position, u16 squad, u32 start time, the
+    enabled-at-start bool and a u32 target.
+  - **When they are sent.** With 2.12 ability rules the engine sends squad, platoon
+    and company ability state in updates of their own. Without those rules no
+    ability state is sent.
+  - **Live check.** A 2.12 client has joined a Domination match with all three. Late
+    join, the deploy screen while an ability runs, and Acquisition are covered by
+    synthetic tests only.
 - **TaggedObject/frago collision.** SquadPlatoonFrago (u32 + u16) is
   constructed with TaggedObject's `0217`, while the receiver handles `0218`.
   The table splits `0217` by body length (4 bytes tag, 6 bytes frago) as a
