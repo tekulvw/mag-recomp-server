@@ -1978,6 +1978,62 @@ fn a_gunner_at_the_edge_of_the_world_stays_in_it() {
     }
 }
 
+/// Some of its doors are over the edge then. A bot gets out all the same. Of a
+/// whole crew some may find no room left within reach of the doors, and come
+/// back with the wave as beside a wall; nobody stands outside the world.
+#[test]
+fn bots_get_out_of_a_vehicle_at_the_edge_of_the_world() {
+    let crews = [
+        (Escort, &[WHEEL][..]),
+        (Escort, &[WHEEL, GUN][..]),
+        (Apc, &[WHEEL][..]),
+        (Apc, &[WHEEL, GUN, 2, 3][..]),
+    ];
+    for (kind, seats) in crews {
+        for edge in [0.1_f32, 2047.9] {
+            for degrees in [0., 90., 180., 270.] {
+                let (mut engine, vehicle, bot) = fixture(kind);
+                let crew = fill(&mut engine, bot, vehicle, seats);
+                engine.collision_world = Some(ground_at(engine.map_name(), edge.into()));
+                let turn = turned([0., 1., 0.], degrees);
+                put_vehicle(&mut engine, vehicle, [edge, 3., 100.], turn);
+                engine.carry_occupants(vehicle, at(1000)).unwrap();
+                let mut out: Vec<CharacterPosition> = Vec::new();
+                for &bot in &crew {
+                    let left = engine.bot_leaves_vehicle(bot, "test", at(1100), 1);
+                    let feet = feet(&engine, bot);
+                    feet.validate().unwrap();
+                    if left.unwrap() == BotExit::OnFoot {
+                        stands_beside(&engine, feet, [edge, 3., 100.]);
+                        assert!(!out.iter().any(|a| ground_exits::overlaps(*a, feet)));
+                        out.push(feet);
+                    }
+                }
+                assert!(!out.is_empty(), "{kind:?} {edge} {degrees}");
+                no_bot_aboard(&engine, vehicle);
+            }
+        }
+    }
+}
+
+/// [`ground`], flat, round (`x`, 2, 100).
+fn ground_at(map: &str, x: f64) -> collision::CollisionWorld {
+    let vertices = [-20., 20.].map(|side| [80., 120.].map(|z| [x + side, 2., z]));
+    collision::CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+            "metadata":{"map_name":map,"build":"synthetic",
+                "coverage":"provisional","provenance":["synthetic"],"unknowns":[]},
+            "instances":[{"id":"ground","triangles":[[0,1,2],[2,1,3]],
+                "vertices_xyz":vertices.concat()}]
+        })
+        .to_string()
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
 #[test]
 fn a_new_match_or_map_leaves_no_bot_in_a_vehicle() {
     type Reset = fn(&mut Engine<Vec<u8>>);
