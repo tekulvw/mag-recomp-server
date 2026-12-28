@@ -372,8 +372,10 @@ def literal_tree(raw, name):
     return literal['normalize'](literal['Parser'](raw.decode('utf-8-sig'), name).parse())
 
 
-def physical_seats(props):
-    """Every physical seat in authored order: (name, type, occupant visible, turret index)."""
+def physical_seats(props, default_visible=None):
+    """Every physical seat in authored order: (name, type, occupant visible, turret index).
+
+    A seat without `occupantIsVisible` takes `default_visible`; without one it is refused."""
     listed = props['Seats']['SeatPropertiesList']
     if isinstance(listed, dict):
         require(list(listed) == [f'SeatProperties{i}' for i in range(len(listed))], 'invalid seat order')
@@ -385,7 +387,7 @@ def physical_seats(props):
         row = wrapper['SeatProperties']
         count = row.get('SeatCount', 1)
         require(type(count) is int and 1 <= count <= 16 and len(seats) + count <= 16, 'invalid seat count')
-        visible = row.get('occupantIsVisible')
+        visible = row.get('occupantIsVisible', default_visible)
         require(type(visible) is bool and row.get('SeatType') in (
             'VehicleOperatorSeat', 'TurretOperatorSeat', 'PassengerSeat'), 'invalid authored seat')
         turret = row.get('TurretIndex')
@@ -426,7 +428,8 @@ def v212_models(archive, tokens):
     return models
 
 
-def v212_variants(type_name, read_game, load_models, catalog, ids, pose, bind_weapon=weapon_binding):
+def v212_variants(type_name, read_game, load_models, catalog, ids, pose, bind_weapon=weapon_binding,
+                  default_visible=None):
     """Gunner variants of one registry type from 2.12 sources; returns (variants, poses, equipment, facts)."""
     registry_raw = read_game(MAP['VEHICLES_MEMBER'])
     registry = literal_tree(registry_raw, 'vehicles.zpr')['VehicleTable']['Vehicle_Types']
@@ -451,7 +454,7 @@ def v212_variants(type_name, read_game, load_models, catalog, ids, pose, bind_we
         member = f'/run/mag/ps3/scripts/vehicle/{filename}'
         raw = read_game(member)
         props = literal_tree(raw, filename)['GroundVehicleProperties']
-        seats = physical_seats(props)
+        seats = physical_seats(props, default_visible)
         gunner = [index for index, seat in enumerate(seats) if seat['name'] == 'turret_01']
         require(seats[0]['type'] == 'VehicleOperatorSeat' and gunner == [1]
                 and seats[1] == {'name': 'turret_01', 'type': 'TurretOperatorSeat', 'visible': False, 'turret': 0},

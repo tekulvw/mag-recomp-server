@@ -527,7 +527,7 @@ impl<W: Write> Engine<W> {
                 ))
             })
             .collect();
-        self.check_reward_capacity(&rewards)?;
+        progression::check_rewards(&rewards)?;
         if changed.is_empty() {
             self.advance_forward_spawns(now)?;
             return Ok(Vec::new());

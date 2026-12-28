@@ -375,7 +375,7 @@ impl<W: Write> Engine<W> {
             .clone()
             .ok_or("interdiction_config_required")?;
         let ordinary = self.interdiction_rewards(&step, &config);
-        self.check_reward_capacity(&ordinary)?;
+        progression::check_rewards(&ordinary)?;
         let packet = if step.objective_entries.is_empty() {
             None
         } else {

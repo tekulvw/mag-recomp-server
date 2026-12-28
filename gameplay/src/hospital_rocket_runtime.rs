@@ -523,12 +523,14 @@ impl<W: Write> Engine<W> {
                         radius,
                         associated_character,
                     };
-                    scene.query(sweep, &mut budget).map(|contact| {
-                        contact.map(|obstacle| Contact {
-                            fraction: obstacle.fraction,
-                            obstacle,
+                    scene
+                        .query_from_hospital(flight.hospital, sweep, &mut budget)
+                        .map(|contact| {
+                            contact.map(|obstacle| Contact {
+                                fraction: obstacle.fraction,
+                                obstacle,
+                            })
                         })
-                    })
                 })
             })
             .collect())
@@ -630,11 +632,7 @@ impl<W: Write> Engine<W> {
                 }
                 (Some(effects), None)
             }
-            Err(
-                "reward_outbox_full"
-                | "reward_notifications_full"
-                | "hospital_rocket_publication_budget_exceeded",
-            ) => {
+            Err("reward_notifications_full" | "hospital_rocket_publication_budget_exceeded") => {
                 return Ok(Vec::new());
             }
             Err(code) => (None, Some(code)),

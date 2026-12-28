@@ -190,6 +190,24 @@ fn assert_tick(engine: &mut Engine<Vec<u8>>, credited: bool) {
 }
 
 #[test]
+fn a_full_reward_queue_does_not_stop_a_heal() {
+    let (mut engine, _) = fixture();
+    let healer = engine
+        .peers
+        .remove_entry("synthetic-reservation-0000")
+        .unwrap();
+    // `stall` credits the first player it finds with an account.
+    let patient = engine.active.replace(healer.1).unwrap();
+    crate::reward_outbox::tests::stall(&mut engine, crate::reward_outbox::MAX_PENDING_REWARDS);
+    let healer = engine.active.replace(patient).unwrap();
+    engine.peers.insert(healer.reservation.id.clone(), healer);
+    remembered(&mut engine, 0, 0);
+    tick(&mut engine).unwrap();
+    let patient = engine.active.as_ref().unwrap();
+    assert_eq!(patient.last_damage.health_quarter_points, 200);
+}
+
+#[test]
 fn healing_credit_uses_human_attacker_team_and_world_not_faction_or_source_object() {
     for (team, world, credited) in [(0, 1, false), (1, 1, true), (0, 2, true)] {
         let (mut engine, _) = fixture();

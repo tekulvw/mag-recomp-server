@@ -108,7 +108,9 @@ and control requests 2 seconds, and Medius ends the world stream only after 12
 seconds without a frame (gameplay sends a heartbeat every second and ends a
 subscription after 10 silent seconds). A recipient whose reliable shared or
 notification queue exceeds 512 entries is evicted with
-`replication_backlog_released`, which records both queue lengths.
+`replication_backlog_released`, which records the lengths
+of all three queues: shared, notifications and waiting direct messages (see
+[bridge-reply-budget.md](bridge-reply-budget.md)).
 
 ### Resuming the world stream (`world_stream_resume_v1`)
 
@@ -168,8 +170,10 @@ and before it answers, the worker:
   `cause: "control_plane_rebound"`); a match left without humans resets, as
   after an idle timeout, and the old reservation IDs stay retired;
 - drops the rewards and loadout selections only that process could have
-  acknowledged. The journal records each one in a `control_plane_rebound` row;
-  nothing replays them;
+  acknowledged. The journal records each one: all loadout selections and the
+  first 256 rewards in the `control_plane_rebound` row, further rewards in
+  `control_plane_dropped_rewards` rows of up to 256 each. Nothing replays them,
+  and the worker reports the rewards as lost in its next `reward_backlog` line;
 - moves a finished match's terminal to the new world ID, without the old
   members.
 

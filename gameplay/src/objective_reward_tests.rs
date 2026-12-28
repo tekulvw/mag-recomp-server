@@ -287,21 +287,16 @@ fn native_charge_credits_are_tier_independent_and_cancel_does_not_replant() {
 }
 
 #[test]
-fn native_reward_outbox_failure_preserves_the_retryable_transition() {
+fn a_full_reward_queue_does_not_stop_an_objective() {
     let mut e = fixture();
     interact(&mut e, 1, protocol::ObjectiveInteractionKind::Activate, 100).unwrap();
-    let recipient = progression::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
-    e.commit_rewards(
-        (0..progression::MAX_PENDING_REWARDS)
-            .map(|i| recipient.event(format!("filler-{i}"), Kind::EnemyFinished, 1))
-            .collect(),
-    );
-    assert_eq!(tick(&mut e, 137).unwrap_err(), "reward_outbox_full");
+    reward_outbox::tests::stall(&mut e, reward_outbox::MAX_PENDING_REWARDS);
+    tick(&mut e, 137).unwrap();
     assert_eq!(
         e.objective_world.as_ref().unwrap().state(1),
-        Some(replication::ObjectiveState::Activating)
+        Some(replication::ObjectiveState::Activated)
     );
-    assert_eq!(e.pending_rewards.len(), progression::MAX_PENDING_REWARDS);
+    assert_eq!(e.pending_rewards.len(), reward_outbox::MAX_PENDING_REWARDS);
 }
 
 #[test]
@@ -569,7 +564,7 @@ fn terminal_objective_reserve_keeps_repeated_rows_atomic_above_ordinary_capacity
     let ordinary = progression::RewardRecipient::from_active(e.active.as_ref().unwrap())
         .unwrap()
         .event("late-combat".into(), Kind::EnemyFinished, 1);
-    assert_eq!(e.check_reward_capacity(&[ordinary]), Ok(()));
+    assert_eq!(progression::check_rewards(&[ordinary]), Ok(()));
     let count = e.pending_rewards.len();
     e.tick_owned_round(
         acquisition_match_flow::OwnedRound::Domination,

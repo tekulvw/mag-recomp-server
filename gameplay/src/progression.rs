@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, time::Duration};
-pub const MAX_PENDING_REWARDS: usize = 256;
+/// Acknowledgements kept so that a repeated one is answered instead of refused.
+const RETAINED_ACKNOWLEDGEMENTS: usize = 256;
 /// Horizon takes a shorter list as every reward still pending, and may then
 /// forget players who left. Change `RewardsPerReply` in its
 /// LocalDmeHost.RewardOwners.cs together with this.
@@ -18,9 +19,6 @@ pub const MAX_REWARD_BATCH: usize = 32;
 // originating cohort's match-statistics packet.
 const MAX_ACK_LEVEL_MESSAGES: usize = 127;
 const MAX_REWARD_NOTIFICATIONS: usize = 128;
-// One terminal callback per bounded human, with up to 128 authored objective
-// vector rows (repetitions included) and one result. Wire batches stay at 32.
-const MAX_TERMINAL_REWARDS: usize = crate::world_capacity::MAX_ADMITTED_HUMANS * (128 + 1);
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ProgressionSnapshot {
@@ -136,7 +134,7 @@ impl RewardKind {
             _ => None,
         }
     }
-    fn is_terminal(self) -> bool {
+    pub(crate) fn is_terminal(self) -> bool {
         matches!(
             self,
             Self::PrimaryObjectiveCompleted | Self::SecondaryObjectiveCompleted
@@ -451,6 +449,40 @@ fn reward_message(recipient: &Active, wire: &[u8]) -> OutboundMessage {
     }
 }
 
+pub(crate) fn check_terminal_rewards(rewards: &[RewardEvent]) -> Result<(), &'static str> {
+    if rewards
+        .iter()
+        .any(|r| !r.kind.is_terminal() || r.units != 1)
+    {
+        return Err("invalid_terminal_reward");
+    }
+    check_rewards(rewards)
+}
+/// Whether the rewards are well formed. How many wait never matters here:
+/// see `reward_outbox`.
+pub(crate) fn check_rewards(rewards: &[RewardEvent]) -> Result<(), &'static str> {
+    for reward in rewards {
+        if let Some(frago) = reward.frago
+            && (!frago
+                || !((matches!(
+                    reward.kind,
+                    RewardKind::EnemyKilled | RewardKind::EnemyKillAssist
+                ) && reward.units == 1)
+                    || reward.kind.is_frago_action(reward.units)
+                    || reward.kind.is_frago_objective(reward.units)))
+        {
+            return Err("invalid_frago_reward_context");
+        }
+        if let Some(context) = reward.leadership {
+            context.validate()?;
+            if !reward.kind.is_match_result() || reward.units != 1 {
+                return Err("leadership_reward_requires_match_result");
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<W: Write> Engine<W> {
     /// Retire a departed reservation id so a later Horizon release replays as
     /// acknowledged. Without match profiles the set is bounded to 512 ids.
@@ -460,6 +492,7 @@ impl<W: Write> Engine<W> {
         self.v212_sequences.remove(reservation_id);
         self.v212_game_state.remove(reservation_id);
         self.v212_final_rows.remove(reservation_id);
+        self.v212_surplus.forget(reservation_id);
         if let Some(holds) = self.v212_holds.as_mut() {
             holds.forget(reservation_id);
         }
@@ -503,75 +536,9 @@ impl<W: Write> Engine<W> {
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
         self.reward_order
             .iter()
-            .filter_map(|id| self.pending_rewards.get(id).cloned())
+            .filter_map(|(id, _)| self.pending_rewards.get(id).cloned())
             .take(MAX_REWARD_BATCH)
             .collect()
-    }
-    pub(crate) fn check_reward_capacity(
-        &self,
-        rewards: &[RewardEvent],
-    ) -> Result<(), &'static str> {
-        self.check_reward_capacity_for(rewards, false)
-    }
-    pub(crate) fn check_terminal_reward_capacity(
-        &self,
-        rewards: &[RewardEvent],
-    ) -> Result<(), &'static str> {
-        if rewards
-            .iter()
-            .any(|r| !r.kind.is_terminal() || r.units != 1)
-        {
-            return Err("invalid_terminal_reward");
-        }
-        self.check_reward_capacity_for(rewards, true)
-    }
-    fn check_reward_capacity_for(
-        &self,
-        rewards: &[RewardEvent],
-        terminal: bool,
-    ) -> Result<(), &'static str> {
-        for reward in rewards {
-            if let Some(frago) = reward.frago
-                && (!frago
-                    || !((matches!(
-                        reward.kind,
-                        RewardKind::EnemyKilled | RewardKind::EnemyKillAssist
-                    ) && reward.units == 1)
-                        || reward.kind.is_frago_action(reward.units)
-                        || reward.kind.is_frago_objective(reward.units)))
-            {
-                return Err("invalid_frago_reward_context");
-            }
-            if let Some(context) = reward.leadership {
-                context.validate()?;
-                if !reward.kind.is_match_result() || reward.units != 1 {
-                    return Err("leadership_reward_requires_match_result");
-                }
-            }
-        }
-        let additional = rewards
-            .iter()
-            .filter(|r| {
-                !self.pending_rewards.contains_key(&r.reward_id)
-                    && !self.committed_rewards.contains_key(&r.reward_id)
-            })
-            .count();
-        let pending_terminal = self
-            .pending_rewards
-            .values()
-            .filter(|r| r.kind.is_terminal())
-            .count();
-        let pending_ordinary = self.pending_rewards.len() - pending_terminal;
-        let ordinary = pending_ordinary + if terminal { 0 } else { additional };
-        let terminal = pending_terminal + if terminal { additional } else { 0 };
-        if ordinary > MAX_PENDING_REWARDS
-            || terminal > MAX_TERMINAL_REWARDS
-            || self.pending_rewards.len() + additional > MAX_PENDING_REWARDS + MAX_TERMINAL_REWARDS
-        {
-            Err("reward_outbox_full")
-        } else {
-            Ok(())
-        }
     }
     /// Whether a tick of this heal still earns its healer something. One who
     /// came back has a new reservation, but the credit names the old one.
@@ -585,18 +552,6 @@ impl<W: Write> Engine<W> {
             })
     }
 
-    pub(crate) fn commit_rewards(&mut self, rewards: Vec<RewardEvent>) {
-        for reward in rewards {
-            if self.pending_rewards.contains_key(&reward.reward_id)
-                || self.committed_rewards.contains_key(&reward.reward_id)
-            {
-                continue;
-            }
-            self.reward_order.push_back(reward.reward_id.clone());
-            self.pending_rewards
-                .insert(reward.reward_id.clone(), reward);
-        }
-    }
     pub(crate) fn attacker_is_friendly(&self, attacker: u32, world: u32, team: u8) -> bool {
         self.character_team_in_world(attacker, world) == Some(team)
     }
@@ -859,10 +814,19 @@ impl<W: Write> Engine<W> {
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);
         }
         self.pending_rewards.remove(&reward_id);
-        self.reward_order.retain(|id| id != &reward_id);
+        // Horizon settles in order, so this is nearly always the front.
+        if self
+            .reward_order
+            .front()
+            .is_some_and(|(id, _)| id == &reward_id)
+        {
+            self.reward_order.pop_front();
+        } else {
+            self.reward_order.retain(|(id, _)| id != &reward_id);
+        }
         self.committed_rewards.insert(reward_id.clone(), receipt);
         self.committed_reward_order.push_back(reward_id);
-        while self.committed_reward_order.len() > MAX_PENDING_REWARDS {
+        while self.committed_reward_order.len() > RETAINED_ACKNOWLEDGEMENTS {
             if let Some(id) = self.committed_reward_order.pop_front() {
                 self.committed_rewards.remove(&id);
             }

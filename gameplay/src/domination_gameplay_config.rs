@@ -64,6 +64,9 @@ struct Core {
     flash_grenades: Option<PathBuf>,
     underbarrel_launchers: Option<PathBuf>,
     ground_turrets: Option<PathBuf>,
+    /// Roof guns of the crewed motor-pool trucks, from
+    /// `project-retail-v212-truck-seats.py`.
+    truck_turrets: Option<PathBuf>,
     initial_filters: PathBuf,
     qualified_poses: PathBuf,
     ground_damage: PathBuf,
@@ -332,6 +335,14 @@ impl Configuration {
                 }
                 *path = directory.join(&*path);
             }
+            if let Some(path) = &mut core.truck_turrets {
+                if path.as_os_str().is_empty() {
+                    return Err(io::Error::other(
+                        "empty_domination_truck_turret_source_path",
+                    ));
+                }
+                *path = directory.join(&*path);
+            }
             if let Some(helo) = &mut core.helo {
                 for input in [
                     &mut helo.fleet,
@@ -539,6 +550,14 @@ impl Configuration {
         self.core
             .as_ref()
             .and_then(|core| core.ground_turrets.as_ref())
+            .map(|path| read(path, 256 * 1024))
+            .transpose()
+    }
+
+    pub(crate) fn truck_turret_source(&self) -> io::Result<Option<Vec<u8>>> {
+        self.core
+            .as_ref()
+            .and_then(|core| core.truck_turrets.as_ref())
             .map(|path| read(path, 256 * 1024))
             .transpose()
     }
@@ -1218,16 +1237,18 @@ impl<W: Write> Engine<W> {
             )?;
             self.bunker_world.as_mut().unwrap().hospital_turrets = rules;
         }
-        if let Some(source) = config.ground_turret_source()? {
-            let grounds = self.ground_vehicles.as_mut().unwrap();
-            let policies = crate::ground_turrets::qualify(
-                &source,
+        let apc_turrets = config.ground_turret_source()?;
+        let truck_turrets = config.truck_turret_source()?;
+        let grounds = self.ground_vehicles.as_mut().unwrap();
+        if apc_turrets.is_some() || truck_turrets.is_some() || grounds.has_truck_crews() {
+            crate::ground_turrets::bind_domination(
                 grounds,
                 spawns,
                 &self.item_catalog,
                 &native_elf,
+                apc_turrets.as_deref(),
+                truck_turrets.as_deref(),
             )?;
-            grounds.set_turret_policies(policies);
             self.ground_runtime
                 .as_mut()
                 .unwrap()

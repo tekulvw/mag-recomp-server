@@ -105,6 +105,7 @@ pub mod dev_placement;
 mod development_bot_movement;
 pub mod development_hospital_health;
 pub mod development_spawn_correction;
+mod direct_replies;
 mod domination_aircraft_links;
 pub mod domination_callbacks;
 pub mod domination_control;
@@ -194,6 +195,8 @@ mod objective_counters;
 mod objective_rewards;
 mod repair_rewards;
 mod resources;
+mod reward_outbox;
+mod v212_surplus;
 mod vehicle_hit_areas;
 mod verified_read;
 mod world_bounds;
@@ -1423,6 +1426,9 @@ struct Active {
     damage_commands: std::collections::BTreeMap<String, (u32, damage::ResolvedDamage)>,
     replication_history: Vec<Vec<u8>>,
     outbound_sequence: u32,
+    /// Direct messages that did not fit in the bridge reply they were made for;
+    /// see `direct_replies`. They go out before `pending_shared`.
+    pending_direct: std::collections::VecDeque<Vec<u8>>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
     /// Successfully recorded FIFO frames consumed by this reservation.
     shared_frames_drained: u64,
@@ -1563,6 +1569,8 @@ pub struct Engine<W: Write> {
     /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
     /// its full end-of-game sheet at the next CharacterStatsComplete.
     v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
+    /// Converted messages that exceeded a reply.
+    v212_surplus: v212_surplus::Surplus,
     /// How often each (direction, message, reason) was dropped by the 1793
     /// transcoder.
     v212_noted: std::collections::BTreeMap<(bool, u16, &'static str), u64>,
@@ -1714,7 +1722,9 @@ pub struct Engine<W: Write> {
     firearm_assists: firearm_assists::State,
     bot_resupply: bot_resupply::State,
     pending_rewards: std::collections::BTreeMap<String, progression::RewardEvent>,
-    reward_order: std::collections::VecDeque<String>,
+    /// Pending reward IDs, oldest first, with the time each was queued.
+    reward_order: std::collections::VecDeque<(String, Duration)>,
+    reward_backlog: reward_outbox::Backlog,
     committed_rewards: std::collections::BTreeMap<String, progression::CommittedReward>,
     committed_reward_order: std::collections::VecDeque<String>,
 }
@@ -1757,6 +1767,9 @@ impl<W: Write> Engine<W> {
                 self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
             }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
+            Some(ground_turrets::PolicyKind::Truck) => {
+                self.domination_gameplay.is_some() || self.acquisition_gameplay.is_some()
+            }
             None => false,
         }
     }
@@ -1776,7 +1789,7 @@ impl<W: Write> Engine<W> {
             )?;
             return Ok(match kind {
                 ground_turrets::PolicyKind::Apc => CharacterHitProfile::GroundApcPrimary(profile),
-                ground_turrets::PolicyKind::Escort => {
+                ground_turrets::PolicyKind::Escort | ground_turrets::PolicyKind::Truck => {
                     CharacterHitProfile::GroundEscortPrimary(profile)
                 }
             });
@@ -1808,6 +1821,9 @@ impl<W: Write> Engine<W> {
                     }
                     Some(ground_turrets::PolicyKind::Escort) => {
                         "ground_escort_primary_requires_character_target"
+                    }
+                    Some(ground_turrets::PolicyKind::Truck) => {
+                        "ground_truck_primary_requires_character_target"
                     }
                     None => "hospital_primary_requires_character_target",
                 });
@@ -2272,12 +2288,15 @@ impl<W: Write> Engine<W> {
                 self.v212_sequences.remove(&reservation_id);
                 self.v212_game_state.remove(&reservation_id);
                 self.v212_final_rows.remove(&reservation_id);
+                self.v212_surplus.forget(&reservation_id);
                 if let Some(holds) = self.v212_holds.as_mut() {
                     holds.forget(&reservation_id);
                 }
             }
             if carries_messages {
                 self.v212_outbound(dialect, &mut response, now, wall_secs);
+                let carries_waiting = !self.world_tick_enabled;
+                self.bound_v212_reply(&mut response, carries_waiting, wall_secs);
             }
         }
         response
@@ -2546,6 +2565,7 @@ impl<W: Write> Engine<W> {
         let Some(holds) = self.v212_holds.as_mut() else {
             return;
         };
+        let (waiting, waiting_bytes) = self.v212_surplus.size();
         let bytes: usize = response
             .messages
             .iter()
@@ -2553,8 +2573,8 @@ impl<W: Write> Engine<W> {
             .sum();
         let (released, stages) = holds.drain(
             now,
-            protocol_v212::hold::REPLY_MESSAGES.saturating_sub(response.messages.len()),
-            protocol_v212::hold::REPLY_BYTES.saturating_sub(bytes),
+            protocol_v212::hold::REPLY_MESSAGES.saturating_sub(response.messages.len() + waiting),
+            protocol_v212::hold::REPLY_BYTES.saturating_sub(bytes + waiting_bytes),
         );
         response.messages.extend(released);
         for stage in stages {

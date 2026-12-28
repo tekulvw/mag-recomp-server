@@ -216,6 +216,8 @@ Test("reward owners outlast late rewards", RewardOwnerChecks.LateRewards);
 Test("reward owners of an abandoned release are forgotten", RewardOwnerChecks.AbandonedReleases);
 Test("reward owners in a registry world with a party", RewardOwnerChecks.Registry);
 Test("reward owners that are unknown hold up no other reward", RewardOwnerChecks.UnknownOwners);
+Test("reward backlog drains without a pause between full lists", RewardDrainChecks.Backlog);
+Test("reward backlog keeps the pause after a refusal or a failed store", RewardDrainChecks.Pauses);
 Test("faction cohort formation while previous results are connected", LeadershipProgressionChecks.IndependentFactionCohortFormation);
 Test("mag-admin raises levels safely and honours live logins", AdminCliChecks.Run);
 Test("admin API is off by default and validates its configuration", AdminApiChecks.Settings);
@@ -248,6 +250,7 @@ Test("undelivered gameplay admission is sent again", LeadershipProgressionChecks
 Test("unanswered gameplay admission requeues or fails, never hangs", LeadershipProgressionChecks.UnansweredAdmissionRequeuesOrFails);
 Test("restarted legacy gameplay worker is reconfigured before admission", LeadershipProgressionChecks.LegacyWorkerRestartReconfigures);
 Test("gameplay bridge deadlines outlast short worker stalls", BridgeDeadlineChecks.Run);
+Test("gameplay bridge finds the end of each reply", BridgeFramingChecks.Run);
 Test("world stream resumes on the same worker and releases on a restart", LeadershipProgressionChecks.WorldStreamResumeKeepsPlayers);
 Test("world stream that breaks again after every resume releases its players", () => LeadershipProgressionChecks.WorldStreamThatKeepsBreakingReleases(framesBeforeFailure: 0));
 Test("world stream that breaks again a few frames after every resume releases its players", () => LeadershipProgressionChecks.WorldStreamThatKeepsBreakingReleases(framesBeforeFailure: 5));
