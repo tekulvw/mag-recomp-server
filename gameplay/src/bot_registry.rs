@@ -4425,7 +4425,9 @@ pub(crate) mod identity_tests {
             );
             assert_eq!(
                 engine.current_detection_identity(index),
-                scanned.first().map(|g| format!("bot:{index}:{g}"))
+                scanned
+                    .first()
+                    .map(|g| crate::active_ability_engine::bot_identity(index, *g))
             );
             let squad = (0..32)
                 .find(|s| engine.bot_registry.members(*s).any(|id| id == index))

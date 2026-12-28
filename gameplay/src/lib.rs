@@ -36,6 +36,8 @@ mod active_ability_publication_tests;
 pub mod active_ability_sensor;
 pub mod active_ability_state;
 #[cfg(test)]
+mod active_ability_v212_play_tests;
+#[cfg(test)]
 mod active_ability_v212_tests;
 mod actor_collision;
 pub mod admin_kill;

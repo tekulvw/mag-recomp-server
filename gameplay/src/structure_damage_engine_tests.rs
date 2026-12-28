@@ -223,6 +223,7 @@ fn precision_source_uses_the_allocated_slot_at_request_time() {
     let targets = [crate::active_ability_precision::PrecisionTarget {
         object_index: STRUCTURAL,
         team: 0,
+        position: None,
     }];
     for (life, world, credited) in [
         (CharacterLife::AwaitingRespawn { generation: 4 }, 1, Some(0)),

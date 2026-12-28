@@ -89,7 +89,7 @@ fn effect(ability: Ability) -> EffectRules {
     }
 }
 
-fn setup() -> Setup {
+pub(crate) fn setup() -> Setup {
     let mut setup = fixture::setup();
     let table = CommandTable::V212.abilities();
     setup.rules.schema_version = 2;
@@ -130,7 +130,7 @@ fn setup() -> Setup {
 }
 
 /// The ordinary arena with the 2.12 abilities and one squad leader.
-fn configured(mutate: impl FnOnce(&mut Setup)) -> Engine<Vec<u8>> {
+pub(crate) fn configured(mutate: impl FnOnce(&mut Setup)) -> Engine<Vec<u8>> {
     let mut engine = fixture::configured();
     let mut setup = setup();
     mutate(&mut setup);
@@ -141,7 +141,7 @@ fn configured(mutate: impl FnOnce(&mut Setup)) -> Engine<Vec<u8>> {
     engine
 }
 
-fn last_command(engine: &Engine<Vec<u8>>) -> Value {
+pub(crate) fn last_command(engine: &Engine<Vec<u8>>) -> Value {
     std::str::from_utf8(&engine.writer)
         .unwrap()
         .lines()
@@ -284,7 +284,7 @@ fn a_disabled_ability_is_refused_until_the_script_enables_it() {
 }
 
 /// Skips the frame header; returns the reader at the first list and the mask.
-fn list(bytes: &[u8]) -> (BitIn<'_>, u64) {
+pub(crate) fn list(bytes: &[u8]) -> (BitIn<'_>, u64) {
     let mut bits = BitIn::new(bytes);
     assert_eq!(bits.read(16).unwrap(), 8);
     bits.read(32 + 32).unwrap();
@@ -293,10 +293,10 @@ fn list(bytes: &[u8]) -> (BitIn<'_>, u64) {
     bits.read(32).unwrap();
     (bits, mask)
 }
-fn optional(bits: &mut BitIn<'_>, width: usize) -> Option<u64> {
+pub(crate) fn optional(bits: &mut BitIn<'_>, width: usize) -> Option<u64> {
     (bits.read(1).unwrap() == 1).then(|| bits.read(width).unwrap())
 }
-fn ability_data(bits: &mut BitIn<'_>) -> Option<(f32, u64, u64)> {
+pub(crate) fn ability_data(bits: &mut BitIn<'_>) -> Option<(f32, u64, u64)> {
     (bits.read(1).unwrap() == 1).then(|| {
         let x = f32::from_bits(bits.read(32).unwrap() as u32);
         bits.read(64).unwrap();

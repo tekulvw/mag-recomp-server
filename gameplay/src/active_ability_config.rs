@@ -347,6 +347,22 @@ fn validate_sources(
             return Err(invalid("active_ability_effect_member_mismatch"));
         }
     }
+    if v212 {
+        if effects.rows.iter().any(
+            |row| matches!(&row.rules, EffectRules::Sensor(rules) if rules.detection_seconds.is_none()),
+        ) {
+            return Err(invalid("active_ability_detection_seconds_missing"));
+        }
+        if map
+            .precision_targets
+            .iter()
+            .any(|row| row.position.is_none())
+        {
+            return Err(invalid(
+                "active_ability_precision_target_positions_require_reprojection",
+            ));
+        }
+    }
     if effects.schema_version == 2 && map.schema_version != 3 {
         return Err(invalid(
             "active_ability_platoon_map_bindings_require_reprojection",
@@ -751,10 +767,12 @@ mod tests {
         let first = PrecisionTarget {
             object_index: 11,
             team: 1,
+            position: None,
         };
         let second = PrecisionTarget {
             object_index: 12,
             team: 1,
+            position: None,
         };
         let complete = [first, second];
         assert!(validate_precision_bindings(&complete, &objectives, 2, true).is_ok());
@@ -769,6 +787,7 @@ mod tests {
                 PrecisionTarget {
                     object_index: 10,
                     team: 1,
+                    position: None,
                 },
             ],
             vec![
@@ -777,6 +796,7 @@ mod tests {
                 PrecisionTarget {
                     object_index: 13,
                     team: 1,
+                    position: None,
                 },
             ],
             vec![
@@ -785,6 +805,7 @@ mod tests {
                 PrecisionTarget {
                     object_index: 14,
                     team: 1,
+                    position: None,
                 },
             ],
         ] {
@@ -802,6 +823,7 @@ mod tests {
         let target = PrecisionTarget {
             object_index: 2,
             team: 1,
+            position: None,
         };
         assert!(validate_precision_bindings(&[target], &objects, 1, true).is_ok());
         assert!(validate_precision_bindings(&[], &objects, 1, false).is_ok());
@@ -983,7 +1005,7 @@ mod build_tests {
                     "gameplay_objectives_sha256":digest,"qualified_objective_poses_sha256":digest},
                 "boundary":{"min_x":0.,"max_x":1.,"min_z":0.,"max_z":1.},"vertical_bounds":[0.,1.],
                 "aaa":[],"objectives":[],"damage_triggers":[],
-                "precision_targets":[{"object_index":1,"team":1}]}),
+                "precision_targets":[{"object_index":1,"team":1,"position":[0.5,0.5,0.5]}]}),
             json!({"schema_version":1,"map_name":"mag_voz_final","source_archive_sha256":level,
                 "source_clv_sha256":clv,"source_elf_sha256":V212.engine,
                 "source_world_sha256":digest,"source_assembly_sha256":digest,
@@ -1049,6 +1071,24 @@ mod build_tests {
         assert_eq!(
             refused("effects", |d| d[1]["schema_version"] = 2.into()),
             MIXED
+        );
+        // What v1.0 leaves to its program, the 2.12 documents must say.
+        assert_eq!(
+            refused("hold", |d| {
+                for row in d[1]["rows"].as_array_mut().unwrap() {
+                    if let Some(sensor) = row["rules"].get_mut("sensor") {
+                        sensor.as_object_mut().unwrap().remove("detection_seconds");
+                    }
+                }
+            }),
+            "active_ability_detection_seconds_missing"
+        );
+        assert_eq!(
+            refused("position", |d| {
+                let target = &mut d[2]["precision_targets"][0];
+                target.as_object_mut().unwrap().remove("position");
+            }),
+            "active_ability_precision_target_positions_require_reprojection"
         );
         assert_eq!(
             refused("side", |d| d[1]["rows"][0]["side"] = "attacker".into()),

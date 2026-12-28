@@ -210,6 +210,7 @@ impl Effect {
                         damage: rules.damage,
                         material_penetration: 0.,
                         inner_radius: rules.inner_radius,
+                        // Both builds read an authored 0 as a half.
                         inner_scale: 0.5,
                         outer_radius: rules.outer_radius,
                         outer_scale: rules.outer_scale,
@@ -220,6 +221,7 @@ impl Effect {
                 if rules.delay_ms == 0 || rules.duration_ms == 0 {
                     return Err("invalid_command_sensor_duration");
                 }
+                // `active_ability_config` refuses a 2.12 row without it.
                 let hold = rules
                     .detection_seconds
                     .unwrap_or(MARK_DURATION.as_secs_f32());

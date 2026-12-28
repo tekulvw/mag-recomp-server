@@ -104,6 +104,10 @@ impl Setup {
                 .aaa
                 .iter()
                 .any(|r| !r.position.into_iter().all(f32::is_finite))
+            || self.precision_targets.iter().any(|r| {
+                r.position
+                    .is_some_and(|p| !p.into_iter().all(f32::is_finite))
+            })
             || self.objectives.iter().any(|r| {
                 !r.position.into_iter().all(f32::is_finite)
                     || r.team > 1
@@ -213,7 +217,8 @@ struct Published {
     companies: BTreeMap<u8, PublishedCompany>,
     platoons: BTreeMap<u16, PublishedPlatoon>,
     squads: BTreeMap<u16, Unit>,
-    detections: BTreeMap<u16, (String, bool)>,
+    /// The marks this recipient has been shown, by the marked life.
+    detections: BTreeMap<u16, Arc<str>>,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct PublishedCompany {
@@ -228,17 +233,18 @@ struct PublishedPlatoon {
 }
 #[derive(Clone, Debug)]
 struct Motion {
-    identity: String,
+    identity: Arc<str>,
     position: [f32; 3],
     at: Duration,
     sequence: Option<u32>,
     speed: f32,
 }
+/// One running mark. It is dropped the moment it ends; the recipients that
+/// were shown it are told from their own published state.
 #[derive(Clone, Debug)]
 struct Detection {
-    identity: String,
+    identity: Arc<str>,
     remaining: f32,
-    detected: bool,
 }
 #[derive(Clone, Debug)]
 struct ObjectiveSurveillance {
@@ -276,27 +282,38 @@ impl Runtime {
     fn mark(&mut self, target: &Target, seconds: f32) {
         self.mark_character_for(target.index, target.identity.clone(), seconds);
     }
-    pub(crate) fn mark_character(&mut self, index: u16, identity: String) {
+    #[cfg(test)]
+    pub(crate) fn marked_for_test(&self) -> Vec<u16> {
+        self.detected.keys().copied().collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn version_for_test(&self) -> u64 {
+        self.version
+    }
+
+    /// The orders a company has running.
+    #[cfg(test)]
+    pub(crate) fn company_for_test(&self, team: u8) -> Option<u16> {
+        Some(self.strategic.as_ref()?.company(team)?.active_mask)
+    }
+
+    pub(crate) fn mark_character(&mut self, index: u16, identity: Arc<str>) {
         self.mark_character_for(
             index,
             identity,
             active_ability_sensor::MARK_DURATION.as_secs_f32(),
         );
     }
-    fn mark_character_for(&mut self, index: u16, identity: String, seconds: f32) {
-        let entry = self.detected.entry(index).or_insert(Detection {
+    fn mark_character_for(&mut self, index: u16, identity: Arc<str>, seconds: f32) {
+        let mark = Detection {
             identity: identity.clone(),
-            remaining: 0.,
-            detected: false,
-        });
-        if entry.identity != identity || !entry.detected {
+            remaining: seconds,
+        };
+        let previous = self.detected.insert(index, mark);
+        if previous.is_none_or(|previous| previous.identity != identity) {
             self.version += 1;
         }
-        *entry = Detection {
-            identity,
-            remaining: seconds,
-            detected: true,
-        };
     }
     pub(crate) fn refresh_command_team(&mut self, team: u8) -> Result<(), &'static str> {
         self.cooldowns.refresh_team(team)?;
@@ -327,7 +344,7 @@ struct Target {
     index: u16,
     squad: u16,
     team: u8,
-    identity: String,
+    identity: Arc<str>,
     position: [f32; 3],
     sample_at: Duration,
     sample_sequence: Option<u32>,
@@ -459,8 +476,12 @@ impl<W: Write> Engine<W> {
         let Some(role) = self.command_leadership_role(actor) else {
             return denied("command_requires_native_squad_leader");
         };
-        if matches!(actor.life, CharacterLife::AwaitingRespawn { .. }) {
-            return denied("command_character_dead");
+        match actor.life {
+            CharacterLife::Alive { .. } => {}
+            CharacterLife::AwaitingRespawn { .. } => return denied("command_character_dead"),
+            CharacterLife::AwaitingFirstSpawn | CharacterLife::Incapacitated { .. } => {
+                return denied("command_character_not_on_field");
+            }
         }
         if next
             .strategic
@@ -543,10 +564,17 @@ impl<W: Write> Engine<W> {
         let mut aaa = None;
         let mut success = enabled;
         if side == Side::Attacker {
+            // A strike lands on its objective, whatever point the request names.
+            let impact = if request.ability == Ability::PrecisionStrike {
+                self.precision_target_position(request.target_id)
+                    .unwrap_or(request.position)
+            } else {
+                request.position
+            };
             let mut best = f32::MAX;
             let mut nearest = None;
             for candidate in &next.setup.aaa {
-                let distance = distance_squared(candidate.position, request.position);
+                let distance = distance_squared(candidate.position, impact);
                 if distance < best {
                     best = distance;
                     nearest = Some(candidate);
@@ -667,6 +695,7 @@ impl<W: Write> Engine<W> {
         let faction = actor.reservation.character.faction;
         let reservation = actor.reservation.id.clone();
         let world = actor.reservation.world;
+        let game_type = self.match_profile().game_type as u16;
         let runtime = self
             .active_abilities
             .as_mut()
@@ -682,10 +711,20 @@ impl<W: Write> Engine<W> {
             })
             .map(|row| row.3)
             .ok_or("command_effect_not_implemented")?;
-        let scope = if matches!(
-            ability,
-            Ability::ClusterBomb | Ability::Sensor | Ability::MortarBarrage | Ability::ReconUav
+        // The role whose list names the ability holds it, as in a request.
+        let bit = native_ability_mask(ability)?;
+        let lists = |role| runtime.available(game_type, side, role) & bit != 0;
+        let squad_command = match (
+            lists(CommandRole::SquadLeader),
+            lists(CommandRole::PlatoonLeader),
         ) {
+            (false, false) => matches!(
+                ability,
+                Ability::ClusterBomb | Ability::Sensor | Ability::MortarBarrage | Ability::ReconUav
+            ),
+            (squad, _) => squad,
+        };
+        let scope = if squad_command {
             NativeAbilityScope::Squad(squad)
         } else {
             NativeAbilityScope::Platoon(platoon)
@@ -820,7 +859,8 @@ impl<W: Write> Engine<W> {
             let Some(sample) = actor.tracking.sample.as_ref() else {
                 continue;
             };
-            if !actor.entered_game {
+            // The dead leave their last position behind; it is nobody's.
+            if !actor.entered_game || !on_field(actor) {
                 continue;
             }
             let p = sample.position;
@@ -837,11 +877,14 @@ impl<W: Write> Engine<W> {
             });
         }
         for bot in self.bot_combat_snapshots() {
+            if bot.health_quarter_points == 0 {
+                continue;
+            }
             targets.push(Target {
                 index: bot.object_index,
                 squad: self.bot_registry.squad_of(bot.object_index),
                 team: bot.team,
-                identity: format!("bot:{}:{}", bot.object_index, bot.generation),
+                identity: bot_identity(bot.object_index, bot.generation),
                 position: [bot.position.x, bot.position.y, bot.position.z],
                 sample_at: now,
                 sample_sequence: None,
@@ -934,19 +977,13 @@ impl<W: Write> Engine<W> {
                 .map_or(0., |t| now.saturating_sub(t).as_secs_f32());
             runtime.last_tick = Some(now);
             let targets = self.ability_targets(&mut runtime, now);
-            for (index, mark) in &mut runtime.detected {
-                if mark.detected {
-                    mark.remaining -= dt;
-                    if mark.remaining <= 0.
-                        || self.current_detection_identity(*index).as_deref()
-                            != Some(mark.identity.as_str())
-                    {
-                        mark.detected = false;
-                        mark.remaining = 0.;
-                        runtime.version += 1;
-                    }
-                }
-            }
+            let marks = runtime.detected.len();
+            runtime.detected.retain(|index, mark| {
+                mark.remaining -= dt;
+                mark.remaining > 0.
+                    && self.current_detection_identity(*index).as_ref() == Some(&mark.identity)
+            });
+            runtime.version += (marks - runtime.detected.len()) as u64;
             if !self.match_started || self.match_terminal.is_some() {
                 return Ok(());
             }
@@ -1433,14 +1470,23 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 }
-pub(crate) fn detection_identity(actor: &Active) -> String {
+pub(crate) fn on_field(actor: &Active) -> bool {
+    matches!(
+        actor.life,
+        CharacterLife::Alive { .. } | CharacterLife::Incapacitated { .. }
+    )
+}
+pub(crate) fn detection_identity(actor: &Active) -> Arc<str> {
     let generation = match actor.life {
         CharacterLife::AwaitingFirstSpawn => 0,
         CharacterLife::Alive { generation, .. }
         | CharacterLife::Incapacitated { generation, .. }
         | CharacterLife::AwaitingRespawn { generation } => generation,
     };
-    format!("human:{}:{}", actor.reservation.id, generation)
+    format!("human:{}:{}", actor.reservation.id, generation).into()
+}
+pub(crate) fn bot_identity(index: u16, generation: u32) -> Arc<str> {
+    format!("bot:{index}:{generation}").into()
 }
 fn distance_squared(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d = std::array::from_fn::<_, 3, _>(|i| a[i] - b[i]);
@@ -1477,6 +1523,21 @@ impl<W: Write> Engine<W> {
                 .map_or([u16::MAX; 8], |w| w.state.ability_enabled)
         });
         let table = next.command_table();
+        // The marks whose life still holds its slot, resolved once for everyone.
+        let marked: BTreeMap<u16, Arc<str>> = next
+            .detected
+            .iter()
+            .filter(|(index, mark)| {
+                actors
+                    .iter()
+                    .find(|a| a.reservation.player == **index)
+                    .is_some_and(|a| detection_identity(a) == mark.identity)
+                    || self
+                        .bot_combat_generations(**index)
+                        .any(|generation| bot_identity(**index, generation) == mark.identity)
+            })
+            .map(|(index, mark)| (*index, mark.identity.clone()))
+            .collect();
         let mut publications = Vec::new();
         for actor in actors
             .iter()
@@ -1608,30 +1669,25 @@ impl<W: Write> Engine<W> {
                 squad_updates.push(update);
                 published.squads.insert(squad, unit);
             }
-            for (&index, detection) in &next.detected {
-                let current = actors.iter().any(|a| {
-                    a.reservation.player == index && detection_identity(a) == detection.identity
-                }) || self
-                    .bot_combat_generations(index)
-                    .any(|generation| format!("bot:{index}:{generation}") == detection.identity);
-                let value = detection.detected && current;
-                if published
+            if published.detections != marked {
+                let ended = published
                     .detections
-                    .get(&index)
-                    .is_some_and(|(identity, detected)| {
-                        *identity == detection.identity && *detected == value
-                    })
-                {
-                    continue;
-                }
-                detections.push(NativeDetectionUpdate {
-                    character_index: index,
-                    globally_detected: Some(value),
-                    undetected_via_satellite_jammer: Some(false),
-                });
-                published
-                    .detections
-                    .insert(index, (detection.identity.clone(), value));
+                    .keys()
+                    .filter(|index| !marked.contains_key(index))
+                    .map(|index| (*index, false));
+                let started = marked
+                    .iter()
+                    .filter(|(index, identity)| published.detections.get(index) != Some(identity))
+                    .map(|(index, _)| (*index, true));
+                detections.extend(ended.chain(started).map(|(character_index, detected)| {
+                    NativeDetectionUpdate {
+                        character_index,
+                        globally_detected: Some(detected),
+                        undetected_via_satellite_jammer: Some(false),
+                    }
+                }));
+                detections.sort_by_key(|update| update.character_index);
+                published.detections.clone_from(&marked);
             }
             let mut packets = Vec::new();
             // Eight 2.12 objects with all their data would not fit; six do.

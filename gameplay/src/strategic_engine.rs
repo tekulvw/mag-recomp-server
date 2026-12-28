@@ -1,5 +1,6 @@
 //! Authenticated Company strategics and their existing gameplay consumers.
 use crate::{strategic_abilities, *};
+use std::sync::Arc;
 
 impl<W: Write> Engine<W> {
     pub(crate) fn strategic_spawn_interval(
@@ -61,8 +62,12 @@ impl<W: Write> Engine<W> {
         let Some(team) = self.strategic_leadership_team(actor) else {
             return denied("strategic_requires_native_company_leader");
         };
-        if matches!(actor.life, CharacterLife::AwaitingRespawn { .. }) {
-            return denied("strategic_character_dead");
+        match actor.life {
+            CharacterLife::Alive { .. } => {}
+            CharacterLife::AwaitingRespawn { .. } => return denied("strategic_character_dead"),
+            CharacterLife::AwaitingFirstSpawn | CharacterLife::Incapacitated { .. } => {
+                return denied("strategic_character_not_on_field");
+            }
         }
         let Some(state) = next.strategic.as_mut() else {
             return denied("strategic_ability_execution_pending");
@@ -142,17 +147,29 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    pub(crate) fn current_detection_identity(&self, index: u16) -> Option<String> {
-        self.active
+    /// The life a mark on this character index belongs to, while it is on the
+    /// field: the dead and the not yet spawned cannot be marked.
+    pub(crate) fn current_detection_identity(&self, index: u16) -> Option<Arc<str>> {
+        let human = self
+            .active
             .iter()
             .chain(self.peers.values())
-            .find(|actor| actor.reservation.player == index && actor.initial_objects.is_some())
-            .map(active_ability_engine::detection_identity)
-            .or_else(|| {
-                self.bot_combat_generations(index)
-                    .next()
-                    .map(|generation| format!("bot:{index}:{generation}"))
-            })
+            .find(|actor| actor.reservation.player == index && actor.initial_objects.is_some());
+        if let Some(actor) = human {
+            return active_ability_engine::on_field(actor)
+                .then(|| active_ability_engine::detection_identity(actor));
+        }
+        if self
+            .bot_registry
+            .bots
+            .get(&index)
+            .is_some_and(|bot| bot.health == 0)
+        {
+            return None;
+        }
+        self.bot_combat_generations(index)
+            .next()
+            .map(|generation| active_ability_engine::bot_identity(index, generation))
     }
 
     /// The player manager renews due waves before Company expiry is processed.

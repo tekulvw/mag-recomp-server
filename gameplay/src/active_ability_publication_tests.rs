@@ -55,6 +55,10 @@ fn configured_roster(players: u16) -> Engine<Vec<u8>> {
     }
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
         spawn_progression::ready(actor);
+        actor.life = CharacterLife::Alive {
+            generation: 1,
+            health_quarter_points: 400,
+        };
         actor.nominations = 1;
         assert!(actor.pending_shared.is_empty());
     }
