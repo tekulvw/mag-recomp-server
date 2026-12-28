@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.4](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.3...gameplay-v0.21.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **gameplay:** fly strafing passes in from the spawn's side ([#773](https://github.com/tekulvw/mag-recomp-server/issues/773)) ([39b40d2](https://github.com/tekulvw/mag-recomp-server/commit/39b40d2b31f17ed158e26c7c2096727fc7c911d8))
+* **gameplay:** let vehicles stand at the edge of the world ([#777](https://github.com/tekulvw/mag-recomp-server/issues/777)) ([e313e85](https://github.com/tekulvw/mag-recomp-server/commit/e313e855220bbf7e1af1e192bd253b2fc4629e69))
+* **horizon:** keep one refused reward from blocking the others ([#772](https://github.com/tekulvw/mag-recomp-server/issues/772)) ([21553a8](https://github.com/tekulvw/mag-recomp-server/commit/21553a8c558c781f6d655f87431ebaf9780bdfff))
+
 ## [0.21.3](https://github.com/tekulvw/mag-recomp-server/compare/gameplay-v0.21.2...gameplay-v0.21.3) (2026-12-28)
 
 
