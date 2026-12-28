@@ -58,11 +58,13 @@ internal static partial class LeadershipProgressionChecks
         /// <summary>How a hello fails, if it does: refused, or answered with something unusable.</summary>
         public volatile string FailHellos;
         public volatile bool RefuseReleases;
+        /// <summary>Confirms a commit but goes on listing the reward.</summary>
+        public volatile bool KeepsCommitted;
         public int Count { get { lock (_pending) return _pending.Count; } }
 
-        public void Add(JsonObject reservation, string account, uint character, string id)
+        public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed")
         {
-            var reward = RewardReply("enemy_killed", "")["rewards"]![0]!.DeepClone().AsObject();
+            var reward = RewardReply(kind, "")["rewards"]![0]!.DeepClone().AsObject();
             foreach (string key in new[] { "reservation_id", "world_id", "player_id" }) reward[key] = reservation[key]!.DeepClone();
             reward["reward_id"] = id; reward["account_id"] = account; reward["character_id"] = character;
             lock (_pending) _pending.Add(reward);
@@ -76,7 +78,7 @@ internal static partial class LeadershipProgressionChecks
             { response["ok"] = false; response["error"] = "synthetic_refusal"; return response; }
             lock (_pending)
             {
-                if (op == "progression_committed")
+                if (op == "progression_committed" && !KeepsCommitted)
                     _pending.RemoveAll(r => r["reward_id"]!.GetValue<string>() == request["reward_id"]!.GetValue<string>());
                 response["rewards"] = new JsonArray(_pending.Take(32).Select(r => (JsonNode)r.DeepClone()).ToArray());
             }
@@ -84,7 +86,7 @@ internal static partial class LeadershipProgressionChecks
         }
     }
 
-    static void WithRewardOutbox(Func<LocalDmeHost, FixtureBridge, RewardOutbox, LocalCharacterStore, Task> test) => WithDirectory(directory =>
+    static void WithRewardOutbox(Func<LocalDmeHost, FixtureBridge, RewardOutbox, LocalCharacterStore, Task> test, string[] capabilities = null) => WithDirectory(directory =>
     {
         var store = new LocalCharacterStore(Path.Combine(directory, "characters.json")) { ProgressionCatalog = Load(directory, LegacyCatalog()) };
         Create(store, "alpha", "Alpha");
@@ -99,7 +101,7 @@ internal static partial class LeadershipProgressionChecks
             try
             {
                 var outbox = new RewardOutbox();
-                await using var bridge = new FixtureBridge(Array.Empty<string>()) { CustomizeReply = outbox.Answer };
+                await using var bridge = new FixtureBridge(capabilities ?? Array.Empty<string>()) { CustomizeReply = outbox.Answer };
                 await using var host = new LocalDmeHost(bridge.Client, store);
                 await MakeReady(host, bridge, 20231);
                 await test(host, bridge, outbox, store);
