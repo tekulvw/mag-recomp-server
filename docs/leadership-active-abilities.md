@@ -68,7 +68,8 @@ see [Acquisition gameplay](acquisition-gameplay.md).
 Guided Artillery emits a single point blast at the accepted location, using its
 vehicle damage channel and its own overlap/cover rules. It does not apply that
 channel's amount to characters or objective structures. Strafing Run derives its
-three paths from the canonical squad's first authored Alternate spawn, retaining
+three paths from the canonical squad's first authored Alternate spawn. Each pass comes
+in from that side of the target and leaves on the other, retaining
 native pass timing, direction changes, scatter and vertical impact casts.
 
 Gas Bombardment combines separately scheduled bomblets with a persistent chemical
