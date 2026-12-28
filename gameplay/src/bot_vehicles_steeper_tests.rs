@@ -181,3 +181,106 @@ fn one_under_way_tries_only_the_first() {
     assert!(!engine.is_asked_for(OURS, &post));
     assert!(!engine.drives_on_from_beside(OURS, &post));
 }
+
+// ---- With another vehicle there -------------------------------------------
+
+/// So far ahead of it, and so far beside the road on its side.
+type Spot = [f32; 2];
+/// In the way by a metre in three, but not in the one by one in two.
+const ON_THE_SECOND_WAY: Spot = [15., 6.9];
+/// At the edge of the road, in both.
+const ON_BOTH_STEEPER_WAYS: Spot = [17., 1.];
+/// In none of them, but on the road right ahead, so that it would have to wait.
+const ON_THE_ROAD: Spot = [6., -1.];
+const OUT_OF_THE_WAY: Spot = [60., 25.];
+
+fn parks(engine: &mut World, [ahead, off]: Spot) {
+    let at = [LEFT_X + ahead, 3., LINE_Z + off];
+    bring(engine, OTHER, at, facing(90.));
+}
+
+#[test]
+fn with_a_vehicle_on_the_second_way_it_takes_the_third() {
+    let (mut engine, _, now) = left_here(true, &[floor(), on_the_first_way()], 90.);
+    parks(&mut engine, ON_THE_SECOND_WAY);
+    let now = until(&mut engine, now, 5000, drives(OURS));
+    assert_eq!(started_back(&engine), None);
+    let trip = &engine.bot_vehicles.trips[&OURS];
+    assert_eq!(trip.drive.run_in(), 2.);
+    until(&mut engine, now, 20_000, |engine| {
+        z(engine, OURS) < LINE_Z + 0.5
+    });
+}
+
+#[test]
+fn with_a_vehicle_on_both_steeper_ways_it_backs_up_as_before() {
+    let (mut engine, _, now) = left_here(true, &[floor(), on_the_first_way()], 90.);
+    parks(&mut engine, ON_BOTH_STEEPER_WAYS);
+    until(&mut engine, now, 10_000, drives(OURS));
+    // As far as before there were steeper ways.
+    assert_eq!(started_back(&engine), Some(9.));
+    assert!(events(&engine, "no_way_back").is_empty());
+}
+
+#[test]
+fn with_a_vehicle_on_every_way_and_none_behind_the_crew_gets_out() {
+    let boxes = [floor(), on_the_first_way(), wall_behind(1.)];
+    let (mut engine, _, now) = left_here(true, &boxes, 90.);
+    parks(&mut engine, ON_BOTH_STEEPER_WAYS);
+    until(&mut engine, now, 2000, has(0));
+    assert_eq!(no_way_back(&engine), [("vehicle".to_owned(), 0.)]);
+}
+
+#[test]
+fn a_vehicle_that_comes_or_goes_later_counts_too() {
+    let (mut engine, bots, now) = left_here(true, &[floor(), on_the_first_way()], 90.);
+    nobody_lives(&mut engine, bots);
+    let road = road_to_line(&engine);
+    // How it would go now: so far back first, and by a metre in so many.
+    let goes = |engine: &World| {
+        let clear = engine.hindrance(OURS, &road).is_none();
+        let back = engine.way_out(OURS, &road).map(|out| out.metres);
+        clear.then(|| (back, engine.clear_run_in(OURS, &road).unwrap()))
+    };
+    let mut now = until(&mut engine, now, 2000, |engine| goes(engine).is_some());
+    assert_eq!(goes(&engine), Some((None, 3.)));
+    for (spot, back, run_in) in [
+        (ON_THE_SECOND_WAY, None, Some(2.)),
+        (ON_BOTH_STEEPER_WAYS, Some(9.), None),
+        (ON_THE_SECOND_WAY, None, Some(2.)),
+        (OUT_OF_THE_WAY, None, Some(3.)),
+        (ON_THE_ROAD, Some(9.), None),
+        (OUT_OF_THE_WAY, None, Some(3.)),
+    ] {
+        parks(&mut engine, spot);
+        for _ in 0..30 {
+            // It never says there is none while that is still looked at.
+            let open = engine.hindrance(OURS, &road).is_none() || engine.is_looked_at(OURS);
+            assert!(open, "{spot:?}");
+            run(&mut engine, now, now + 50, |_, _| {});
+            now += 50;
+        }
+        let (now_back, by) = goes(&engine).unwrap_or_else(|| panic!("{spot:?}"));
+        assert_eq!(now_back, back, "{spot:?}");
+        assert!(run_in.is_none_or(|run_in| run_in == by), "{spot:?} {by}");
+    }
+}
+
+#[test]
+fn a_way_that_was_clear_is_forgotten_as_soon_as_it_is_not() {
+    let (mut engine, bots, now) = left_here(true, &[floor()], 90.);
+    nobody_lives(&mut engine, bots);
+    let road = road_to_line(&engine);
+    let now = until(&mut engine, now, 2000, |engine| {
+        engine.hindrance(OURS, &road).is_none()
+    });
+    let ([x0, y0, z0], [x1, _, z1]) = at_its_nose();
+    placed(&mut engine, 3, &[([x0, y0, z0], [x1, 5., z1])]);
+    let mut looks = 0;
+    run(&mut engine, now, now + 200, |engine, _| {
+        engine.hindrance(OURS, &road);
+        looks += engine.bot_vehicles.ways.looks();
+        assert!(looks == 0 || !engine.drives_on_from_beside(OURS, &road));
+    });
+    assert!(looks > 1);
+}

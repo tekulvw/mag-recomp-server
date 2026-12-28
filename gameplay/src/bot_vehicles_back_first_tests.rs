@@ -582,11 +582,11 @@ fn the_crew_of_an_escort_leaves_at_once_when_none_of_its_roads_has_a_way() {
     let to_there: Vec<_> = (0..4).map(|n| to_delivery(&engine, ESCORT, n)).collect();
     roads(&mut engine, to_there);
     let now = until(&mut engine, START_MS, 5000, full(ESCORT));
-    solid(&mut engine, &[floor(), at_its_nose(), wall_behind(1.)]);
+    solid(&mut engine, &[floor(), at_its_nose(), wall_behind(3.2)]);
     put_vehicle(&mut engine, ESCORT, [LEFT_X, 3., LEFT_Z], facing(90.));
     engine.writer.clear();
-    // A quarter of a second later if it asked for one after the other.
-    until(&mut engine, now, 1300, |engine| {
+    // Half a second later if it asked for one after the other.
+    until(&mut engine, now, 1900, |engine| {
         engine.bots_aboard(ESCORT).count() == 0
     });
     assert_eq!(no_way_back(&engine).len(), 4);

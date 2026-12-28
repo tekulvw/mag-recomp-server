@@ -1737,10 +1737,21 @@ impl<W: Write> Engine<W> {
     pub(super) fn closed_by(&self, vehicle: u16, route: &Route, place: &Place) -> Option<Wait> {
         let need = self.first_need(route, &place.track, place.from, |_| true);
         need.map(Wait::Road).or_else(|| {
-            let apc = self.apc_on(vehicle, route, &place.track, place.from);
-            let ahead = || self.vehicle_near(vehicle, route, place);
-            Some(Wait::Vehicle(apc.map(|apc| apc.index).or_else(ahead)?))
+            self.waits_for_vehicle(vehicle, route, place)
+                .map(Wait::Vehicle)
         })
+    }
+
+    /// An APC across the road ahead, or a vehicle right ahead.
+    pub(super) fn waits_for_vehicle(
+        &self,
+        vehicle: u16,
+        route: &Route,
+        place: &Place,
+    ) -> Option<u16> {
+        let apc = self.apc_on(vehicle, route, &place.track, place.from);
+        apc.map(|apc| apc.index)
+            .or_else(|| self.vehicle_near(vehicle, route, place))
     }
 
     /// The first vehicle that stands or drives so near ahead that this one waits

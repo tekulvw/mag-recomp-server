@@ -3,8 +3,9 @@
 //! A player may leave a vehicle with its nose at something, so that it can't
 //! come over to its road from there. Then bots go back first, without turning
 //! the wheels, up to [`BACKS_STRAIGHT_M`]: as far as the first place from which
-//! the way forward is clear, or which is on the road. Each metre more would have
-//! to be driven twice, so the nearest such place makes for the shortest way.
+//! the way forward by a metre in five is clear, or which is on the road. Steeper
+//! ways are only for where it stands. Each metre more would have to be driven
+//! twice, so the nearest such place makes for the shortest way.
 //!
 //! The ground there has not been checked beforehand. So it is looked at where the
 //! rear comes over it, with the walls and the structures, and [`KEEPS_BEHIND_M`]
@@ -139,8 +140,7 @@ impl<W: Write> Engine<W> {
             return None;
         }
         let out = self.known_way(vehicle, road, |way| match &way.back {
-            // It may go on without that once a vehicle ahead is gone.
-            _ if matches!(self.refusal(vehicle, way), Ok(()) | Err(Refusal::Vehicle)) => None,
+            _ if self.goes_forward(vehicle, road, way) => None,
             Back::Found(at, _) => self.is_free(vehicle, &at.drive).then(|| at.out.clone()),
             _ => None,
         });
@@ -392,7 +392,7 @@ impl<W: Write> Engine<W> {
             return Some(json!({"route":road.name,"why":Refusal::TooFar.name()}));
         }
         let (why, room) = self.known_way(vehicle, road, |way| match way.back {
-            Back::Nowhere { free, .. } => Some((self.refusal(vehicle, way).err()?, free)),
+            Back::Nowhere { free, .. } => Some((self.refusal(vehicle, road, way).err()?, free)),
             _ => None,
         })??;
         Some(json!({"route":road.name,"why":why.name(),"room_behind_m":room}))

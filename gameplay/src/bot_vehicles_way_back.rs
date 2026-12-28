@@ -7,7 +7,10 @@
 //!
 //! It comes over by a metre in five. Where something is in that way, it stands and
 //! no farther off than 12 m, steeper ways are looked at too, one after the other:
-//! by a metre in three and in two. The first clear one is taken.
+//! by a metre in three and in two. The first clear one is taken. If another
+//! vehicle stands on the way by a metre in five, it waits for that. It doesn't
+//! for one on a steeper way: then the next steeper one is looked at, and after
+//! that places farther back.
 //!
 //! That takes milliseconds. So only one question looks: where a vehicle that
 //! stands, with no player at the wheel, can go now. Whoever sorts or measures
@@ -43,6 +46,7 @@ const PLACES_AT_FIRST: usize = 16;
 pub(super) const ON_THE_LINE_M: f64 = 0.5;
 
 /// Where a vehicle stands on a road.
+#[derive(Clone)]
 pub(super) struct Place {
     pub track: Arc<Track>,
     /// How far along, and how far off.
@@ -111,13 +115,26 @@ pub(super) struct Way {
     /// matter.
     structures: (u64, u32),
     pub(super) closed: Vec<Need>,
-    /// The drive, if a way is clear. Else what is in the last one that was tried.
-    drive: Result<Drive, Refusal>,
-    /// Whether something that is built or falls can make a difference to it.
-    may_end: bool,
+    tried: Tried,
     /// The ground of all ways that were tried.
     seen: Seen,
     pub(super) back: Back,
+}
+
+/// The ways forward that have been looked at.
+#[derive(Default)]
+struct Tried {
+    /// The drives on those with nothing in the way but maybe other vehicles, the
+    /// least steep one first.
+    clear: Vec<Drive>,
+    /// Whether that is the first way, so that no other is tried.
+    first: bool,
+    /// What is in the last one.
+    refused: Option<Refusal>,
+    /// Whether something that is built or falls can make a difference.
+    may_end: bool,
+    /// The steeper ones that are left to try.
+    run_ins: &'static [f64],
 }
 
 /// A look at a way that goes on in the next tick.
@@ -126,12 +143,12 @@ struct Look {
     structures: (u64, u32),
     closed: Vec<Need>,
     place: Place,
-    /// The steeper ways that are left to try.
-    run_ins: &'static [f64],
+    tried: Tried,
     /// The one that is looked at.
     drive: Option<Drive>,
-    may_end: bool,
     so_far: SoFar,
+    /// What was known of places farther back.
+    back: Back,
 }
 
 /// How far along a way the body has been moved.
@@ -243,14 +260,33 @@ impl<W: Write> Engine<W> {
     /// Without this rule only a player can finish such a delivery; this function
     /// then returns `false`.
     pub(super) fn drives_on_from_beside(&self, vehicle: u16, road: &Arc<Route>) -> bool {
-        self.known_way(vehicle, road, |way| self.refusal(vehicle, way)) == Some(Ok(()))
+        self.known_way(vehicle, road, |way| self.refusal(vehicle, road, way)) == Some(Ok(()))
     }
 
-    /// What is in the way forward now.
-    pub(super) fn refusal(&self, vehicle: u16, way: &Way) -> Result<(), Refusal> {
-        let drive = way.drive.as_ref().map_err(|refusal| *refusal)?;
-        let free = self.is_free(vehicle, drive);
-        free.then_some(()).ok_or(Refusal::Vehicle)
+    /// What is in the way forward now: in the last one that was tried.
+    pub(super) fn refusal(&self, vehicle: u16, road: &Route, way: &Way) -> Result<(), Refusal> {
+        match self.free_way(vehicle, road, &way.tried) {
+            Some(_) => Ok(()),
+            None => Err(way.tried.refused.unwrap_or(Refusal::Vehicle)),
+        }
+    }
+
+    /// The first clear way on which no vehicle stands now. A steeper one is none
+    /// if it would have to wait for a vehicle on the road ahead.
+    fn free_way<'a>(&self, vehicle: u16, road: &Route, tried: &'a Tried) -> Option<&'a Drive> {
+        let mut clear = tried.clear.iter();
+        let free = clear.find(|drive| self.is_free(vehicle, drive))?;
+        let held = || {
+            let place = self.place_on(vehicle, road);
+            place.is_some_and(|place| self.waits_for_vehicle(vehicle, road, &place).is_some())
+        };
+        (tried.first || !held()).then_some(free)
+    }
+
+    /// Whether a vehicle goes forward from where it is, now or once another one
+    /// is out of its way.
+    pub(super) fn goes_forward(&self, vehicle: u16, road: &Route, way: &Way) -> bool {
+        way.tried.first || self.free_way(vehicle, road, &way.tried).is_some()
     }
 
     /// How far off a road a vehicle can be to get onto it.
@@ -330,7 +366,10 @@ impl<W: Write> Engine<W> {
             }
             return;
         }
-        if known && !self.has_changed(which, road) {
+        if known
+            && !self.has_changed(which, road)
+            && (under_way || !self.tries_on(which, road, &place))
+        {
             ways.asked.borrow_mut().remove(&which);
             return;
         }
@@ -346,6 +385,47 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// Whether there are steeper ways to look at, because vehicles stand on those
+    /// that are clear. After the last one a place farther back is looked for.
+    fn tries_on(&self, which: Which, road: &Route, place: &Place) -> bool {
+        let ways = &self.bot_vehicles.ways;
+        let mut known = ways.known.borrow_mut();
+        // This is asked again while the look goes on.
+        let Some(way) = known.get_mut(&which) else {
+            return false;
+        };
+        if self.goes_forward(which.0, road, way) {
+            return false;
+        }
+        if way.tried.run_ins.is_empty() {
+            self.look_farther_back(which.0, road, way);
+            return false;
+        }
+        let way = known.remove(&which).unwrap();
+        let look = Look {
+            from: way.from,
+            structures: way.structures,
+            closed: way.closed,
+            place: place.clone(),
+            tried: way.tried,
+            drive: None,
+            so_far: SoFar {
+                seen: way.seen,
+                ..SoFar::default()
+            },
+            back: way.back,
+        };
+        ways.asked.borrow_mut().insert(which, Some(look));
+        true
+    }
+
+    /// Begin to look for a place farther back, if that hasn't been done.
+    fn look_farther_back(&self, vehicle: u16, road: &Route, way: &mut Way) {
+        if matches!(way.back, Back::NotAsked) && self.may_back_first(vehicle, road) {
+            way.back = Back::Looking(Search::from_place(1));
+        }
+    }
+
     /// Whether something was built or has fallen, or a gate has opened, that can
     /// make a difference to the known way forward. For the way back it is noted.
     fn has_changed(&self, which: Which, road: &Route) -> bool {
@@ -358,7 +438,8 @@ impl<W: Write> Engine<W> {
         if way.structures == structures && way.closed == closed {
             return false;
         }
-        if way.may_end && !self.is_as_seen(&way.seen, &closed) {
+        let may_end = way.tried.may_end || !way.tried.clear.is_empty();
+        if may_end && !self.is_as_seen(&way.seen, &closed) {
             return true;
         }
         way.back = self.back_after_a_change(std::mem::take(&mut way.back), &closed);
@@ -416,10 +497,13 @@ impl<W: Write> Engine<W> {
                     structures,
                     closed,
                     place,
-                    run_ins: if to_end { &run_ins[..1] } else { run_ins },
+                    tried: Tried {
+                        run_ins: if to_end { &run_ins[..1] } else { run_ins },
+                        ..Tried::default()
+                    },
                     drive: None,
-                    may_end: false,
                     so_far: SoFar::default(),
+                    back: Back::NotAsked,
                 }
             }
         };
@@ -429,8 +513,11 @@ impl<W: Write> Engine<W> {
         };
         let drive = match planned {
             Ok(drive) => drive,
-            // This takes no time.
-            Err(why) => return self.now_known(which, road, look, Err(why)),
+            // This takes no time, and it is the same for the others.
+            Err(why) => {
+                (look.tried.refused, look.tried.run_ins) = (Some(why), &[]);
+                return self.now_known(which, road, look);
+            }
         };
         ways.count();
         let counts = its_gates_are_open(&look.closed);
@@ -439,23 +526,51 @@ impl<W: Write> Engine<W> {
         let most = if to_end { usize::MAX } else { now };
         let over = self.move_along(&drive, road, &look.place, counts, so_far, most);
         so_far.seen.built = self.built_on(&so_far.seen, &look.closed);
+        let tried = &mut look.tried;
         match over {
-            Ok(true) => self.now_known(which, road, look, Ok(drive)),
             Ok(false) => {
                 look.drive = Some(drive);
                 ways.asked.borrow_mut().insert(which, Some(look));
+                return;
+            }
+            Ok(true) => {
+                tried.first = drive.run_in() == Drive::run_ins(look.place.off)[0];
+                tried.refused = None;
+                tried.clear.push(drive);
             }
             Err(why) => {
-                look.may_end |= why.may_end();
-                if look.run_ins.is_empty() {
-                    return self.now_known(which, road, look, Err(why));
-                }
-                // What is built on this one counts for the next too.
-                look.so_far = SoFar {
-                    seen: look.so_far.seen,
-                    ..SoFar::default()
-                };
-                ways.asked.borrow_mut().insert(which, Some(look));
+                tried.may_end |= why.may_end();
+                tried.refused = Some(why);
+                self.forget(which, &drive, &mut look);
+            }
+        }
+        let tried = &look.tried;
+        let goes = tried.first || self.free_way(which.0, road, tried).is_some();
+        if goes || tried.run_ins.is_empty() {
+            return self.now_known(which, road, look);
+        }
+        // What is built on this one counts for the next too.
+        look.so_far = SoFar {
+            seen: look.so_far.seen,
+            ..SoFar::default()
+        };
+        ways.asked.borrow_mut().insert(which, Some(look));
+    }
+
+    /// Forget that a way was clear on which something has been found. Without
+    /// another clear one nothing is known until the look is over.
+    fn forget(&self, which: Which, refused: &Drive, look: &mut Look) {
+        let mut known = self.bot_vehicles.ways.known.borrow_mut();
+        let Some(way) = known.get_mut(&which) else {
+            return;
+        };
+        let clear = &mut way.tried.clear;
+        let before = clear.len();
+        clear.retain(|drive| drive.run_in() != refused.run_in());
+        if clear.is_empty() && before > 0 {
+            let way = known.remove(&which).unwrap();
+            if (way.from, way.reach) == (look.from, self.reach(which.0)) {
+                look.back = way.back;
             }
         }
     }
@@ -465,9 +580,9 @@ impl<W: Write> Engine<W> {
     fn next_way(&self, vehicle: u16, road: &Route, look: &mut Look) -> Result<Drive, Refusal> {
         let mut refused = Refusal::EndsTooSoon;
         while refused == Refusal::EndsTooSoon
-            && let Some((run_in, steeper)) = look.run_ins.split_first()
+            && let Some((run_in, steeper)) = look.tried.run_ins.split_first()
         {
-            look.run_ins = steeper;
+            look.tried.run_ins = steeper;
             let track = look.place.track.clone();
             match self.plan_along(vehicle, road, track, Some(*run_in)) {
                 Ok((_, drive)) => return Ok(drive),
@@ -478,45 +593,32 @@ impl<W: Write> Engine<W> {
     }
 
     /// How steeply a vehicle comes over to a road from where it is, if such a way
-    /// is known to be clear.
+    /// is known to be clear: the first without a vehicle on it, if there is one.
     pub(super) fn clear_run_in(&self, vehicle: u16, road: &Route) -> Option<f64> {
-        let run_in = |way: &Way| way.drive.as_ref().ok().map(Drive::run_in);
+        let run_in = |way: &Way| {
+            let free = self.free_way(vehicle, road, &way.tried);
+            free.or(way.tried.clear.first()).map(Drive::run_in)
+        };
         self.known_way(vehicle, road, run_in).flatten()
     }
 
-    fn now_known(
-        &self,
-        which: Which,
-        road: &Arc<Route>,
-        look: Look,
-        drive: Result<Drive, Refusal>,
-    ) {
-        let Look {
-            from,
-            structures,
-            closed,
-            ..
-        } = look;
+    fn now_known(&self, which: Which, road: &Route, look: Look) {
         let reach = self.reach(which.0);
         let mut ways = self.bot_vehicles.ways.known.borrow_mut();
         let known = ways.remove(&which);
-        let known = known.filter(|way| (way.from, way.reach) == (from, reach));
-        let back = known.map_or(Back::NotAsked, |way| way.back);
+        let known = known.filter(|way| (way.from, way.reach) == (look.from, reach));
+        let back = known.map_or(look.back, |way| way.back);
         let mut way = Way {
-            from,
+            from: look.from,
             reach,
-            structures,
-            back: self.back_after_a_change(back, &closed),
-            closed,
-            may_end: drive.is_ok() || look.may_end,
-            drive,
+            structures: look.structures,
+            back: self.back_after_a_change(back, &look.closed),
+            closed: look.closed,
+            tried: look.tried,
             seen: look.so_far.seen,
         };
-        // It may go on without that once a vehicle ahead is gone.
-        if matches!((&way.back, &way.drive), (Back::NotAsked, Err(_)))
-            && self.may_back_first(which.0, road)
-        {
-            way.back = Back::Looking(Search::from_place(1));
+        if !self.goes_forward(which.0, road, &way) {
+            self.look_farther_back(which.0, road, &mut way);
         }
         ways.insert(which, way);
     }

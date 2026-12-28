@@ -604,8 +604,8 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   late as at full speed, from which the vehicle has to brake first. The other does as soon as at the
   slowest it takes a corner, 0.4 m/s; only in the first centimetres, while it sets off, a real one
   turns a little more for each metre. What lies between the two is not looked at: beside all prepared
-  roads the body gets at most 0.5 m outside the places looked at and those on the road, but in 3 of
-  about 563,000 ways tried it was up to 0.61 m.
+  roads the body gets at most 0.5 m outside the places looked at and those on the road, but in 2 of
+  about 563,000 ways tried it was up to 0.63 m.
 - It comes over to the road by 1 m in 5. If that way is not clear, 1 m in 3 is looked at in the same
   manner, and then 1 m in 2. It takes the first clear one. From farther than 12 m only 1 m in 2 is
   looked at, and one under way that turns onto another road takes 1 m in 5 or none. A shut gate of that
@@ -617,8 +617,10 @@ anything else solid ahead counts as a blockage, also before the vehicle has set 
   most. Going back stops 1.5 m short of anything solid behind it, of missing ground and of ground too
   steep for the way over. On its way back it waits for people of its own side behind it and for other
   vehicles, but not for enemies, as every vehicle that backs up. A vehicle that stands on a road of its
-  own, within 3 m and with its nose the way that goes, does not do this. Neither does one whose way
-  forward is only blocked by another vehicle.
+  own, within 3 m and with its nose the way that goes, does not do this. Neither does one with only
+  another vehicle on its way by 1 m in 5: it waits for that. It does not wait for one that is on a
+  steeper way, or on the road right ahead when it would take a steeper way: then it tries the next
+  steeper one, and after that it backs up.
 - Once it has gone back, there or out of the end of a road to a bunker line, it drives forwards as soon
   as that way is known to be clear. Otherwise a vehicle sets off every 10 seconds at most. The start
   after that waits for both, so a vehicle that has to go back again and again sets off no more often
