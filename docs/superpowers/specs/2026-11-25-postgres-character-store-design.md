@@ -388,8 +388,10 @@ rewards are lost, never waiting ones. The worker prints `reward_backlog` every 3
 than 256 wait, with the number lost and the age of the oldest, and `reward_backlog_cleared` afterwards. Rewards that were lost
 are still in the event log, in the record of the action that earned them.
 
-After an outage Horizon stores the queue in order, up to 32 rewards a second. The queue lives in the
-worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
+After an outage Horizon stores the queue in order, in lists of up to 32 rewards. After a full list that
+was stored completely it asks for the next one at its next tick (100 ms); after a refusal, a database
+error or a missing answer it waits a second. A worker without `independent_match_cohorts_v1` is asked
+once a second. The queue lives in the worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
 process does not settle what the previous one's players earned (both are logged).
 
 ## Retention

@@ -47,9 +47,12 @@ lost with worker incarnation`); see
 [configured world registry](configured-world-registry.md#worker-restart-adoption).
 
 **Before a rollout, check that no rewards are waiting.** After a database stall
-thousands can wait in the worker's memory, and Medius stores at most 32 a
-second: the default flush of 5 seconds saves about 160. While more than 256
-wait, the worker prints every 30 seconds
+thousands can wait in the worker's memory. Medius stores them one after another
+in lists of 32, at most one list per 100 ms tick, so the speed depends on the
+database: at 5 ms per reward, the default flush of 5 seconds saves about 800.
+Whenever a reward is refused or an answer is missing, Medius waits a second
+before the next list. While more than 256 wait, the worker prints every 30
+seconds
 
     {"event":"reward_backlog","pending":...,"oldest_seconds":...,"dropped":...}
 

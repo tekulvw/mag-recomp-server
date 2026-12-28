@@ -60,6 +60,8 @@ internal static partial class LeadershipProgressionChecks
         public volatile bool RefuseReleases;
         /// <summary>Confirms a commit but goes on listing the reward.</summary>
         public volatile bool KeepsCommitted;
+        /// <summary>Takes the commit of this reward, but the connection breaks before its answer.</summary>
+        public volatile string LosesAnswerFor;
         public int Count { get { lock (_pending) return _pending.Count; } }
 
         public void Add(JsonObject reservation, string account, uint character, string id, string kind = "enemy_killed")
@@ -80,6 +82,7 @@ internal static partial class LeadershipProgressionChecks
             {
                 if (op == "progression_committed" && !KeepsCommitted)
                     _pending.RemoveAll(r => r["reward_id"]!.GetValue<string>() == request["reward_id"]!.GetValue<string>());
+                if (op == "progression_committed" && LosesAnswerFor == request["reward_id"]!.GetValue<string>()) return null;
                 response["rewards"] = new JsonArray(_pending.Take(32).Select(r => (JsonNode)r.DeepClone()).ToArray());
             }
             return response;
