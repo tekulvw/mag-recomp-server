@@ -886,6 +886,9 @@ catalog, mission start and Sim schedule.
 9. `project-retail-v212-domination-config.py`: the row's configuration and the three documents only it
    needs.
 
+Optional last step, for Domination and Acquisition alike:
+[truck crews](#212-truck-crews).
+
 `project-retail-v212-domination-config.py` writes the qualified poses (authored root poses; trigger volume
 centres in the census's trigger order), the initial squad assignments (the authored platoons, whose slots
 must be the census's; the initial manual tag is the engine's, `native-targets/v212-domination-config.json`),
@@ -900,6 +903,27 @@ rocket hurts nobody.
 The profile row itself also needs the 2.12 filter rows as `collision_filter_rows`. The three Domination worlds hold
 invisible barriers on layers 11 (vehicles only), 29 (characters and vehicles) and 31. Bullets and blasts pass all three;
 without the rows, bot sight and the shots and blasts the server traces stop at them (see [extraction.md](extraction.md)).
+
+#### 2.12 truck crews
+
+`project-retail-v212-truck-seats.py --source-set retail-v2.12` lets the defenders use the trucks of
+their motor pools (spawn type 7). It works on finished rows; rows without it keep trucks nobody can enter.
+
+1. `ground`, per row: `--spawn-catalog`, `--ground-catalog`, `--exits` (the full output of
+   `project-retail-v212-ground-exits.py project`), `--game-archive`, `--elf`. Every truck gets driver
+   seat 0, the authored passenger seats and capacity, exits and seat visibility. A seat that authors no
+   visibility takes the default the 2.12 engine itself sets. The number authored as the truck's top speed
+   becomes the server's own limit on the driver's reported speed, in m/s; the unit of the authored number
+   is unconfirmed.
+2. `turrets`, over the six rows of one mode: the roof guns (seat 1), as
+   `mag_domination_truck_turrets_v1` or `mag_acquisition_truck_turrets_v1`. Name the file as
+   `truck_turrets` in each row's configuration (Domination: in its `core`).
+3. `rebind`, per rules file: the APC and Escort gunner rules and the Domination ground lifecycle name the
+   digests of the ground catalogs, which step 1 changed. It refuses catalogs that differ in anything but
+   their trucks. Renew the configuration's `ground_lifecycle_sha256` too.
+
+The guns are the Escorts'. A Domination combat document needs their rows: add
+`--mounted-usage ground_escort_primary` to `project-retail-combat.py`.
 
 ## 2.12 Interdiction APC insertions, from the ground sources to the profile rules
 

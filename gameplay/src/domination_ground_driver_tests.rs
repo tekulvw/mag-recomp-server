@@ -386,6 +386,12 @@ fn destructible_driver_engine() -> Engine<Vec<u8>> {
     engine = engine.with_character_damage_rules(rules).unwrap();
     engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
     ready_on_foot(&mut engine, 0, 10);
+    armored_loadout(&mut engine);
+    engine
+}
+
+/// Gives the active character the live loadout that blast damage reads.
+pub(super) fn armored_loadout(engine: &mut Engine<Vec<u8>>) {
     let actor = engine.active.as_mut().unwrap();
     let mut loadout = actor
         .reservation
@@ -398,11 +404,15 @@ fn destructible_driver_engine() -> Engine<Vec<u8>> {
     loadout.inventories[0].slots[12] = Some(3);
     actor.current_inventory_handle = Some(loadout.handle);
     actor.spawned_loadout = Some(loadout);
-    engine
 }
 
 /// Destroys APC 0 with its occupants, and returns the update it sends.
 fn destroy_apc(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> Vec<u8> {
+    destroy_vehicle(engine, 0, now_ms)
+}
+
+/// Destroys vehicle `index` with its occupants, and returns the update it sends.
+pub(super) fn destroy_vehicle(engine: &mut Engine<Vec<u8>>, index: u16, now_ms: u64) -> Vec<u8> {
     use crate::{
         acquisition_ground_effects::GroundFrame,
         acquisition_ground_runtime::{Capabilities, Destruction},
@@ -411,7 +421,7 @@ fn destroy_apc(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> Vec<u8> {
     };
 
     let mut ground = engine.ground_runtime.clone().unwrap();
-    let key = ground.get(0).unwrap().key;
+    let key = ground.get(index).unwrap().key;
     // Isolate the destruction callback and occupants from unrelated blast targets.
     ground
         .configure(
@@ -657,7 +667,7 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
 
 /// One client packet through the whole request path, where shared packets are
 /// relayed to the other players.
-fn client_packet(
+pub(super) fn client_packet(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     wire: &[u8],
@@ -684,7 +694,7 @@ fn client_packet(
 }
 
 /// The object updates in a response for one recipient, in order.
-fn updates(messages: &[OutboundMessage], id: &str) -> Vec<Vec<u8>> {
+pub(super) fn updates(messages: &[OutboundMessage], id: &str) -> Vec<Vec<u8>> {
     messages
         .iter()
         .filter(|message| message.reservation_id == id)
@@ -734,7 +744,7 @@ fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
 }
 
 /// A joiner on its first update, before any of its creation lists.
-fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
+pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     reserve_faction(engine, player, 1);
     let joiner = engine.active.as_mut().unwrap();
     ready(joiner);
@@ -744,7 +754,11 @@ fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     };
 }
 
-fn empty_update(profile: wire_profile::WireProfile, sequence: u32, timestamp_ms: u32) -> Vec<u8> {
+pub(super) fn empty_update(
+    profile: wire_profile::WireProfile,
+    sequence: u32,
+    timestamp_ms: u32,
+) -> Vec<u8> {
     ObjectUpdate {
         header: UpdateHeader {
             sequence,

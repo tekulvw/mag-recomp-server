@@ -1078,6 +1078,9 @@ impl RetailBulletProfile {
             PolicyKind::Escort => catalog
                 .ground_escort_primary_for_damage(item_id)
                 .map_err(|_| "unsupported_ground_escort_primary_bullet"),
+            PolicyKind::Truck => catalog
+                .ground_escort_primary_for_damage(item_id)
+                .map_err(|_| "unsupported_ground_truck_primary_bullet"),
         }?;
         Ok(Self::from_metadata(item_id, metadata))
     }
