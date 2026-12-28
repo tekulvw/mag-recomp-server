@@ -12,6 +12,8 @@ static class RewardRefusalChecks
 {
     public static void Never() => LeadershipProgressionChecks.RewardsRefusedForGoodHoldOneMatchOfACharacter();
     public static void NotNow() => LeadershipProgressionChecks.RewardsRefusedForNowAreStoredLater();
+    public static void OlderWorker() => LeadershipProgressionChecks.RefusedRewardsOfAnOlderWorkerHoldOneMatch();
+    public static void UnreadableReceipt() => LeadershipProgressionChecks.PostgresUnreadableReceiptHoldsOneMatch();
     public static void Drain() => LeadershipProgressionChecks.RewardBacklogDrainsPastRefusedRewards();
     public static void FullList() => LeadershipProgressionChecks.RefusedRewardsThatFillTheListAreNamed();
 }
@@ -72,7 +74,7 @@ internal static partial class LeadershipProgressionChecks
             Check(Outbox.Ids.SequenceEqual(ids), $"{what}: the worker still holds {string.Join(", ", Outbox.Ids)}");
     }
 
-    static void WithRefusals(Func<RefusalFixture, Task> test)
+    static void WithRefusals(Func<RefusalFixture, Task> test, bool olderWorker = false, PostgresCharacterDatabase database = null)
     {
         var committer = new FailingCommitter();
         WithRewardOutbox(async (host, bridge, outbox, store) =>
@@ -86,7 +88,7 @@ internal static partial class LeadershipProgressionChecks
                     Alpha = await JoinFor(host, bridge, store, "alpha"), Bravo = await JoinFor(host, bridge, store, "bravo") });
             }
             finally { log.Enabled = false; }
-        }, Cohorts, committer);
+        }, olderWorker ? null : Cohorts, committer, database);
     }
 
     public static void RewardsRefusedForGoodHoldOneMatchOfACharacter()
@@ -119,16 +121,19 @@ internal static partial class LeadershipProgressionChecks
             await f.Settle();
             await f.Settle();
             f.Left(reason + ", again", expected);
-            string line = f.Log.Rewards.Single();
-            Check(line.Contains($" reward={expected[0]} ") && line.Contains($" character={f.AlphaId} ") && line.Contains($" reason={reason};"), "The refusal was logged as: " + line);
+            // A character refused in every match has a line for each of them.
+            string[] first = everyMatch || allRefused ? new[] { expected[0], "synthetic-next" } : new[] { expected[0] };
+            Check(f.Log.Rewards.Length == first.Length && f.Log.Rewards.Zip(first).All(line => line.First.Contains($" reward={line.Second} ") &&
+                line.First.Contains($" character={f.AlphaId} ") && line.First.Contains($" reason={reason};")),
+                "The refusals were logged as: " + string.Join(" | ", f.Log.Rewards));
 
-            // Minutes later it is logged again, and characters without a new refusal leave the table.
-            var logged = (Dictionary<(string, uint), DateTime>)typeof(LocalDmeHost).GetField("_nextRefusedRewardLog", HostInternals)!.GetValue(f.Host)!;
-            Check(logged.Values.Single() > DateTime.UtcNow.AddMinutes(4), "A refusal is logged more often than every few minutes");
-            logged[("alpha", f.AlphaId)] = DateTime.UtcNow;
-            logged[("synthetic-gone", 999)] = DateTime.UtcNow;
+            // Minutes later it is logged again, and matches without a new refusal leave the table.
+            var logged = (Dictionary<(string, uint, string), DateTime>)typeof(LocalDmeHost).GetField("_nextRefusedRewardLog", HostInternals)!.GetValue(f.Host)!;
+            Check(logged.Count == first.Length && logged.Values.All(next => next > DateTime.UtcNow.AddMinutes(4)), "A refusal is logged more often than every few minutes");
+            foreach (var key in logged.Keys.ToList()) logged[key] = DateTime.UtcNow;
+            logged[("synthetic-gone", 999, "synthetic-match-000")] = DateTime.UtcNow;
             await f.Settle();
-            Check(f.Log.Rewards.Length == 2 && logged.Count == 1, "A lasting refusal was not logged again, or the log table grows");
+            Check(f.Log.Rewards.Length == 2 * first.Length && logged.Count == first.Length, "A lasting refusal was not logged again, or the log table grows");
         });
 
         // The admission does not fit the reward.
@@ -246,7 +251,7 @@ internal static partial class LeadershipProgressionChecks
             var catalog = store.ProgressionCatalog;
             store.ProgressionCatalog = null;
             await f.Settle();
-            Check(f.Outbox.Count == 6 && f.Log.Rewards.Length == 2 && f.Log.Rewards.All(line => line.Contains(" reason=progression-catalog-unavailable;")),
+            Check(f.Outbox.Count == 6 && f.Log.Rewards.Length == 3 && f.Log.Rewards.All(line => line.Contains(" reason=progression-catalog-unavailable;")),
                 "Without a catalog: " + string.Join(" | ", f.Log.Rewards));
             store.ProgressionCatalog = catalog;
             await Recovered(f);
@@ -277,6 +282,45 @@ internal static partial class LeadershipProgressionChecks
             f.Left("After making room");
         });
     }
+
+    /// <summary>A worker without separate match cohorts is settled within the world tick. The same rules hold there,
+    /// and its next list always waits for the pause.</summary>
+    public static void RefusedRewardsOfAnOlderWorkerHoldOneMatch() => WithRefusals(async f =>
+    {
+        f.AddAlpha("synthetic-first"); f.AddAlpha("synthetic-bad", "repair_units"); f.AddAlpha("synthetic-later");
+        f.AddAlpha("synthetic-end", "match_minor_defeat"); f.AddAlphaNext("synthetic-next");
+        for (int i = 0; i < 40; i++) f.AddBravo($"synthetic-bravo-{i}");
+        foreach (int left in new[] { 16, 3, 3 })
+        {
+            await f.Settle();
+            Check(f.Outbox.Count == left && !AsksAtOnce(f.Host), $"Expected {left} rewards and a pause, not {f.Outbox.Count}");
+        }
+        f.Left("An older worker", "synthetic-bad", "synthetic-later", "synthetic-end");
+        Check(Experience(f.Store, "alpha") == 14 && Experience(f.Store, "bravo") == 280 && f.Log.Rewards.Length == 1, "A reward was lost, or the refusal was not logged once");
+    }, olderWorker: true);
+
+    /// <summary>A receipt that PostgreSQL holds but the lobby cannot read any more, met when the worker offers its reward again.</summary>
+    public static void PostgresUnreadableReceiptHoldsOneMatch() => WithPostgres("postgres unreadable reward receipt", (database, connection) =>
+    {
+        var translate = typeof(PostgresCharacterDatabase).GetMethod("Translate", HostInternals)!;
+        foreach (var unreadable in new Exception[] { new System.Text.Json.JsonException(), new InvalidCastException(), new OverflowException() })
+            Check(translate.Invoke(database, new object[] { unreadable }) is InvalidDataException e && e.InnerException == unreadable && e.Message.Contains(unreadable.GetType().Name),
+                $"{unreadable.GetType().Name} does not count as a damaged row");
+        WithRefusals(async f =>
+        {
+            f.AddAlpha("synthetic-bad");
+            f.Outbox.KeepsCommitted = true;
+            await f.Settle();
+            f.Outbox.KeepsCommitted = false;
+            Sql(connection, "UPDATE mag.reward_receipts SET outcome = '\"synthetic\"'::jsonb WHERE reward_id = 'synthetic-bad'");
+            f.AddAlpha("synthetic-later"); f.AddAlphaNext("synthetic-next"); f.AddBravo("synthetic-bravo");
+            await f.Settle();
+            f.Left("An unreadable receipt", "synthetic-bad", "synthetic-later");
+            Check(f.Log.Rewards.Single().Contains(" reward=synthetic-bad ") && f.Log.Rewards.Single().Contains("reason=InvalidDataException: Character database holds an unreadable value (JsonException)."),
+                "The unreadable receipt was logged as: " + f.Log.Rewards.Single());
+            Check(Experience(f.Store, "alpha") == 14 && Experience(f.Store, "bravo") == 7, "Another reward was held up by an unreadable receipt");
+        }, database: database);
+    });
 
     /// <summary>A lasting refusal, or a reward whose owner is unknown, does not slow down a backlog.</summary>
     public static void RewardBacklogDrainsPastRefusedRewards()

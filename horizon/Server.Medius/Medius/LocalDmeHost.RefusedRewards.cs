@@ -6,10 +6,11 @@ namespace Server.Medius
 {
     public sealed partial class LocalDmeHost
     {
-        /// <summary>The worker offers a refused reward again every second at least. It is logged once in this time per character.</summary>
+        /// <summary>The worker offers a refused reward again every second at least. It is logged once in this time per character and match.</summary>
         static readonly TimeSpan RefusedRewardLogInterval = TimeSpan.FromMinutes(5);
-        // When each character's next refusal is logged. Used only while _rewardAcknowledgements is held.
-        readonly Dictionary<(string account, uint character), DateTime> _nextRefusedRewardLog = new Dictionary<(string, uint), DateTime>();
+        // When the next refusal for each character and match is logged. Used only while _rewardAcknowledgements is held.
+        readonly Dictionary<(string account, uint character, string match), DateTime> _nextRefusedRewardLog =
+            new Dictionary<(string, uint, string), DateTime>();
         DateTime _nextBlockedRewardsLog;
 
         /// <summary>Why this reward cannot belong to the admission it names, or null when it can.</summary>
@@ -32,11 +33,11 @@ namespace Server.Medius
         void LogRefusedReward(GameplayReward reward, Reservation owner, string reason)
         {
             var now = DateTime.UtcNow;
-            var character = (owner.Account, owner.CharacterId);
-            if (_nextRefusedRewardLog.TryGetValue(character, out var next) && now < next) return;
+            var key = (owner.Account, owner.CharacterId, reward.MatchId);
+            if (_nextRefusedRewardLog.TryGetValue(key, out var next) && now < next) return;
             foreach (var past in _nextRefusedRewardLog.Where(entry => entry.Value <= now).Select(entry => entry.Key).ToList())
                 _nextRefusedRewardLog.Remove(past);
-            _nextRefusedRewardLog[character] = now + RefusedRewardLogInterval;
+            _nextRefusedRewardLog[key] = now + RefusedRewardLogInterval;
             Logger.Error($"Gameplay reward not committed: {StreamScope} player={owner.Client.DmeId} character={owner.CharacterId} " +
                 $"match={reward.MatchId} reward={reward.RewardId} kind={reward.Kind} reason={reason}; this character's later rewards of the match wait behind it");
         }

@@ -393,7 +393,9 @@ are still in the event log, in the record of the action that earned them.
 After an outage Horizon stores the queue in order, in lists of up to 32 rewards. After a full list
 it asks for the next one at its next tick (100 ms); after a database error, a missing answer or a list
 without anything to store it waits a second. A reward the store refuses, or a character whose row it
-cannot read, holds up only that character's later rewards from the same match. The worker always lists its oldest 32, so 32
+cannot read, holds up only that character's later rewards from the same match. An error the
+server reports for a single row (a lock held too long, a damaged page) cannot be told from a failing
+database and stops the whole list, which loses nothing. The worker always lists its oldest 32, so 32
 held rewards do hide the later ones. A worker without `independent_match_cohorts_v1` is asked
 once a second. The queue lives in the worker's memory: a worker that stops before it has drained loses what is left, and a new Medius
 process does not settle what the previous one's players earned (both are logged).
