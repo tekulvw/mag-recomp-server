@@ -102,12 +102,19 @@ internal static partial class LeadershipProgressionChecks
 
         // Purge: only deleted characters, by either name; the row and its ledger go, the sanction stays.
         Check(store.PurgeCharacterForAdmin("alpha", "Plain", true, backups).Reason == "character-not-deleted", "Purge of a live character");
+        // Rewards the character earned may still arrive, so a purge waits an hour after the deletion.
+        store.Clock = () => SlotNow.AddMinutes(59);
+        foreach (bool apply in new[] { false, true })
+            Check(store.PurgeCharacterForAdmin("alpha", "alpha!2", apply, backups).Reason == "character-recently-deleted", "Purge within the hour");
+        Check(store.ReadEveryCharacter().Any(c => c.Id == replacement), "A refused purge removed the character");
+        store.Clock = () => SlotNow.AddHours(1);
         var planned = store.PurgeCharacterForAdmin("alpha", "alpha!2", false, backups);
         Check(!planned.Refusal && planned.CharacterId == replacement && !planned.Applied, "Purge by the original name");
         Check(store.PurgeCharacterForAdmin("alpha", "alpha!2~" + replacement, true, backups).Applied, "Purge by the moved-aside name");
         Check(store.ReadEveryCharacter().All(c => c.Id != replacement), "Purged for good");
         Check(store.ChangeVoiceSanction("bravo", VoiceSanctionKind.Mute, false, null, "staff", null, true, backups).Applied, "Sanction");
         Check(store.DeleteCharacterForAccount("bravo", IdOf(store, "bravo", "bravo!0"), "bravo!0").Result == MagNetResult.Success, "Delete bravo");
+        store.Clock = () => SlotNow.AddHours(2);
         Check(store.PurgeCharacterForAdmin("bravo", "bravo!0", true, backups).Applied, "Purge bravo's last character");
         Check(store.ReadVoiceSanctions().Single().Account == "bravo", "A sanction outlives the account's characters");
         Check(store.ChangeVoiceSanction("bravo", VoiceSanctionKind.Mute, true, null, "staff", null, true, backups).Applied,
@@ -420,6 +427,10 @@ internal static partial class LeadershipProgressionChecks
             "The API path takes an account, not a character name");
         Check(api.Handle(SignedSlot("POST", "/admin/v1/characters/alpha/kill", now, "{\"apply\":false}")).Status == 409, "API kill needs a slot too");
         Check(store.DeleteCharacterForAccount("alpha", IdOf(store, "alpha", "alpha!0"), "alpha!0").Result == MagNetResult.Success, "Second deletion");
+        var early = api.Handle(SignedSlot("POST", "/admin/v1/characters/alpha/purge", now, "{\"name\":\"alpha!0\",\"apply\":true}"));
+        Check(early.Status == 409 && Json(early).GetProperty("error").GetString() == "recently_deleted", "API purge within the hour");
+        Check(Admin("character", "purge", "alpha", "alpha!0", "--apply").Error.Contains("recently_deleted"), "Purge within the hour");
+        store.Clock = () => SlotNow.AddHours(1);
         var purgeDry = api.Handle(SignedSlot("POST", "/admin/v1/characters/alpha/purge", now, "{\"name\":\"alpha!0\",\"apply\":false}"));
         Check(purgeDry.Status == 200 && !Json(purgeDry).GetProperty("applied").GetBoolean() && store.ReadEveryCharacter().Count == 3, "API purge dry run");
         Check(api.Handle(SignedSlot("POST", "/admin/v1/characters/alpha/restore", now, "{\"name\":\"nobody\",\"apply\":true}")).Status == 404, "API restore unknown");
@@ -428,6 +439,7 @@ internal static partial class LeadershipProgressionChecks
         Check(restoredApi.Status == 200 && Json(restoredApi).GetProperty("name").GetString() == "alpha!0" && Json(restoredApi).GetProperty("slot").GetInt32() == 0,
             "API restore");
         Check(store.DeleteCharacterForAccount("alpha", IdOf(store, "alpha", "alpha!0"), "alpha!0").Result == MagNetResult.Success, "Third deletion");
+        store.Clock = () => SlotNow.AddHours(2);
         var purged = api.Handle(SignedSlot("POST", "/admin/v1/characters/alpha/purge", now, "{\"name\":\"alpha!0\",\"apply\":true}"));
         Check(purged.Status == 200 && Json(purged).GetProperty("applied").GetBoolean() && store.ReadEveryCharacter().Count == 2, "API purge");
     });
@@ -511,7 +523,8 @@ internal static partial class LeadershipProgressionChecks
         Check(pg.ReadForAccount("alpha").Select(c => c.Slot).SequenceEqual(new byte[] { 0, 1, 2 }) && pg.ReadForAccount("alpha").Last().Id == 4,
             "New characters take the free slots and fresh ids");
         // A purge of an account's last character no longer cascades to its sanction.
-        Check(pg.DeleteCharacterForAccount("bravo", 2, "Bravo").Result == MagNetResult.Success &&
-            pg.PurgeCharacterForAdmin("bravo", "Bravo", true, null).Applied && pg.ReadVoiceSanctions().Count == 1, "The sanction outlives the purge");
+        Check(pg.DeleteCharacterForAccount("bravo", 2, "Bravo").Result == MagNetResult.Success, "Delete bravo");
+        pg.Clock = () => SlotNow.AddHours(1);
+        Check(pg.PurgeCharacterForAdmin("bravo", "Bravo", true, null).Applied && pg.ReadVoiceSanctions().Count == 1, "The sanction outlives the purge");
     }));
 }
