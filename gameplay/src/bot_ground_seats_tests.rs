@@ -1928,6 +1928,56 @@ fn everyone_aboard_moves_with_the_vehicle_and_does_not_fall() {
     }
 }
 
+/// The gun stands a little off the vehicle's middle. At the edge of the world
+/// that is outside of what a position can say, and nobody's tick fails for it.
+#[test]
+fn a_gunner_at_the_edge_of_the_world_stays_in_it() {
+    let edges = [0.1, 2047.9];
+    let inside = |place: CharacterPosition| {
+        place.validate().unwrap();
+        assert!((0. ..2048.).contains(&place.x) && (0. ..2048.).contains(&place.z));
+    };
+    for (kind, bots) in [(Escort, true), (Apc, true), (Escort, false), (Apc, false)] {
+        let (mut engine, vehicle, bot) = fixture(kind);
+        let mut seen = Clients::default();
+        if bots {
+            seat_bot(&mut engine, bot, vehicle, WHEEL, Some(3));
+        }
+        assert_eq!(ask(&mut engine, &mut seen, vehicle, GUN, 1600), None);
+        engine.world_tick_enabled = true;
+        let mut now = 1700;
+        for (x, z) in edges.into_iter().flat_map(|x| edges.map(|z| (x, z))) {
+            for degrees in (0..360u16).step_by(15) {
+                let turn = turned([0., 1., 0.], degrees.into());
+                put_vehicle(&mut engine, vehicle, [x, 3., z], turn);
+                now += 50;
+                if bots {
+                    engine.carry_occupants(vehicle, at(now)).unwrap();
+                }
+                engine.active.as_mut().unwrap().last_event = at(now);
+                let done = engine.tick_world(at(now), 1, format!("synthetic-{now}"));
+                assert!(
+                    done.ok,
+                    "{kind:?} {bots} {x} {z} {degrees}: {:?}",
+                    done.error
+                );
+                engine.dynamic_collision_snapshot(u32::MAX).unwrap();
+                inside(engine.ground_seat_position(in_seat(vehicle, GUN)).unwrap());
+                // Its doors reach over the edge too. Those who have it are told
+                // where it is, and those who join now.
+                let runtime = engine.ground_runtime.as_ref().unwrap();
+                let moved = [(vehicle, 1 << 25 | 1 << 26)].into();
+                engine
+                    .encode_ground_changes(runtime, &moved, at(now))
+                    .unwrap();
+                for batch in 0..engine.ground_vehicles.as_ref().unwrap().batch_count() {
+                    engine.current_ground_batch(batch, 2, now as u32).unwrap();
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_new_match_or_map_leaves_no_bot_in_a_vehicle() {
     type Reset = fn(&mut Engine<Vec<u8>>);
