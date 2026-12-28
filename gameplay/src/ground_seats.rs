@@ -20,6 +20,9 @@ impl Active {
         self.mounted_seat.is_some() || self.ground_seat.is_some() || self.helo_seat.is_some()
     }
 }
+/// No exit of a vehicle has room for anyone now.
+pub(crate) const EXIT_BLOCKED: &str = "ground_exit_no_qualified_current_candidate";
+
 impl<W: Write> Engine<W> {
     /// A terminal owned redeploy does not need a physical manual-exit route.
     /// Resolve the current Ground allocation before sampling its notice flag.
@@ -119,9 +122,10 @@ impl<W: Write> Engine<W> {
         reserved: &[replication::CharacterPosition],
     ) -> Result<vehicle_exit::BunkerExit, &'static str> {
         let exit = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
-        let mut selected = exit.exit(u32::MAX)?;
+        let mut selected = exit.exit_unplaced(u32::MAX)?;
         if self.ground_driver_seat(vehicle.index).is_none() {
-            return Ok(selected);
+            let inside = selected.position.validate();
+            return inside.map(|()| selected).map_err(|_| EXIT_BLOCKED);
         }
         // Existing stationary offsets only identify model candidates. At an
         // Escort's current pose, independently ground and qualify each one.
@@ -153,6 +157,10 @@ impl<W: Write> Engine<W> {
                 .rotate(candidate.ranking_offset)
                 .map(f64::from);
             let [x, y, z] = std::array::from_fn(|axis| pose[axis] + offset[axis]);
+            // Beyond the edge of the world there is no place.
+            if [x, z].iter().any(|v| !(0. ..2048.).contains(v)) {
+                continue;
+            }
             let Some(floor) = world
                 .raycast_segment_bounded([x, y + 1.8, z], [x, y - 50., z], &mut static_budget)
                 .map_err(|_| "ground_exit_static_query_failed")?
@@ -236,7 +244,7 @@ impl<W: Write> Engine<W> {
             selected.position = grounded;
             return Ok(selected);
         }
-        Err("ground_exit_no_qualified_current_candidate")
+        Err(EXIT_BLOCKED)
     }
 
     pub(crate) fn ground_occupancy_full(&self, vehicle: &ground_vehicles::Creation) -> bool {
