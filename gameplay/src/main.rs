@@ -73,13 +73,10 @@ type LogWriter = Box<dyn std::io::Write + Send>;
 /// Open a NEW log file, segmented when a rotation policy is configured.
 fn open_log(
     path: &std::path::Path,
-    rotation: Option<mag_gameplay::rotating_log::RotationPolicy>,
+    rotation: Option<&mag_gameplay::rotating_log::LogSet>,
 ) -> io::Result<LogWriter> {
     Ok(match rotation {
-        Some(policy) => Box::new(mag_gameplay::rotating_log::RotatingLog::create(
-            path.to_path_buf(),
-            policy,
-        )?),
+        Some(set) => Box::new(set.open(path.to_path_buf())?),
         None => Box::new(
             OpenOptions::new()
                 .write(true)
@@ -135,6 +132,8 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
     let mut log: Option<PathBuf> = None;
     let mut log_segment_bytes: Option<u64> = None;
     let mut log_retention_s: Option<u64> = None;
+    let mut log_max_total_bytes: Option<u64> = None;
+    let mut log_earlier_runs: Option<PathBuf> = None;
     let mut telemetry_path: Option<PathBuf> = None;
     let mut tick_budget_us = None;
     let mut drain_policy = worker_shutdown::DrainPolicy::default();
@@ -721,9 +720,28 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                         .map_err(|_| io::Error::other("invalid --log-retention-s"))?,
                 );
             }
+            "--log-max-total-bytes" => {
+                log_max_total_bytes = Some(
+                    args.next()
+                        .ok_or_else(|| {
+                            io::Error::other("--log-max-total-bytes requires a byte count")
+                        })?
+                        .parse()
+                        .map_err(|_| io::Error::other("invalid --log-max-total-bytes"))?,
+                );
+            }
+            "--log-earlier-runs" => {
+                log_earlier_runs = Some(
+                    args.next()
+                        .ok_or_else(|| {
+                            io::Error::other("--log-earlier-runs requires a directory prefix")
+                        })?
+                        .into(),
+                );
+            }
             _ => {
                 return Err(io::Error::other(
-                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--development-hospital-health [INDEX:]QUARTER_POINTS ...] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--idle-mount-position] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
+                    "usage: mag-gameplay [--application-id 20230|20231] [--validate-catalogs] --item-catalog ITEMS.json --spawn-catalog SPAWNS.json --log NEW_FILE [--match-profiles /absolute/MATCH_PROFILES.json] [--party-reservations] [--active-abilities /absolute/ACTIVE_ABILITIES.json] [--squad-orders /absolute/ORDERS.json] [--wire-profiles PROFILES.json] [--objective-catalog OBJECTIVES.json] [--ground-vehicles /absolute/VEHICLES.json] [--dynamic-bodies /absolute/BODIES.json] [--static-partition /absolute/PARTITION.json] [--acquisition-gameplay /absolute/GAMEPLAY.json] [--character-blast-rules /absolute/BLAST.json] [--retail-combat-metadata /absolute/RETAIL.json] [--bootstrap-loadouts /absolute/BOOTSTRAP.json] [--fall-damage-rules /absolute/FALL.json] [--vehicle-collision-rules /absolute/VEHICLE_COLLISION.json] [--incapacitation-rules /absolute/INCAPACITATION.json] [--character-damage-rules /absolute/DAMAGE.json] [--firearm-assist-rules /absolute/ASSISTS.json] [--skill-catalog /absolute/SKILLS.json] [--retail-armory-catalog /absolute/ARMORY.json] [--smoke-grenade-rules /absolute/SMOKE.json] [--leadership-passives /absolute/PASSIVES.json --leadership-role-policy /absolute/ROLES.json] [--bind IP:PORT] [--worker-id ID] [--development-control] [--development-grenade-radius] [--development-dummy] [--development-dummy-position x,y,z] [--development-spawn-correction FACTION:x,y,z ... [--development-spawn-correction-delay-ms MS]] [--development-hospital-health [INDEX:]QUARTER_POINTS ...] [--collision-world WORLD.json [--collision-coverage COVERAGE.json]] [--navmesh-world MESH.mag-nav] [--regional-walk-coverage /absolute/COVERAGE.json] [--movement-profile /absolute/MOVEMENT.json] [--bot-body-profile /absolute/BODY.json] [--bot-fill-total N --bot-population POPULATION.json] [--bot-perception on|off] [--bot-cover on|crouch|off] [--bot-names /absolute/NAMES.json] [--bot-resupply-catalog /absolute/SUPPLY.json] [--bot-resupply-approach-policy /absolute/APPROACH.json] [--tick-telemetry NEW_FILE] [--tick-budget-ms MS] [--coalesce-character-replication] [--owner-skills-record] [--idle-mount-position] [--per-recipient-reply-budget] [--voice-routing] [--log-segment-bytes BYTES [--log-retention-s SECONDS] [--log-max-total-bytes BYTES [--log-earlier-runs /absolute/RUN_DIRECTORY_PREFIX]]] [--drain-seconds SECONDS] [--receipt-flush-seconds SECONDS]; query only: mag-gameplay --collision-world WORLD.json --collision-query x,y,z x,y,z",
                 ));
             }
         }
@@ -993,6 +1011,8 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             || tick_budget_us.is_some()
             || log_segment_bytes.is_some()
             || log_retention_s.is_some()
+            || log_max_total_bytes.is_some()
+            || log_earlier_runs.is_some()
         {
             return Err(io::Error::other(
                 "--collision-query is standalone; omit --log and telemetry flags",
@@ -1016,11 +1036,22 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
             "--log-retention-s requires --log-segment-bytes",
         ));
     }
+    if log_max_total_bytes.is_some() && log_segment_bytes.is_none() {
+        return Err(io::Error::other(
+            "--log-max-total-bytes requires --log-segment-bytes",
+        ));
+    }
+    if log_earlier_runs.is_some() && log_max_total_bytes.is_none() {
+        return Err(io::Error::other(
+            "--log-earlier-runs requires --log-max-total-bytes",
+        ));
+    }
     let rotation = log_segment_bytes
         .map(|segment_bytes| {
             mag_gameplay::rotating_log::RotationPolicy {
                 segment_bytes,
                 retention: log_retention_s.map(Duration::from_secs),
+                max_total_bytes: log_max_total_bytes,
             }
             .validate()
             .map_err(io::Error::other)
@@ -2207,19 +2238,31 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         let path = log.ok_or_else(|| {
             io::Error::other("--log is required; existing logs are never overwritten")
         })?;
-        // Rotation removes the whole-file cap; retention, not a byte ceiling, then bounds disk use.
+        // Rotation removes the whole-file cap; retention and the total size cap then bound disk use.
         let max_log = if rotation.is_some() {
             u64::MAX
         } else {
             MAX_LOG
         };
+        // The event log and tick telemetry share one set, so one size cap covers both.
+        let rotation = rotation
+            .map(mag_gameplay::rotating_log::LogSet::new)
+            .transpose()?;
+        if let (Some(set), Some(prefix)) = (&rotation, &log_earlier_runs) {
+            let current: Vec<&std::path::Path> = std::iter::once(path.as_path())
+                .chain(telemetry_path.as_deref())
+                .collect();
+            set.count_earlier_runs(prefix, &current)?;
+        }
         let telemetry = telemetry_path
             .as_ref()
-            .map(|path| open_log(path, rotation).map(|writer| TickRecorder::start(writer, max_log)))
+            .map(|path| {
+                open_log(path, rotation.as_ref()).map(|writer| TickRecorder::start(writer, max_log))
+            })
             .transpose()?;
         // Storage stalls must not hold the world lock; see async_log.
         let journal_writer = worker_shutdown::ClosableLog::new(Box::new(
-            mag_gameplay::async_log::AsyncLogWriter::start(open_log(&path, rotation)?),
+            mag_gameplay::async_log::AsyncLogWriter::start(open_log(&path, rotation.as_ref())?),
         ));
         let writer: LogWriter = Box::new(journal_writer.clone());
         let mut engine =
@@ -4846,11 +4889,37 @@ mod runtime_profile_tests {
         );
         assert!(with(&["--log-segment-bytes", "x"]).contains("invalid --log-segment-bytes"));
         assert!(
+            with(&["--log-max-total-bytes", "1048576"]).contains("requires --log-segment-bytes")
+        );
+        assert!(with(&["--log-max-total-bytes", "x"]).contains("invalid --log-max-total-bytes"));
+        assert!(
+            with(&[
+                "--log-segment-bytes",
+                "1048576",
+                "--log-max-total-bytes",
+                "2097151"
+            ])
+            .contains("log_max_total_bytes_below_two_segments")
+        );
+        assert!(
+            with(&[
+                "--log-segment-bytes",
+                "1048576",
+                "--log-earlier-runs",
+                "/logs/run."
+            ])
+            .contains("requires --log-max-total-bytes")
+        );
+        assert!(
             with(&[
                 "--log-segment-bytes",
                 "1048576",
                 "--log-retention-s",
-                "3600"
+                "3600",
+                "--log-max-total-bytes",
+                "2097152",
+                "--log-earlier-runs",
+                "/logs/run."
             ])
             .contains("does not open logs")
         );
