@@ -132,7 +132,11 @@ pub(crate) fn driver_engine(first_apc: u16) -> Engine<Vec<u8>> {
 }
 
 pub(crate) fn ready_on_foot(engine: &mut Engine<Vec<u8>>, player: u16, now: u64) {
-    reserve_faction(engine, player, 1);
+    ready_on_foot_for(engine, player, 1, now);
+}
+
+pub(crate) fn ready_on_foot_for(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, now: u64) {
+    reserve_faction(engine, player, faction);
     let actor = engine.active.as_mut().unwrap();
     ready(actor);
     actor.life = CharacterLife::Alive {
@@ -783,7 +787,7 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
 
 /// One client packet through the whole request path, where shared packets are
 /// relayed to the other players.
-pub(super) fn client_packet(
+pub(crate) fn client_packet(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     wire: &[u8],
@@ -860,7 +864,7 @@ fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
 }
 
 /// A joiner on its first update, before any of its creation lists.
-pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
+pub(crate) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     reserve_faction(engine, player, 1);
     let joiner = engine.active.as_mut().unwrap();
     ready(joiner);
@@ -870,7 +874,7 @@ pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     };
 }
 
-pub(super) fn empty_update(
+pub(crate) fn empty_update(
     profile: wire_profile::WireProfile,
     sequence: u32,
     timestamp_ms: u32,

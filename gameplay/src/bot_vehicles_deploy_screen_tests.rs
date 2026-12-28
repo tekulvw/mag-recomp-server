@@ -3,7 +3,10 @@
 //! deploy screen, and one that has not been sent the vehicles yet. In the end
 //! each shows what a client that joins now is sent.
 use super::*;
-use crate::spawn_progression::tests::ground_vehicle_runtime::ground_deploy_screen::View;
+use crate::spawn_progression::tests::ground_vehicle_runtime::{
+    domination_ground_driver::{client_packet, empty_update, joining, ready_on_foot_for},
+    ground_deploy_screen::View,
+};
 use crate::spawn_progression::tests::{from_deploy_screen, to_deploy_screen};
 
 /// These players' clients: one that takes every update, one on its deploy
@@ -104,11 +107,17 @@ impl Scene {
         happens(engine, now);
         engine.show_regained_guns(at(now)).unwrap();
         let frames = engine.drain_shared(Vec::new(), 1).unwrap();
+        self.read(frames);
+    }
+
+    /// Each client reads what it is sent.
+    fn read(&mut self, frames: Vec<OutboundMessage>) {
+        let profile = self.engine.wire_profile;
         for frame in frames {
             if let Some((view, client)) = self.seen.get_mut(&frame.player_id) {
                 let wire = protocol::decode_hex(&frame.payload_hex);
-                view.apply(&wire, engine.wire_profile, OURS);
-                client.read(&wire, engine.wire_profile);
+                view.apply(&wire, profile, OURS);
+                client.read(&wire, profile);
             }
         }
     }
@@ -129,14 +138,19 @@ impl Scene {
         for _ in 0..40 {
             self.tick(|_, _| {});
         }
-        for player in EVERYONE {
+        self.compare(&EVERYONE, what);
+    }
+
+    /// Each of `players` shows what a client that joins now is sent.
+    fn compare(&mut self, players: &[u16], what: &str) {
+        for &player in players {
             let actor = self.actor(player);
             assert!(!actor.replication_backlogged && actor.pending_shared.is_empty());
         }
         let list = self.engine.current_ground_batch(0, 2, self.now as u32);
         let mut joins = View::default();
         joins.apply(&list.unwrap(), self.engine.wire_profile, OURS);
-        for player in EVERYONE {
+        for &player in players {
             let (view, client) = &self.seen[&player];
             for (field, value) in &joins.0 {
                 assert_eq!(
@@ -391,4 +405,124 @@ fn a_players_old_aim_does_not_undo_the_gun_a_bot_has_turned_since() {
     scene.run(3000);
     assert_ne!(scene.yaw(), old);
     scene.return_and_compare("an old aim");
+}
+
+/// The order of a real join: the client is ready, the world ticks on, its first
+/// update brings it the bunkers and the vehicles in the replies, and it reads
+/// what has waited since after those.
+#[test]
+fn a_client_that_joins_in_the_real_order_ends_with_the_gun_as_it_is() {
+    const JOINS: u16 = 34;
+    let mut scene = scene();
+    ready_on_foot(&mut scene.engine, PLAYER, scene.now);
+    join(&mut scene.engine, SQUAD);
+    scene.ask_for_the_gun(true);
+    scene.run(500);
+    let bots = scene.engine.bot_registry.bots.clone();
+    joining(&mut scene.engine, JOINS);
+    // Nobody makes room for the newcomer.
+    let registry = &mut scene.engine.bot_registry;
+    registry.set_total_for_test(bots.len() + 6);
+    let slots = &mut registry.config.as_mut().unwrap().slots;
+    slots.resize(bots.len() + 6, slots[0].clone());
+    registry.bots = bots;
+    let joins = scene.actor(JOINS);
+    joins.emplacement_creation = None;
+    // Whoever is near the APC could want its gun, and no bot would take it.
+    let away = CharacterPosition {
+        x: 50.,
+        y: 3.,
+        z: 75.,
+    };
+    let origin = player_tracking::PositionOrigin::ServerSpawn;
+    joins.tracking.server_position(away, origin, 1);
+    assert_eq!(joins.ground_vehicle_batch, 0);
+    scene.seen.insert(JOINS, Default::default());
+    scene.turn_the_gun(700);
+    let old = scene.yaw();
+    scene.run(200);
+    scene.ask_for_the_gun(false);
+    scene.run(8000);
+    for bot in scene.engine.bot_registry.bots.values_mut() {
+        if bot.target.squad.team() == 1 {
+            bot.health = 0;
+        }
+    }
+    scene.run(3000);
+    assert_ne!(scene.yaw(), old);
+    assert!(!scene.actor(JOINS).pending_shared.is_empty());
+    // Its own updates, one between two ticks, until it has everything.
+    let batches = scene.engine.ground_vehicles.as_ref().unwrap().batch_count();
+    for sequence in 1..=20 {
+        let now = scene.now + 10;
+        let hello = empty_update(scene.engine.wire_profile, sequence, now as u32);
+        // As everything here is read before it is put into 2.12's encoding.
+        let dialect = scene.engine.v212.take();
+        let replies = client_packet(&mut scene.engine, JOINS, &hello, now);
+        scene.engine.v212 = dialect;
+        scene.read(replies);
+        scene.tick(|_, _| {});
+    }
+    let joins = scene.actor(JOINS);
+    assert_eq!(joins.ground_vehicle_batch, batches);
+    assert!(joins.emplacement_creation.is_some());
+    scene.compare(&[STAYS, JOINS], "joins");
+}
+
+/// Every vehicle there is room for moves at once, with all 32 clients in the
+/// match and nothing but the world's ticks to send what waits. The news of 16
+/// vehicles is all a reply holds for one client.
+#[test]
+fn sixteen_moving_vehicles_leave_the_queues_of_32_clients_short() {
+    const CLIENTS: u16 = 32;
+    const VEHICLES: usize = 16;
+    let (mut engine, _) = landing(&ROUND_IT);
+    let squads = [(1, 0), (2, 0), (ENEMIES, 1), (ENEMIES + 1, 1)];
+    let squads = squads.map(|(squad, team)| (squad, team, team + 1, ON_FOOT));
+    let mut catalog = spawns_with(&engine, 1, teams::INTERDICTION_GAME_TYPE, &squads);
+    catalog["match_profile"]["team_capacity"] = json!(64);
+    engine.spawn_catalog = Some(serde_json::from_value(catalog).unwrap());
+    engine.maximum_players = 128;
+    engine.per_recipient_reply_budget = true;
+    engine.world_tick_enabled = true;
+    engine.bot_registry.bots.clear();
+    let batches = engine.ground_vehicles.as_ref().unwrap().batch_count();
+    // The player who is there already is one of the first side.
+    for player in 1..CLIENTS {
+        let faction = if player < CLIENTS / 2 { 1 } else { 2 };
+        ready_on_foot_for(&mut engine, player, faction, START_MS);
+    }
+    let clients = engine.active.iter_mut().chain(engine.peers.values_mut());
+    for client in clients {
+        client.ground_vehicle_batch = batches;
+        client.emplacement_creation = Some(Vec::new());
+    }
+    clear(&mut engine);
+    let (mut longest, mut most) = (0, 0);
+    for tick in 0..200u64 {
+        let ms = START_MS + 50 * (tick + 1);
+        for vehicle in 0..VEHICLES {
+            // Each is news of its own; which vehicle it names is all the same.
+            let update = ground_vehicles::OwnerDynamics {
+                index: OURS,
+                position: Some(position([100. + vehicle as f32, 3., 100.])),
+                rotation_xyzw: Some([0., 0., 0., 1.]),
+                brake: Some(false),
+                throttle: Some(1.),
+                smoke_screen: None,
+            };
+            engine.show_vehicle(update, None, at(ms)).unwrap();
+        }
+        let sent = engine.drain_shared(Vec::new(), 1).unwrap();
+        let clients = engine.active.iter().chain(engine.peers.values());
+        assert_eq!(clients.clone().count(), usize::from(CLIENTS));
+        for client in clients {
+            assert!(!client.replication_backlogged, "{tick}");
+            assert!(client.shared_queue_limit >= 512);
+            longest = longest.max(client.pending_shared.len());
+            let player = client.reservation.player;
+            most = most.max(sent.iter().filter(|m| m.player_id == player).count());
+        }
+    }
+    assert_eq!((longest, most), (0, VEHICLES));
 }
