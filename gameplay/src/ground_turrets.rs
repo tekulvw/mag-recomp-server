@@ -98,6 +98,9 @@ impl PolicyKind {
     }
 }
 
+/// The last place on X and Z a position can name, and how far up or down Y goes.
+const LAST_INSIDE_M: f32 = 2048. - 1. / 32.;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Policy {
     kind: PolicyKind,
@@ -119,10 +122,12 @@ impl Policy {
             rotation_xyzw: vehicle.rotation,
         };
         let [x, y, z] = transform.rotate(self.local_position_xyz);
+        // The vehicle is inside the world; its gun can reach over the edge, where
+        // nobody can be.
         let position = CharacterPosition {
-            x: vehicle.position.x + x,
-            y: vehicle.position.y + y,
-            z: vehicle.position.z + z,
+            x: (vehicle.position.x + x).clamp(0., LAST_INSIDE_M),
+            y: (vehicle.position.y + y).clamp(-LAST_INSIDE_M, LAST_INSIDE_M),
+            z: (vehicle.position.z + z).clamp(0., LAST_INSIDE_M),
         };
         position.validate()?;
         Ok(position)

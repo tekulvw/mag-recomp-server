@@ -145,7 +145,7 @@ impl<W: Write> Engine<W> {
                 self.plan_acquisition_delivery(&setup, chain.arrival_token, key, now, requested);
             self.ground_runtime = previous;
             let Some(delivery) = (match planned {
-                Err("ground_exit_no_qualified_current_candidate") => {
+                Err(ground_seats::EXIT_BLOCKED) => {
                     audit.push(
                         json!({"op":"acquisition_delivery_deferred","objective":chain.arrival_token,
                         "vehicle":key.object_id(),"reason":"occupant_exit_clearance"}),

@@ -5,6 +5,7 @@ use crate::{
     bunker_seats::{
         ALTERNATE_INSERTION, EXIT_SEARCH_RADII_M, ExitWorld, chest, compass, occupied_by_body,
     },
+    ground_seats::EXIT_BLOCKED,
     replication::CharacterPosition,
     *,
 };
@@ -36,10 +37,9 @@ impl<W: Write> Engine<W> {
         vehicle: &ground_vehicles::Creation,
         actor: &Active,
     ) -> Result<QualifiedGroundExit, &'static str> {
-        const BLOCKED: &str = "ground_exit_no_qualified_current_candidate";
         let player = actor.reservation.player;
         match self.ground_exit(vehicle, player) {
-            Err(BLOCKED) => {}
+            Err(EXIT_BLOCKED) => {}
             exit => {
                 return exit.map(|exit| QualifiedGroundExit {
                     exit,
@@ -48,7 +48,7 @@ impl<W: Write> Engine<W> {
             }
         }
         let policy = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
-        let preferred = policy.exit(u32::MAX)?;
+        let preferred = policy.exit_unplaced(u32::MAX)?;
         // `ground_exit` has checked that this is the current map's scene.
         let world = self.exit_world(
             self.collision_world
@@ -92,7 +92,7 @@ impl<W: Write> Engine<W> {
             .map(|insertion| world.at_insertion(insertion, &occupied))
             .transpose()?
             .flatten()
-            .ok_or(BLOCKED)?;
+            .ok_or(EXIT_BLOCKED)?;
         Ok(QualifiedGroundExit {
             exit: vehicle_exit::BunkerExit {
                 position,

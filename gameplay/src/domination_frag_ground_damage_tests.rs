@@ -375,3 +375,6 @@ fn domination_frag_ground_keeps_terminal_when_helo_also_lacks_scene() {
             .completed
     );
 }
+
+#[path = "ground_vehicle_edge_tests.rs"]
+mod ground_vehicle_edge;
