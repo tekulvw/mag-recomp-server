@@ -168,7 +168,7 @@ fn a_truck_holds_four_defenders_and_no_attacker() {
     assert_eq!(gunner(&engine), Some(2));
 
     let vehicle = engine.current_ground_vehicle(TRUCK).unwrap();
-    assert!(engine.ground_occupancy_full(&vehicle));
+    assert!(engine.ground_occupancy_full(&vehicle, character_seats::Count::Everyone));
 }
 
 /// What `updates` tell a 2.12 client of the truck, in its own layout: the owner

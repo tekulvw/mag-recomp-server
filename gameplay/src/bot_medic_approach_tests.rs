@@ -62,11 +62,11 @@ fn world_with(
     engine
 }
 
-fn world(slots: &[(u8, u16, f32, f32)], medics: &[(f32, f32)]) -> Engine<Vec<u8>> {
+pub(crate) fn world(slots: &[(u8, u16, f32, f32)], medics: &[(f32, f32)]) -> Engine<Vec<u8>> {
     world_with(slots, medics, None)
 }
 
-fn down(engine: &mut Engine<Vec<u8>>, id: u16, now: Duration) {
+pub(crate) fn down(engine: &mut Engine<Vec<u8>>, id: u16, now: Duration) {
     let damage = replication::CharacterDamage {
         last_location_and_type: 0x13,
         health_quarter_points: 0,

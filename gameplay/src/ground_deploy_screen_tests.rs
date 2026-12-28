@@ -47,10 +47,10 @@ pub(crate) fn client_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now: u64) 
 
 /// The fields of one vehicle as a client holds them: the last value it was sent
 /// of each.
-#[derive(Default)]
-struct View(std::collections::BTreeMap<usize, Vec<u32>>);
+#[derive(Debug, Default)]
+pub(crate) struct View(pub(crate) std::collections::BTreeMap<usize, Vec<u32>>);
 impl View {
-    fn apply(&mut self, wire: &[u8], profile: wire_profile::WireProfile, vehicle: u16) {
+    pub(crate) fn apply(&mut self, wire: &[u8], profile: wire_profile::WireProfile, vehicle: u16) {
         if !ObjectUpdate::decode_with_profile(wire, profile).is_ok_and(|update| {
             [1 << 1, (1 << 1) | (1 << 3)].contains(&update.header.object_type_mask)
         }) {
@@ -65,10 +65,18 @@ impl View {
                     continue;
                 }
                 let widths: &[usize] = match field {
-                    0 | 27 => &[1],
+                    0 | 27 | 29 => &[1],
                     1 | 6 | 7 | 20 => &[16],
                     3 => &[32],
-                    4 | 5 | 19 => &[8],
+                    4 | 5 | 19 | 21 => &[8],
+                    8 => &[11],
+                    9 | 28 => &[10],
+                    // What the gun is, which goes with its owner.
+                    10 => {
+                        crate::seated_death::tests::inventory_version(&mut bits).unwrap();
+                        continue;
+                    }
+                    11 | 12 => &[24],
                     18 => &[8, 16, 32, 32, 32],
                     25 => &[16, 17, 16],
                     26 => &[11; 4],

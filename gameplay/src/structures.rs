@@ -424,6 +424,37 @@ impl IndexedHospital<'_> {
         })
     }
 
+    /// How far `position` is from the nearest mount point.
+    pub(crate) fn mount_distance(&self, position: replication::CharacterPosition) -> f32 {
+        self.mount_points
+            .iter()
+            .map(|at| {
+                let delta = [position.x - at[0], position.y - at[1], position.z - at[2]];
+                delta.iter().map(|d| d * d).sum::<f32>().sqrt()
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether some part of a body standing at `position`, not only its feet,
+    /// is within the authored radius of a mount point no higher above the feet
+    /// than that radius. A bot walks this close before it boards; a player may
+    /// board from farther away ([`Self::in_boarding_range`]).
+    pub(crate) fn body_at_mount_point(&self, position: replication::CharacterPosition) -> bool {
+        let body_height = crate::bot_physics::Body::default().height as f32;
+        self.mount_points
+            .iter()
+            .zip(self.mount_radii)
+            .any(|(at, radius)| {
+                let above_feet = at[1] - position.y;
+                let delta = [
+                    position.x - at[0],
+                    above_feet - above_feet.clamp(0., body_height),
+                    position.z - at[2],
+                ];
+                above_feet <= *radius && delta.iter().map(|d| d * d).sum::<f32>() <= radius * radius
+            })
+    }
+
     /// Whether a player with its feet at `position` may board from there: beside
     /// a mount point, no farther than its authored radius and
     /// [`BOARDING_MARGIN_M`], and at most [`MOUNT_ABOVE_FEET_M`] below it. With

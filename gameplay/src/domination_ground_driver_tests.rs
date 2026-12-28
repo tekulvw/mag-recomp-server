@@ -132,7 +132,11 @@ pub(crate) fn driver_engine(first_apc: u16) -> Engine<Vec<u8>> {
 }
 
 pub(crate) fn ready_on_foot(engine: &mut Engine<Vec<u8>>, player: u16, now: u64) {
-    reserve_faction(engine, player, 1);
+    ready_on_foot_for(engine, player, 1, now);
+}
+
+pub(crate) fn ready_on_foot_for(engine: &mut Engine<Vec<u8>>, player: u16, faction: u8, now: u64) {
+    reserve_faction(engine, player, faction);
     let actor = engine.active.as_mut().unwrap();
     ready(actor);
     actor.life = CharacterLife::Alive {
@@ -501,6 +505,122 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
     assert_eq!(engine.current_ground_vehicle(0).unwrap().position.x, 100.);
 }
 
+#[test]
+fn a_destroyed_apc_kills_the_bots_at_its_wheel_and_gun_and_its_passenger() {
+    use crate::{
+        acquisition_ground_effects::GroundFrame,
+        acquisition_ground_runtime::{Capabilities, Destruction},
+        acquisition_vehicle_waves::VehicleWaves,
+        domination_structural_world::{BlastCollision, SequenceCollisionState},
+    };
+
+    let mut engine = driver_engine(0);
+    let spawn_hash = engine
+        .spawn_catalog
+        .as_ref()
+        .unwrap()
+        .source_sha256()
+        .unwrap();
+    let rules = character_damage_rules::Rules::from_json(&json!({
+        "schema_version":1,"application_id":20231,"map_name":"synthetic_arena","game_type":2,
+        "friendly_fire_multiplier":0.5,"provenance":{"spawn_catalog_sha256":spawn_hash,"source":"synthetic"}
+    }).to_string()).unwrap();
+    engine = engine.with_character_damage_rules(rules).unwrap();
+    engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+    ready_on_foot(&mut engine, 0, 10);
+    crate::ground_turrets::tests::opt_in(&mut engine, 0);
+    let actor = engine.active.as_mut().unwrap();
+    let mut loadout = actor
+        .reservation
+        .character
+        .loadouts
+        .as_ref()
+        .unwrap()
+        .loadout(&engine.item_catalog, 0)
+        .unwrap();
+    loadout.inventories[0].slots[12] = Some(3);
+    actor.current_inventory_handle = Some(loadout.handle);
+    actor.spawned_loadout = Some(loadout.clone());
+    let bots = [(0, Some(5)), (1, None)].map(|(seat, shown)| {
+        crate::bot_ground_seats::tests::board(&mut engine, 0, seat, shown, 15)
+    });
+    for bot in bots {
+        let bot = engine.bot_registry.bots.get_mut(&bot).unwrap();
+        bot.target.loadout = loadout.clone();
+    }
+    ground_seat_event(&mut engine, true, 0x0100_0000, 2, 0, 20);
+    assert_eq!(engine.active.as_ref().unwrap().ground_seat.unwrap().seat, 2);
+
+    let mut ground = engine.ground_runtime.clone().unwrap();
+    let key = ground.get(0).unwrap().key;
+    // Isolate the destruction callback and occupants from unrelated blast targets.
+    ground
+        .configure(
+            key,
+            Capabilities {
+                destruction: Some(Destruction {
+                    damage: 0.,
+                    full_radius: 0.,
+                    half_radius: 0.,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    ground.apply_lethal(key, u32::MAX, true).unwrap();
+    let now = Duration::from_millis(30);
+    let mut waves = VehicleWaves::start(0, [100, 100]).unwrap();
+    let mut changes = std::collections::BTreeMap::new();
+    let mut native = engine.owned_acquisition_characters();
+    engine
+        .stage_ground_updates(
+            GroundFrame {
+                now,
+                dt: 0.,
+                waves: &mut waves,
+                policy: None,
+                filter_row: 0,
+                limits: Default::default(),
+                domination_blast: Some((
+                    BlastCollision {
+                        filter_rows: &[0; 32],
+                        limits: Default::default(),
+                        sequences: &SequenceCollisionState::default(),
+                        material_costs: &Default::default(),
+                        terrain_materials: None,
+                    },
+                    0.,
+                )),
+            },
+            &mut ground,
+            &mut native,
+            &mut changes,
+        )
+        .unwrap();
+    // The vehicle's own update follows the deaths, as in the tick.
+    let wire = engine
+        .encode_ground_changes(&ground, &changes, now)
+        .unwrap()
+        .unwrap();
+    engine.ground_runtime = Some(ground);
+    engine.revoke_stale_bot_ground_turrets();
+    engine.active.as_mut().unwrap().queue_shared(wire);
+    for bot in bots {
+        let bot = &engine.bot_registry.bots[&bot];
+        assert_eq!((bot.health, bot.seat), (0, None));
+    }
+    let actor = engine.active.as_ref().unwrap();
+    assert!(!actor.life.is_alive() && actor.ground_seat.is_none());
+    let apc = engine.ground_runtime.as_ref().unwrap().get(0).unwrap();
+    assert_eq!(apc.state, 5);
+    assert!(!apc.turret.as_ref().unwrap().has_grant());
+    let sight = crate::bot_ground_seats::tests::Sight::of(&engine);
+    for body in [0, bots[0], bots[1]] {
+        assert_eq!(sight.seat(0, body), None);
+    }
+    assert_eq!(sight.wheel_and_gun(0, 0), (Some(0x105), Some(u16::MAX)));
+}
+
 /// A client that has none of the creation list yet is sent the driver taking the
 /// APC and driving it off by the relays, and its loss and return as broadcasts.
 #[test]
@@ -564,7 +684,7 @@ fn a_joiner_does_not_keep_the_driver_or_the_place_of_an_apc_that_was_lost() {
 
 /// SYNTHETIC: APC 0 is the spawn point of squad 1 only; every other squad,
 /// including squad 0 where the first human lands, uses APC 1.
-fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
+pub(crate) fn squad_owned_apc_engine() -> Engine<Vec<u8>> {
     let mut engine = driver_engine(0);
     let mut spawn = domination_apc_spawn_json(0);
     spawn["active"]["default_spawn"] = json!(1);
@@ -667,7 +787,7 @@ fn an_apc_that_no_squad_spawns_at_seats_anyone_on_its_side() {
 
 /// One client packet through the whole request path, where shared packets are
 /// relayed to the other players.
-pub(super) fn client_packet(
+pub(crate) fn client_packet(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     wire: &[u8],
@@ -744,7 +864,7 @@ fn sent_212(updates: &[Vec<u8>]) -> (Vec<u32>, bool) {
 }
 
 /// A joiner on its first update, before any of its creation lists.
-pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
+pub(crate) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     reserve_faction(engine, player, 1);
     let joiner = engine.active.as_mut().unwrap();
     ready(joiner);
@@ -754,7 +874,7 @@ pub(super) fn joining(engine: &mut Engine<Vec<u8>>, player: u16) {
     };
 }
 
-pub(super) fn empty_update(
+pub(crate) fn empty_update(
     profile: wire_profile::WireProfile,
     sequence: u32,
     timestamp_ms: u32,
@@ -908,4 +1028,7 @@ fn every_packet_of_a_joiners_ground_vehicle_creation_stays_with_the_joiner() {
 }
 
 #[path = "vehicle_collision_tests.rs"]
-mod vehicle_collision;
+pub(crate) mod vehicle_collision;
+
+#[path = "vehicle_follow_tests.rs"]
+mod vehicle_follow;

@@ -2,7 +2,7 @@
 use crate::{
     acquisition_atomic::WorldKey,
     acquisition_volume_damage::{Target, TargetKey, TargetKind},
-    dynamic_collision::{Catalog, Pose, Snapshot},
+    dynamic_collision::{Catalog, Pose, Snapshot, geometry},
     *,
 };
 use serde::Deserialize;
@@ -144,6 +144,20 @@ impl Resources {
 }
 fn point(p: replication::CharacterPosition) -> [f64; 3] {
     [p.x.into(), p.y.into(), p.z.into()]
+}
+/// Whether the line from `from` to `to` comes within `reach` of `center`.
+fn passes_within(from: [f64; 3], to: [f64; 3], center: [f64; 3], reach: f64) -> bool {
+    let along = geometry::sub(to, from);
+    let beside = geometry::sub(center, from);
+    let length = geometry::dot(along, along);
+    let part = if length > 0. {
+        (geometry::dot(beside, along) / length).clamp(0., 1.)
+    } else {
+        0.
+    };
+    let off = geometry::sub(beside, geometry::scale(along, part));
+    // Rounding must not hide a body that is just touched.
+    geometry::dot(off, off).sqrt() <= reach + 0.01
 }
 pub(crate) fn vehicle_pose(v: &ground_vehicles::Creation) -> Pose {
     let transform = vehicle_exit::BunkerTransform {
@@ -458,26 +472,16 @@ impl<W: Write> Engine<W> {
                     team: v.team,
                 };
                 roster.push(target);
-                let template = resources.vehicle_template(v)?;
-                if self.unsent_ground(v.index) {
-                    // No client shows this vehicle: rostered without a body.
-                    rows.push(resources.catalog.instantiate_inactive_ground(
-                        template,
+                let pose = vehicle_pose(&current);
+                rows.push(match self.vehicle_body(resources, v, &runtime.body)? {
+                    Some(template) => resources
+                        .catalog
+                        .instantiate(template, target, pose, false)?,
+                    None => resources.catalog.instantiate_inactive_ground(
+                        resources.vehicle_template(v)?,
                         target,
-                        vehicle_pose(&current),
-                    )?);
-                    continue;
-                }
-                rows.push(match &runtime.body {
-                    acquisition_ground_runtime::Body::Inactive => resources
-                        .catalog
-                        .instantiate_inactive_ground(template, target, vehicle_pose(&current))?,
-                    acquisition_ground_runtime::Body::Operational => resources
-                        .catalog
-                        .instantiate(template, target, vehicle_pose(&current), false)?,
-                    acquisition_ground_runtime::Body::Hulk { template } => resources
-                        .catalog
-                        .instantiate(template, target, vehicle_pose(&current), false)?,
+                        pose,
+                    )?,
                 });
             }
         }
@@ -489,6 +493,97 @@ impl<W: Write> Engine<W> {
         } else {
             snapshot.bind_engine(&resources.origin)
         })
+    }
+    /// The template of the bodies vehicle `v` has now, if it has any.
+    fn vehicle_body<'a>(
+        &self,
+        resources: &'a Resources,
+        v: &ground_vehicles::Creation,
+        body: &'a acquisition_ground_runtime::Body,
+    ) -> Result<Option<&'a str>, &'static str> {
+        let whole = resources.vehicle_template(v)?;
+        Ok(match body {
+            // No client shows this vehicle: rostered without a body.
+            _ if self.unsent_ground(v.index) => None,
+            acquisition_ground_runtime::Body::Inactive => None,
+            acquisition_ground_runtime::Body::Operational => Some(whole),
+            acquisition_ground_runtime::Body::Hulk { template } => Some(template),
+        })
+    }
+
+    /// Whether a ground vehicle, or the hulk of one, is between `from` and `to`
+    /// now for a bullet: the bodies of [`Self::dynamic_collision_snapshot`] that
+    /// stop a rocket. Vehicle `except` is not looked at. `work` pays for it.
+    pub(crate) fn vehicle_between(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        except: Option<u16>,
+        work: &mut usize,
+    ) -> Result<bool, &'static str> {
+        let (Some(resources), Some(vehicles), Some(ground)) = (
+            &self.dynamic_body_resources,
+            &self.ground_vehicles,
+            &self.ground_runtime,
+        ) else {
+            return Ok(false);
+        };
+        let row = self
+            .bot_sight_structures()
+            .map_or(u32::MAX, |structures| structures.row);
+        let phantom = |root: &str| {
+            let contacts = self.projectile_contacts.as_ref();
+            contacts.is_some_and(|contacts| contacts.ground_phantom(root))
+        };
+        for v in vehicles.creations().filter(|v| Some(v.index) != except) {
+            *work = work.checked_sub(1).ok_or("body_query_budget")?;
+            let Some(runtime) = ground.get(v.index) else {
+                continue;
+            };
+            let Some(template) = self.vehicle_body(resources, v, &runtime.body)? else {
+                continue;
+            };
+            let reach = resources
+                .catalog
+                .reach(template)
+                .ok_or("missing_dynamic_body_template")?;
+            if !passes_within(from, to, point(runtime.pose.position), reach) {
+                continue;
+            }
+            let current = self
+                .current_ground_vehicle_in(v.index, ground)
+                .ok_or("dynamic_ground_authority_unavailable")?;
+            let target = Target {
+                key: TargetKey {
+                    id: u64::from(v.object_id()),
+                    generation: runtime.key.generation,
+                },
+                kind: TargetKind::GroundVehicle,
+                team: v.team,
+            };
+            let pose = vehicle_pose(&current);
+            let whole = resources
+                .catalog
+                .instantiate(template, target, pose, false)?;
+            for body in &whole.bodies {
+                *work = work.checked_sub(1).ok_or("body_query_budget")?;
+                if row & (1 << body.layer) == 0
+                    || phantom(&body.root)
+                    || !body.ray_is_near(from, to)
+                {
+                    continue;
+                }
+                let hit = body.ray_fraction(from, to, Default::default(), work);
+                match hit {
+                    Ok(Some(fraction)) if fraction < 1. => return Ok(true),
+                    Err("dynamic_collision_work_limit") => return Err("body_query_budget"),
+                    // Too close to its edge to say.
+                    Err(_) => return Ok(true),
+                    Ok(_) => {}
+                }
+            }
+        }
+        Ok(false)
     }
     /// The callback owner must check this while serializing actual authority,
     /// before record/install. The caller must also recheck external current filter

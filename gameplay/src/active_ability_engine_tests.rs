@@ -616,14 +616,22 @@ fn published_detection(engine: &Engine<Vec<u8>>, recipient: u16, target: u16) ->
             }
             let mut bits = replication::BitReader::with_profile(wire, engine.wire_profile);
             bits.position = engine.wire_profile.header_bits();
-            if bits.read(1).ok()? != 1
-                || bits.read(16).ok()? != u32::from(target)
-                || bits.read(10).ok()? != 0
-                || bits.read(1).ok()? != 1
-            {
-                return None;
+            // Rows of an index, field 10 and field 21.
+            while bits.read(1).ok()? == 1 {
+                let index = bits.read(16).ok()?;
+                if bits.read(10).ok()? != 0 || bits.read(1).ok()? != 1 {
+                    return None;
+                }
+                let detected = bits.read(1).ok()? != 0;
+                if index == u32::from(target) {
+                    return Some(detected);
+                }
+                if bits.read(10).ok()? != 0 || bits.read(1).ok()? != 1 {
+                    return None;
+                }
+                bits.read(1).ok()?;
             }
-            Some(bits.read(1).ok()? != 0)
+            None
         })
 }
 
@@ -685,6 +693,77 @@ fn defender_sensor_marks_verified_moving_target_and_publishes_expiry() {
         .queue_active_ability_state(Duration::from_millis(5023), 1)
         .unwrap();
     assert_eq!(published_detection(&engine, 0, 1), Some(false));
+}
+
+#[test]
+fn a_sensor_marks_a_seated_bot_like_a_seated_player_and_boarding_keeps_the_mark() {
+    use crate::{character_seats::tests, seated_death::SeatIdentity};
+    // Seated before the scan, then boarding after it, with the scan over.
+    for seated_at in [0, 100] {
+        let mut engine = configured();
+        add_ready(&mut engine, 0);
+        add_ready(&mut engine, 1);
+        let target = actor_mut(&mut engine, 1);
+        target.squad_catalog = std::sync::Arc::new(target.squad_catalog.for_squad(0).unwrap());
+        target.reservation.character.faction = 0;
+        target.nominations = 0;
+        // The world's third and last character, so the highest slot a scan
+        // has to visit.
+        let added = tests::add_bot(&mut engine, 0, 0);
+        let mut bot = engine.bot_registry.bots.remove(&added).unwrap();
+        bot.target.object_index = 2;
+        engine.bot_registry.bots.insert(2, bot);
+        let place = |engine: &mut Engine<Vec<u8>>, x, now| {
+            let position = replication::CharacterPosition { x, y: 3., z: 100. };
+            actor_mut(engine, 1).tracking.server_position(
+                position,
+                player_tracking::PositionOrigin::ServerSpawn,
+                now,
+            );
+            let bot = engine.bot_registry.bots.get_mut(&2).unwrap();
+            bot.target.runtime.as_mut().unwrap().position = position;
+        };
+        let sit = |engine: &mut Engine<Vec<u8>>| {
+            let actor = actor_mut(engine, 1);
+            (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(1));
+            assert!(actor.is_mounted());
+            let seat = SeatIdentity::Bunker {
+                index: Some(5),
+                seat: 2,
+            };
+            tests::sit(engine, 2, seat);
+        };
+        engine.match_started = true;
+        engine.reconcile_squad_leaders().unwrap();
+        assert!(activate(&mut engine, request(16, Ability::Sensor), 0, 20).ok);
+        assert_eq!(last_command(&engine)["decoded"]["accepted"], true);
+        let mut native = Default::default();
+        for (now, x, marked) in [
+            (21, 100., None),
+            (23, 101., Some(true)),
+            (100, 101., Some(true)),
+            (5100, 101., Some(false)),
+        ] {
+            place(&mut engine, x, now);
+            if seated_at == now || seated_at == 0 {
+                sit(&mut engine);
+            }
+            let next = prepare_effect_tick(&mut engine, &native, now).unwrap();
+            engine
+                .record_acquisition_character_effects(next, &mut native, 1)
+                .unwrap();
+            engine
+                .queue_active_ability_state(Duration::from_millis(now), 1)
+                .unwrap();
+            for target in [1, 2] {
+                assert_eq!(
+                    published_detection(&engine, 0, target),
+                    marked,
+                    "{target} at {now}, seated at {seated_at}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

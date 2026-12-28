@@ -8,7 +8,7 @@ pub(crate) fn delivery_fixture() -> Engine<Vec<u8>> {
 }
 
 /// `container` adds the synthetic roof over the first two Arrival triggers.
-fn delivery_fixture_with_container(container: bool) -> Engine<Vec<u8>> {
+pub(crate) fn delivery_fixture_with_container(container: bool) -> Engine<Vec<u8>> {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let path = std::env::temp_dir().join(format!(
         "mag-delivery-fixture-{}-{}.json",
@@ -987,4 +987,92 @@ fn without_the_dev_lever_an_escort_away_from_its_arrival_stays() {
         .tick_acquisition_objectives(Duration::from_millis(60_000), 3)
         .unwrap();
     assert_eq!(vehicle_state(&engine, 4), 2);
+}
+
+/// SYNTHETIC: bots at the wheel or in the back of an Escort that is let go of.
+#[test]
+fn a_delivered_escort_lets_its_bots_out_beside_its_players() {
+    use crate::bot_ground_seats::tests::{Sight, board};
+    let mut engine = delivery_fixture();
+    crate::ground_turrets::tests::opt_in(&mut engine, 4);
+    // The player drives; one bot is at the gun.
+    let gunner = board(&mut engine, 4, 1, None, 3250);
+    position(&mut engine, 1000., 1040.);
+    engine
+        .carry_occupants(4, Duration::from_millis(3260))
+        .unwrap();
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    assert_eq!(vehicle.state, 8);
+    assert!(!vehicle.turret.as_ref().unwrap().has_grant());
+    let driver = engine.active.as_ref().unwrap();
+    assert!(driver.ground_seat.is_none());
+    let driver_at = driver.tracking.sample.unwrap().position;
+    let bot = &engine.bot_registry.bots[&gunner];
+    assert_eq!(bot.seat, None);
+    assert!(bot.health > 0 && !bot.held_still());
+    let bot_at = bot.target.runtime.unwrap().position;
+    assert!(!ground_exits::overlaps(driver_at, bot_at));
+    for at in [driver_at, bot_at] {
+        assert!((at.y - 2.).abs() < 0.2 && (at.x - 1000.).abs() >= 1.5);
+    }
+    let sight = Sight::of(&engine);
+    assert_eq!((sight.seat(0, 0), sight.seat(0, gunner)), (None, None));
+    assert_eq!(sight.place(0, gunner), bot_at);
+    assert_eq!(sight.wheel_and_gun(0, 4), (Some(0x105), Some(u16::MAX)));
+    let row = crate::bot_seats::tests::records(&engine, "bot_seat").pop();
+    // The delivery's own record carries it, so that both are written or neither.
+    assert_eq!(row.unwrap()["reason"], "test");
+    let tick = crate::bot_seats::tests::records(&engine, "acquisition_objective_tick");
+    let told = tick.last().unwrap().to_string();
+    assert_eq!(told.matches("vehicle_let_everyone_out").count(), 1);
+}
+
+#[test]
+fn a_bot_at_the_wheel_delivers_once_and_gets_out() {
+    use crate::bot_ground_seats::tests::{Sight, board};
+    let mut engine = delivery_fixture();
+    engine.active.as_mut().unwrap().ground_seat = None;
+    let driver = board(&mut engine, 4, 0, Some(2), 3250);
+    position(&mut engine, 1000., 1040.);
+    let before = engine.acquisition_round.as_ref().unwrap().points();
+    for step in 0..5u64 {
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(3300 + 100 * step), 3 + step)
+            .unwrap();
+    }
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    assert_eq!(vehicle.state, 8);
+    let points = engine.acquisition_round.as_ref().unwrap().points();
+    assert_eq!(points, [before[0], before[1] - 600]);
+    assert!(engine.bot_driver(4).is_none());
+    let bot = &engine.bot_registry.bots[&driver];
+    assert!(bot.health > 0 && bot.seat.is_none());
+    let sight = Sight::of(&engine);
+    assert_eq!(sight.seat(0, driver), None);
+    assert_eq!(sight.wheel_and_gun(0, 4).0, Some(0x105));
+}
+
+#[test]
+fn a_delivery_that_is_not_recorded_leaves_the_bots_aboard() {
+    use crate::bot_ground_seats::tests::board;
+    let mut engine = delivery_fixture();
+    crate::ground_turrets::tests::opt_in(&mut engine, 4);
+    let gunner = board(&mut engine, 4, 1, None, 3250);
+    position(&mut engine, 1000., 1040.);
+    let (seat, ground) = (
+        engine.bot_registry.bots[&gunner].seat,
+        engine.ground_runtime.clone(),
+    );
+    engine.max_log = engine.written;
+    assert_eq!(
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+            .err(),
+        Some("log_limit_reached")
+    );
+    assert_eq!(engine.bot_registry.bots[&gunner].seat, seat);
+    assert_eq!(engine.ground_runtime, ground);
 }

@@ -150,8 +150,29 @@ impl<W: Write> Engine<W> {
         reason: &'static str,
         now: Duration,
     ) -> Value {
+        let receipt = self.medic_approach_receipt(id, reason, now);
+        self.leave_medic_approach(id, now);
+        receipt
+    }
+
+    /// The record of bot `id`'s approach ending now.
+    pub(crate) fn medic_approach_receipt(
+        &self,
+        id: u16,
+        reason: &'static str,
+        now: Duration,
+    ) -> Value {
+        let approach = self.bot_registry.bots[&id].medic_approach;
+        json!({"op":"bot_medic_approach_ended","timestamp_ms":now.as_millis() as u64,
+            "object_index":id,"reason":reason,
+            "patient":approach.map(|a| a.patient.audit()),
+            "approach_ms":approach.map(|a| now.saturating_sub(a.since).as_millis() as u64)})
+    }
+
+    /// As [`Self::end_medic_approach`], without the record.
+    pub(crate) fn leave_medic_approach(&mut self, id: u16, now: Duration) {
         let bot = self.bot_registry.bots.get_mut(&id).unwrap();
-        let approach = bot.medic_approach.take();
+        bot.medic_approach = None;
         if bot.health > 0 {
             bot.target.pending_move = None;
             if let Some(r) = bot.target.runtime.as_mut()
@@ -163,10 +184,6 @@ impl<W: Write> Engine<W> {
             // the route there is planned again.
             bot.task.resume_after_supply(now);
         }
-        json!({"op":"bot_medic_approach_ended","timestamp_ms":now.as_millis() as u64,
-            "object_index":id,"reason":reason,
-            "patient":approach.map(|a| a.patient.audit()),
-            "approach_ms":approach.map(|a| now.saturating_sub(a.since).as_millis() as u64)})
     }
 
     /// Release, assign and advance medic approaches. `busy` holds the bots
@@ -276,7 +293,7 @@ impl<W: Write> Engine<W> {
                         && r.physics_motion.is_some_and(|m| m.grounded)
                         && !r.navmesh_state.on_player
                         && !bot.has_supply_action()
-                        && !bot.dev_held
+                        && !bot.on_crew_duty()
                         && !bot.drop_committed
                         && bot.drop_permit.is_none()
                         && bot.drop_waiting.is_none()
@@ -448,4 +465,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "bot_medic_approach_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -1885,12 +1885,12 @@ impl<W: Write> Engine<W> {
         )
     }
 
-    /// Living registry bots as objective actors.
+    /// Living registry bots on foot as objective actors.
     pub(crate) fn domination_bot_actors(&self) -> Vec<(u16, ObjectiveActor)> {
         self.bot_registry
             .bots
             .iter()
-            .filter(|(_, bot)| bot.health > 0)
+            .filter(|(_, bot)| bot.health > 0 && !bot.seated())
             .filter_map(|(&id, bot)| {
                 let r = bot.target.runtime?;
                 Some((
@@ -2342,6 +2342,7 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             if bot.health == 0
+                || bot.seated()
                 || now < bot.task.repair_next_at
                 || !matches!(r.phase, crate::development_target::BotPhase::Complete)
                 || !r.physics_motion.is_some_and(|m| m.grounded)

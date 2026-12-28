@@ -171,6 +171,10 @@ pub struct Vehicle {
     driver_previous_position: Option<(CharacterPosition, u64)>,
     driver_position_credit_m: f64,
     pub(crate) driver_controls: DriverControls,
+    /// The player who has the wheel, or had it last.
+    drive: Option<Drive>,
+    /// How far players and bots have driven it since it appeared.
+    driven_m: f64,
     pub(crate) turret: Option<crate::hospital_turrets::Runtime>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -180,7 +184,74 @@ pub(crate) struct DriverControls {
     pub smoke_screen: Option<bool>,
 }
 
+/// A player who has gone this far with the throttle pressed has driven.
+const DRIVEN_M: f64 = 3.;
+/// Less of the throttle than this is no hand on it.
+const PRESSED: f32 = 0.1;
+/// A throttle the client has not spoken of counts only from this speed on (m/s).
+/// In the lab an APC nobody drove rolled at 0.9 m/s.
+const NO_ROLLING_MPS: f64 = 2.;
+/// Reports come every 50 ms. Two that arrive closer together say nothing of the
+/// speed.
+const REPORTS_EVERY_S: f64 = 0.05;
+
+/// What a player has done with the vehicle since they got its wheel.
+///
+/// A client reports the throttle when it is not as it was told last. Until it
+/// does, that is what it has: whoever takes a vehicle from a bot and drives on
+/// never reports it, and whoever doesn't says so in the first report. Sitting
+/// at the wheel, rolling and being pushed is no driving.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Drive {
+    since_ms: u64,
+    /// The throttle its client was told last before.
+    told: Option<f32>,
+    reported: Option<f32>,
+    /// It has said where the vehicle is. What lies between that and where the
+    /// server had it is no way it went.
+    placed: bool,
+    /// How far it went with the throttle pressed.
+    metres: f64,
+}
+
+impl Drive {
+    /// It has gone so far in this time. Returns how much of that it was driven.
+    fn goes(&mut self, metres: f64, seconds: f64) -> f64 {
+        if !std::mem::replace(&mut self.placed, true) {
+            return 0.;
+        }
+        let pressed = |throttle: Option<f32>| throttle.is_some_and(|by| by.abs() >= PRESSED);
+        let fast = metres >= NO_ROLLING_MPS * seconds.max(REPORTS_EVERY_S);
+        if pressed(self.reported) || self.reported.is_none() && fast && pressed(self.told) {
+            self.metres += metres;
+            metres
+        } else {
+            0.
+        }
+    }
+}
+
 impl Vehicle {
+    /// Since when the last player at the wheel has had it.
+    pub(crate) fn wheel_taken_ms(&self) -> Option<u64> {
+        self.drive.map(|drive| drive.since_ms)
+    }
+
+    /// Whether the last player at the wheel has really driven the vehicle.
+    pub(crate) fn was_driven(&self) -> bool {
+        self.drive.is_some_and(|drive| drive.metres >= DRIVEN_M)
+    }
+
+    /// How far it has been driven since it appeared, for [`Self::driven_since`].
+    pub(crate) fn driven_m(&self) -> f64 {
+        self.driven_m
+    }
+
+    /// Whether somebody has really driven it since it had been driven this far.
+    pub(crate) fn driven_since(&self, metres: f64) -> bool {
+        self.driven_m - metres >= DRIVEN_M
+    }
+
     pub(crate) fn health_hp(&self) -> f32 {
         self.health_hp
     }
@@ -297,6 +368,12 @@ impl Runtime {
         runtime
     }
 
+    /// The vehicle of an Escort's fixture as one that leaves a hulk behind.
+    #[cfg(test)]
+    pub(crate) fn as_motor_pool(&mut self, index: u16) {
+        self.vehicles.get_mut(&index).unwrap().source_spawn_type = Some(7);
+    }
+
     /// Explicit bindings are useful for a source adapter or synthetic fixtures;
     /// this constructor does not qualify arbitrary caller data as native proof.
     pub fn from_creation(
@@ -369,6 +446,8 @@ impl Runtime {
             driver_previous_position: None,
             driver_position_credit_m: 0.,
             driver_controls: DriverControls::default(),
+            drive: None,
+            driven_m: 0.,
             turret: None,
         };
         self.initial.insert(creation.index, vehicle.clone());
@@ -465,8 +544,33 @@ impl Runtime {
             vehicle.driver_position_at_ms = Some(now_ms);
             vehicle.driver_previous_position = None;
             vehicle.driver_position_credit_m = 1. / 16.;
+            vehicle.drive = Some(Drive {
+                since_ms: now_ms,
+                told: vehicle.driver_controls.throttle,
+                reported: None,
+                placed: false,
+                metres: 0.,
+            });
             Ok(())
         })
+    }
+
+    /// The client of the player who has just got the wheel was told this of the
+    /// throttle last.
+    pub(crate) fn driver_was_told(&mut self, index: u16, throttle: Option<f32>) {
+        let vehicle = self.vehicles.get_mut(&index);
+        if let Some(drive) = vehicle.and_then(|vehicle| vehicle.drive.as_mut()) {
+            drive.told = throttle;
+        }
+    }
+
+    /// The client of the player at the wheel has reported this throttle together
+    /// with something that was refused.
+    pub(crate) fn driver_reported(&mut self, index: u16, throttle: f32) {
+        let vehicle = self.vehicles.get_mut(&index);
+        if let Some(drive) = vehicle.and_then(|vehicle| vehicle.drive.as_mut()) {
+            drive.reported = Some(throttle);
+        }
     }
 
     /// Validate bounds before applying a sparse report to an isolated candidate.
@@ -481,6 +585,9 @@ impl Runtime {
         self.mutate(key, |vehicle| {
             if vehicle.state != 2 || vehicle.is_dead() || vehicle.body != Body::Operational {
                 return Err("ground_vehicle_not_operational");
+            }
+            if let Some(drive) = &mut vehicle.drive {
+                drive.reported = report.throttle.or(drive.reported);
             }
             if let Some(position) = report.position {
                 let elapsed = now_ms
@@ -509,6 +616,9 @@ impl Runtime {
                     return Err("ground_vehicle_owner_pose_out_of_range");
                 }
                 vehicle.driver_position_credit_m = (credit - squared.sqrt()).max(0.);
+                if let Some(drive) = &mut vehicle.drive {
+                    vehicle.driven_m += drive.goes(squared.sqrt(), elapsed as f64 / 1000.);
+                }
                 vehicle.driver_previous_position =
                     vehicle.driver_position_at_ms.map(|at| (previous, at));
                 vehicle.pose.position = position;
@@ -535,6 +645,38 @@ impl Runtime {
             if let Some(smoke_screen) = report.smoke_screen {
                 vehicle.driver_controls.smoke_screen = Some(smoke_screen);
             }
+            Ok(())
+        })
+    }
+
+    /// Moves a vehicle the server drives for a bot. Unlike a client's report it
+    /// is no request: it spends none of a client's movement credit and is not
+    /// bounded by one. The last two poses stay known, so whoever meets the
+    /// vehicle meets it at its real speed ([`Vehicle::driver_motion`]); call it
+    /// for a standing vehicle too.
+    pub(crate) fn drive(
+        &mut self,
+        key: Key,
+        pose: Pose,
+        throttle: f32,
+        brake: bool,
+        now_ms: u64,
+    ) -> Result<(), &'static str> {
+        pose.validate()?;
+        self.mutate(key, |vehicle| {
+            if vehicle.state != 2 || vehicle.is_dead() || vehicle.body != Body::Operational {
+                return Err("ground_vehicle_not_operational");
+            }
+            vehicle.driver_previous_position = vehicle
+                .driver_position_at_ms
+                .map(|at| (vehicle.pose.position, at));
+            vehicle.driver_position_at_ms = Some(now_ms);
+            let [from, to] = [vehicle.pose, pose].map(|pose| pose.position);
+            let way = [to.x - from.x, to.y - from.y, to.z - from.z].map(f64::from);
+            vehicle.driven_m += way[0].hypot(way[1]).hypot(way[2]);
+            vehicle.pose = pose;
+            vehicle.driver_controls.throttle = Some(throttle);
+            vehicle.driver_controls.brake = Some(brake);
             Ok(())
         })
     }
@@ -608,6 +750,8 @@ impl Runtime {
                 v.driver_previous_position = None;
                 v.driver_position_credit_m = 0.;
                 v.driver_controls = DriverControls::default();
+                v.drive = None;
+                v.driven_m = 0.;
                 events.push(v.event(Effect::ForcePosition(v.pose.position)));
                 events.push(v.event(Effect::ForceRotation(v.pose.rotation)));
                 if !initial {
@@ -729,6 +873,8 @@ impl Runtime {
         candidate.driver_previous_position = original.driver_previous_position;
         candidate.driver_position_credit_m = original.driver_position_credit_m;
         candidate.driver_controls = original.driver_controls;
+        candidate.drive = original.drive;
+        candidate.driven_m = original.driven_m;
     }
 
     pub(crate) fn apply_explosion_damage(

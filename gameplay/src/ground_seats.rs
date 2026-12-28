@@ -1,5 +1,5 @@
 //! Source-bound ground seating. All model seats and exit offsets are external.
-use crate::*;
+use crate::{character_seats::Count, seated_death::SeatIdentity, *};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PassengerSeat {
@@ -53,12 +53,10 @@ impl<W: Write> Engine<W> {
             || !self.ground_vehicle_creation_complete(actor.ground_vehicle_batch)
             || self.current_ground_vehicle(seat.vehicle_index).is_none()
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == actor.reservation.world
-                        && other.ground_seat == Some(seat)
+                    other.world == actor.reservation.world
+                        && other.seat == SeatIdentity::Ground(seat)
                 })
                 .count()
                 != 1
@@ -123,23 +121,25 @@ impl<W: Write> Engine<W> {
     ) -> Result<vehicle_exit::BunkerExit, &'static str> {
         let exit = vehicle.exit_policy().ok_or("ground_exit_policy_required")?;
         let mut selected = exit.exit_unplaced(u32::MAX)?;
-        if self.ground_driver_seat(vehicle.index).is_none() {
+        // Existing stationary offsets only identify model candidates. At an
+        // Escort's current pose, independently ground and qualify each one.
+        let world = self.collision_world.as_ref().filter(|scene| {
+            scene.stats().triangles != 0
+                && self
+                    .spawn_catalog
+                    .as_ref()
+                    .is_some_and(|spawn| spawn.map_name() == scene.metadata().map_name)
+        });
+        // Nobody drives this one, so its authored exit serves until bots have
+        // sat in vehicles: they may stand there, or leave with others. Without
+        // the map's geometry it still does: nobody is kept in.
+        if self.ground_driver_seat(vehicle.index).is_none()
+            && (world.is_none() || !self.bot_registry.ground_seats_used)
+        {
             let inside = selected.position.validate();
             return inside.map(|()| selected).map_err(|_| EXIT_BLOCKED);
         }
-        // Existing stationary offsets only identify model candidates. At an
-        // Escort's current pose, independently ground and qualify each one.
-        let world = self
-            .collision_world
-            .as_ref()
-            .filter(|scene| {
-                scene.stats().triangles != 0
-                    && self
-                        .spawn_catalog
-                        .as_ref()
-                        .is_some_and(|spawn| spawn.map_name() == scene.metadata().map_name)
-            })
-            .ok_or("ground_exit_current_geometry_required")?;
+        let world = world.ok_or("ground_exit_current_geometry_required")?;
         let dynamic = self
             .dynamic_body_resources
             .as_ref()
@@ -191,11 +191,10 @@ impl<W: Write> Engine<W> {
             if !(0. ..=0.2).contains(&(y_wire - wire_floor.position[1])) {
                 continue;
             }
-            if reserved.iter().any(|other| {
-                (other.x - grounded.x).abs() < 2. * character_half_extents[0] as f32
-                    && (other.y - grounded.y).abs() < 2. * character_half_extents[1] as f32
-                    && (other.z - grounded.z).abs() < 2. * character_half_extents[2] as f32
-            }) {
+            if reserved
+                .iter()
+                .any(|other| ground_exits::overlaps(*other, grounded))
+            {
                 continue;
             }
             let centre = [x_wire, y_wire + character_half_extents[1], z_wire];
@@ -224,14 +223,14 @@ impl<W: Write> Engine<W> {
                     .iter()
                     .filter(|body| body.target.key.id != actor)
                 {
-                    if dynamic_collision::geometry::penetrates(
+                    if self.touching_is_occupied(dynamic_collision::geometry::penetrates(
                         &upright,
                         dynamic_collision::Pose::at(centre),
                         &body.shape,
                         body.pose,
                         limits,
                         &mut dynamic_budget,
-                    )? {
+                    ))? {
                         occupied = true;
                         break;
                     }
@@ -247,18 +246,29 @@ impl<W: Write> Engine<W> {
         Err(EXIT_BLOCKED)
     }
 
-    pub(crate) fn ground_occupancy_full(&self, vehicle: &ground_vehicles::Creation) -> bool {
+    pub(crate) fn ground_occupancy_full(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+        count: Count,
+    ) -> bool {
         let occupants = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor
-                    .ground_seat
-                    .is_some_and(|seat| seat.vehicle_index == vehicle.index)
-            })
+            .ground_occupants(vehicle.index, count)
+            .filter(|holder| !holder.unseen)
             .count();
         occupants >= usize::from(vehicle.maximum_occupancy.unwrap_or(1))
+    }
+
+    /// The squads whose spawn points include `vehicle`.
+    pub(crate) fn ground_vehicle_squads(
+        &self,
+        vehicle: &ground_vehicles::Creation,
+    ) -> std::collections::BTreeSet<u16> {
+        self.spawn_catalog
+            .iter()
+            .flat_map(|spawns| &spawns.map_pool().squads)
+            .filter(|squad| squad.available.contains(&vehicle.spawn_point_index))
+            .map(|squad| squad.index)
+            .collect()
     }
 
     /// A vehicle that is a squad's spawn point holds eight seats for every
@@ -271,35 +281,23 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &ground_vehicles::Creation,
         actor: &Active,
+        count: Count,
     ) -> bool {
         const SEATS_PER_SQUAD: usize = 8;
-        let (Some(cap), Some(spawns)) = (vehicle.maximum_occupancy, self.spawn_catalog.as_ref())
-        else {
+        let Some(cap) = vehicle.maximum_occupancy else {
             return false;
         };
-        let squads: std::collections::BTreeSet<u16> = spawns
-            .map_pool()
-            .squads
-            .iter()
-            .filter(|squad| squad.available.contains(&vehicle.spawn_point_index))
-            .map(|squad| squad.index)
-            .collect();
+        let squads = self.ground_vehicle_squads(vehicle);
         if squads.is_empty() || squads.contains(&actor.squad_catalog.squad_index()) {
             return false;
         }
         let occupants: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|other| {
-                other
-                    .ground_seat
-                    .is_some_and(|seat| seat.vehicle_index == vehicle.index)
-            })
+            .ground_occupants(vehicle.index, count)
+            .filter(|holder| !holder.unseen)
             .collect();
         let squad_occupants = occupants
             .iter()
-            .filter(|other| squads.contains(&other.squad_catalog.squad_index()))
+            .filter(|other| squads.contains(&other.squad))
             .count();
         let free = usize::from(cap).saturating_sub(occupants.len());
         let held = (SEATS_PER_SQUAD * squads.len()).saturating_sub(squad_occupants);
@@ -337,10 +335,8 @@ impl<W: Write> Engine<W> {
                 vehicle_index,
                 seat,
             };
-            self.peers
-                .values()
-                .chain(self.active.iter())
-                .any(|other| other.ground_seat == Some(seat))
+            self.seat_holders()
+                .any(|other| other.seat == SeatIdentity::Ground(seat))
         };
         seats.iter().copied().filter(|seat| !taken(*seat)).min()
     }
@@ -349,21 +345,19 @@ impl<W: Write> Engine<W> {
         &self,
         vehicle: &ground_vehicles::Creation,
     ) -> Option<PassengerSeat> {
-        let occupants: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter_map(|actor| actor.ground_seat)
-            .filter(|seat| seat.vehicle_index == vehicle.index)
-            .collect();
-        if occupants.len() >= usize::from(vehicle.maximum_occupancy?) {
+        vehicle.maximum_occupancy?;
+        if self.ground_occupancy_full(vehicle, Count::Everyone) {
             return None;
         }
+        let occupants: Vec<u8> = self
+            .ground_occupants(vehicle.index, Count::Everyone)
+            .map(|holder| holder.seat.number())
+            .collect();
         vehicle
             .passenger_seats
             .iter()
             .copied()
-            .filter(|seat| !occupants.iter().any(|used| used.seat == *seat))
+            .filter(|seat| !occupants.contains(seat))
             .max()
             .map(|seat| PassengerSeat {
                 vehicle_index: vehicle.index,

@@ -194,7 +194,12 @@ fn stage_ground_dynamics<W: Write>(
         .clone()
         .ok_or("ground_vehicle_runtime_required")?;
     let now_ms = ctx.now.as_millis() as u64;
-    runtime.apply_driver_dynamics(report, driver, now_ms)?;
+    if let Err(code) = runtime.apply_driver_dynamics(report, driver, now_ms) {
+        // The client won't say it again. The rest changes nothing.
+        let throttle = report.throttle.filter(|by| by.abs() <= 1.);
+        plan.refused_ground_throttle = throttle.map(|by| (report.index, by));
+        return Err(code);
+    }
     let relay = report.encode_relay(ctx.engine.wire_profile, now_ms as u32)?;
     plan.ground_runtime = Some(runtime);
     plan.ground_dynamics_relay = Some((report.index, relay));
@@ -1163,6 +1168,30 @@ fn plan_grenade_blasts<W: Write>(
     Ok(grenade_queue)
 }
 
+/// Whether the wave a queued character waits for has come and its life can
+/// start with the owner's update of header `h`: its own, and not one that asks
+/// for a resend.
+pub(super) fn respawn_due<W: Write>(
+    engine: &Engine<W>,
+    active: &Active,
+    h: replication::UpdateHeader,
+    now: Duration,
+    history_available: bool,
+) -> bool {
+    h.client_index == 0
+        && h.nak_sequence == 0
+        && active.ready_for_updates
+        && active.entered_game
+        && active
+            .pending_spawn_deadline
+            .is_some_and(|deadline| now >= deadline)
+        && update_actions::respawn_point(engine, active).is_some()
+        && engine.actor_matches_team(active)
+        && active.life.next_generation().is_some()
+        && engine.match_started
+        && history_available
+}
+
 /// Choose the next reply in the established priority order. Objective bootstrap
 /// can carry multiple reliable packets in one reply.
 fn plan_update_reply<W: Write>(
@@ -1180,16 +1209,7 @@ fn plan_update_reply<W: Write>(
     // refresh. Spawning re-arms the clear and assignment for the new life,
     // so deferring them loses no order, while answering them first can hold
     // the wave indefinitely whenever orders keep changing.
-    let respawn_due = active.ready_for_updates
-        && active.entered_game
-        && active
-            .pending_spawn_deadline
-            .is_some_and(|deadline| now >= deadline)
-        && update_actions::respawn_point(ctx.engine, active).is_some()
-        && ctx.engine.actor_matches_team(active)
-        && active.life.next_generation().is_some()
-        && ctx.engine.match_started
-        && history_available;
+    let respawn_due = respawn_due(ctx.engine, active, h, now, history_available);
     if h.client_index != 0 {
         plan.rejection = Some("replication_client_mismatch");
     } else if plan.rejection.is_some() || !body_supported {

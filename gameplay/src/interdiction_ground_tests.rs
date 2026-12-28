@@ -177,6 +177,10 @@ fn inputs_from(world: &World, edit: impl FnOnce(&mut Value)) -> Inputs {
         "interdiction_config":config,"collision_world":collision,
         "collision_filter_rows":world.write("rows.json", json!(rows)),
         "ground_vehicles":world.write("ground.json", ground.clone()),
+        "character_damage_rules":world.write("character-damage.json", json!({
+            "schema_version":1,"application_id":20231,"map_name":MAP,
+            "game_type":crate::teams::INTERDICTION_GAME_TYPE,"friendly_fire_multiplier":0.5,
+            "provenance":{"source":"synthetic","spawn_catalog_sha256":spawn_sha}})),
         "interdiction_ground":world.write("interdiction-ground.json", rules.clone())});
     Inputs { row, ground, rules }
 }
@@ -279,6 +283,17 @@ fn a_profile_opts_in_with_its_vehicles_and_their_rules_together() {
             "{field}"
         );
     }
+    // Without them, an APC destroyed with somebody aboard would fail every tick
+    // from then on.
+    let mut without = row.clone();
+    without
+        .as_object_mut()
+        .unwrap()
+        .remove("character_damage_rules");
+    assert_eq!(
+        registry(&world, without).err().unwrap(),
+        "interdiction_ground_requires_character_damage_rules"
+    );
     for (field, value, code) in [
         (
             "team_interval_ms",
@@ -410,6 +425,47 @@ fn a_destroyed_apc_blasts_wrecks_and_returns_with_its_teams_wave() {
     assert_eq!((after.state, after.health_quarter_points), (2, 800));
     assert_eq!(now.saturating_sub(100) % 20_000, 0, "{now}");
     assert!(!records(&engine, "interdiction_ground_update").is_empty());
+}
+
+/// Whoever is aboard dies with it, a player or a bot, and the world goes on.
+#[test]
+fn an_apc_destroyed_with_a_player_and_a_bot_aboard_kills_both() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    let bot = crate::character_seats::tests::add_bot(&mut engine, 16, 1);
+    let worn = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find_map(|actor| actor.spawned_loadout.clone());
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .target
+        .loadout = worn.unwrap();
+    let key = apc(&engine, 1).key;
+    let seat = |seat| crate::ground_seats::PassengerSeat {
+        vehicle_index: key.index,
+        seat,
+    };
+    engine
+        .seat_bot_in_vehicle(bot, seat(6), None, "test", at(1000), 1)
+        .unwrap();
+    let mut people = engine.active.iter_mut().chain(engine.peers.values_mut());
+    let rider = people.find(|actor| actor.reservation.player == 1).unwrap();
+    rider.ground_seat = Some(seat(5));
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground
+        .apply_explosion_damage(key, 500., 0x0380_0000)
+        .unwrap();
+    run(&mut engine, 1100, 3000);
+    assert_ne!(apc(&engine, 1).state, 2);
+    assert_eq!(health(&engine, 1).unwrap_or(0), 0);
+    let bot = &engine.bot_registry.bots[&bot];
+    assert_eq!((bot.health, bot.seat), (0, None));
 }
 
 /// Interdiction's reinforcement wave: team 1's APC, destroyed and due again.

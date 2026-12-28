@@ -70,6 +70,8 @@ unsafe extern "C" {
         nodes: *mut c_int,
         stages: *mut c_int,
         options: c_int,
+        longest: f32,
+        looked: *mut c_int,
     ) -> c_int;
     pub fn mag_nav_polys_in_box(
         handle: *mut std::ffi::c_void,

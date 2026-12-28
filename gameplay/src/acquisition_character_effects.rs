@@ -124,6 +124,9 @@ pub struct Plan {
     notice: Option<death_notifications::CharacterEffectNotice>,
     audit: Value,
     clear_healing: bool,
+    /// The victim dies with the vehicle it sits in, whose own update tells
+    /// everyone who owns it afterwards.
+    vehicle_death: bool,
 }
 impl Plan {
     pub fn outcome(&self) -> Outcome {
@@ -235,7 +238,7 @@ impl<W: Write> Engine<W> {
                 downed: bot.downed.is_some(),
             },
             last_damage: damage_identity(bot.damage),
-            mounted: false,
+            mounted: bot.seated(),
         })
     }
 
@@ -536,6 +539,7 @@ impl<W: Write> Engine<W> {
             notice: None,
             audit: Value::Null,
             clear_healing: false,
+            vehicle_death: matches!(request, Request::VehicleDeathOccupant { .. }),
         };
         // OnCharacterHit precedes the native dead/protection guards. Preserve
         // every pair in the caller's outer audit, including ignored duplicates.
@@ -777,16 +781,26 @@ impl<W: Write> Engine<W> {
                         .retain(|hit| hit.target_character_id != plan.target.character_id);
                 }
             } else {
-                self.commit_planned_bot_damage(
-                    plan.target.character_id as u16,
-                    plan.target.generation,
-                    damage,
-                    match plan.life {
-                        Some(CharacterLife::Incapacitated { downed, .. }) => Some(downed),
-                        _ => None,
-                    },
-                    plan.now,
-                )?;
+                let bot = plan.target.character_id as u16;
+                let downed = match plan.life {
+                    Some(CharacterLife::Incapacitated { downed, .. }) => Some(downed),
+                    _ => None,
+                };
+                if plan.vehicle_death {
+                    self.install_bot_damage(bot, plan.target.generation, damage, downed, plan.now)?;
+                    if damage.health_quarter_points == 0 {
+                        self.tell_absent_clients_of_a_seated_death(bot, damage, plan.now)?;
+                        self.vacate_bot_seat(bot);
+                    }
+                } else {
+                    self.commit_planned_bot_damage(
+                        bot,
+                        plan.target.generation,
+                        damage,
+                        downed,
+                        plan.now,
+                    )?;
+                }
             }
         }
         if plan.clear_healing {
@@ -858,6 +872,9 @@ actor_effect_state! {
     projectile_publications: Vec<ProjectilePublication>,
     grenade_damage: std::collections::VecDeque<PendingDamage>,
     pending_shared: std::collections::VecDeque<Vec<u8>>,
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
+    absent_frames: std::collections::VecDeque<u64>,
+    missed_guns: std::collections::BTreeSet<bot_gunners::GunMount>,
     state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
@@ -877,6 +894,10 @@ struct EffectState {
     active_abilities: Option<active_ability_engine::Runtime>,
     actors: std::collections::BTreeMap<String, ActorEffects>,
     bots: bot_registry::CharacterDamageCandidate,
+    /// The turrets of those bots: one that dies in its seat gives up its gun.
+    bot_turrets: crate::hospital_turrets::BotTurrets,
+    /// What the bots at those guns were doing. Without bot crews there are none.
+    gunners: bot_gunners::Guns,
     rewards: reward_outbox::Stage,
 }
 impl EffectState {
@@ -894,6 +915,8 @@ impl EffectState {
                 .map(|a| (a.reservation.id.clone(), ActorEffects::capture(a)))
                 .collect(),
             bots: engine.bot_registry.character_damage_candidate(),
+            bot_turrets: engine.bot_turrets(),
+            gunners: engine.bot_gunners.guns.clone(),
             rewards: reward_outbox::Stage::capture(engine),
         }
     }
@@ -921,6 +944,8 @@ impl EffectState {
         engine
             .bot_registry
             .install_character_damage_candidate(self.bots);
+        engine.restore_bot_turrets(self.bot_turrets);
+        engine.bot_gunners.guns = self.gunners;
         self.rewards.install(engine);
     }
 }
@@ -1040,6 +1065,7 @@ impl Candidate {
                 .len()
                 .checked_sub(actor.hospital_bootstrap.len())
                 .and_then(|ordinary| ordinary.checked_sub(actor.smoke_bootstrap.len()))
+                .and_then(|ordinary| ordinary.checked_sub(staged.absent_frames.len()))
                 .and_then(|ordinary| ordinary.checked_sub(staged.state_frames.len()))
                 .and_then(|ordinary| ordinary.checked_add(count))
                 .is_some_and(|total| total <= actor.shared_queue_limit);

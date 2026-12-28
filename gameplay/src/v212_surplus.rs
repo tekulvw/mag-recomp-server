@@ -34,6 +34,12 @@ impl Surplus {
     pub(crate) fn size(&self) -> (usize, usize) {
         (self.waiting.len(), self.bytes)
     }
+    /// Whether something waits for this reservation.
+    pub(crate) fn waits_for(&self, reservation_id: &str) -> bool {
+        self.waiting
+            .iter()
+            .any(|m| m.reservation_id == reservation_id)
+    }
     pub(crate) fn forget(&mut self, reservation_id: &str) {
         self.waiting.retain(|m| m.reservation_id != reservation_id);
         self.bytes = self.waiting.iter().map(bytes).sum();

@@ -282,13 +282,13 @@ fn bundled_policy_carries_the_defaults_and_rejects_bad_limits() {
 
 // ---- Engine checks -------------------------------------------------------
 
-const PLANTED: u16 = 10;
+pub(crate) const PLANTED: u16 = 10;
 const LANE: u16 = 11;
 const CAPTURE: u16 = 12;
 const PLANTED_AT: [f32; 3] = [60., 0., 60.];
 const LANE_AT: [f32; 3] = [60., 0., 105.];
 
-fn geometry_hash(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> String {
+pub(crate) fn geometry_hash(vertices: &[[f64; 3]], triangles: &[[u32; 3]]) -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(b"MAG-NAV-GEOMETRY-v1\0");

@@ -352,6 +352,26 @@ impl ActorGrid {
         }
         Ok(nearest)
     }
+    /// The bodies whose box meets `bounds`, in Character order. An area over
+    /// the cell limit looks through every body instead.
+    pub(crate) fn near(&self, bounds: Bounds) -> Vec<u16> {
+        let meets = |id: &u16| {
+            let body = self.bodies[id].bounds;
+            (0..3).all(|i| body.min[i] <= bounds.max[i] && body.max[i] >= bounds.min[i])
+        };
+        match cells(bounds) {
+            Ok(cells) => {
+                let ids: BTreeSet<_> = cells
+                    .iter()
+                    .filter_map(|cell| self.cells.get(cell))
+                    .flatten()
+                    .copied()
+                    .collect();
+                ids.into_iter().filter(meets).collect()
+            }
+            Err(_) => self.bodies.keys().copied().filter(meets).collect(),
+        }
+    }
     /// Whether `id` is a reserved (bot or vehicle) entry rather than an
     /// authoritative human.
     pub(crate) fn reserved(&self, id: u16) -> bool {

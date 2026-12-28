@@ -340,3 +340,38 @@ fn a_rise_in_the_ground_does_not_hide_a_place_beside_a_vehicle() {
     assert_eq!(find(&across(1.3, 3.)), Some((37., 10.)));
     assert_ne!(find(&across(0., 3.)), Some((37., 10.)));
 }
+
+#[test]
+fn a_place_beside_a_vehicle_that_cannot_be_examined_costs_no_other() {
+    let scene = floor();
+    let world = ExitWorld {
+        scene: &scene,
+        structures: None,
+        acquisition: None,
+    };
+    let (pose, offsets) = ([20., 0., 10.], [[2.5, 0., 0.], [-2.5, 0., 0.]]);
+    let all = |occupied: &dyn Fn(replication::CharacterPosition) -> Result<bool, &'static str>| {
+        let occupied = |at: replication::CharacterPosition, _: bool| occupied(at);
+        ground_exits::all_beside(&world, pose, &offsets, &|_| true, &occupied, 6)
+    };
+    let free = all(&|_| Ok(false)).unwrap();
+    assert_eq!(free.len(), 6);
+    let bad = free[3].1;
+    let found = all(&|at| if at == bad { Err("unclear") } else { Ok(false) }).unwrap();
+    assert_eq!((found.len(), &found[..3]), (6, &free[..3]));
+    assert!(found.iter().all(|(_, at)| *at != bad));
+    // With no place at all it is said why.
+    assert_eq!(all(&|_| Err("unclear")), Err("unclear"));
+    // Somebody who gets out is refused as before.
+    let first = |at: replication::CharacterPosition, _: bool| {
+        if at == free[0].1 {
+            Err("unclear")
+        } else {
+            Ok(false)
+        }
+    };
+    assert_eq!(
+        ground_exits::beside(&world, pose, &offsets, &first),
+        Err("unclear")
+    );
+}

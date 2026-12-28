@@ -34,7 +34,9 @@
 //! wrecked bridge carries routes on what is left of its deck: goals over a
 //! hole are refused, and straight legs are steered around it.
 use crate::bot_structure_collision::{Obstacle, STRUCTURE_WORK_LIMIT, StructureObstacles};
-use crate::navmesh::{GateCache, HOLE, NavMesh, PlacedFloor, PolyGate};
+use crate::navmesh::{
+    GateCache, HOLE, NavMesh, PlacedFloor, PolyGate, ROUNDING_M, TOO_LONG, horizontal_m,
+};
 use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::Arc;
 
@@ -680,7 +682,8 @@ fn hole(gate: &PolyGate, vertices: &[[f64; 3]], x: f64, z: f64) -> bool {
 /// grid path replaces is kept: body physics still stops at the structure.
 /// Legs over a placed floor are tested at its height, and holes in it are
 /// steered around like structures. `walls` false: only those holes count (a
-/// route that starts in a structure's enclosed room).
+/// route that starts in a structure's enclosed room). With `spare_m`, a route
+/// that gets longer by more than that is an error (`TOO_LONG`).
 pub(crate) fn refine(
     mesh: &NavMesh,
     snapshot: &StructureObstacles,
@@ -688,6 +691,7 @@ pub(crate) fn refine(
     waypoints: Vec<[f64; 3]>,
     corridor: &[u64],
     walls: bool,
+    mut spare_m: Option<f64>,
 ) -> Result<Vec<[f64; 3]>, crate::navmesh::Error> {
     if waypoints.len() < 2 || snapshot.obstacles().is_empty() {
         return Ok(waypoints);
@@ -752,7 +756,15 @@ pub(crate) fn refine(
         match detour(snapshot, &floors, polygons, w[0], w[1], wide, up)
             .or_else(|| detour(snapshot, &floors, polygons, w[0], w[1], half, up))
         {
-            Some(points) => out.extend(points),
+            Some(points) => {
+                if let Some(spare_m) = &mut spare_m {
+                    *spare_m -= horizontal_m(&[&w[..1], &points].concat()) - horizontal_m(w);
+                    if *spare_m < -ROUNDING_M {
+                        return Err(crate::navmesh::Error(TOO_LONG));
+                    }
+                }
+                out.extend(points)
+            }
             None => out.push(w[1]),
         }
     }
@@ -877,6 +889,8 @@ fn detour(
             break;
         }
         expansions += 1;
+        #[cfg(test)]
+        crate::navmesh::work::add(1);
         if expansions > MAX_EXPANSIONS {
             return None;
         }

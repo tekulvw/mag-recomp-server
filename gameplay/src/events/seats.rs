@@ -1,5 +1,6 @@
 //! Native seats event planning; authoritative state is read-only.
 use super::*;
+use crate::character_seats::Count;
 
 pub(super) fn mount_seat<W: Write>(
     ctx: &PlanningContext<'_, W>,
@@ -249,12 +250,196 @@ fn helo_dismount<W: Write>(
     )
 }
 
+/// A request for a seat of a ground vehicle, as the admission rule reads it.
+pub(crate) struct GroundMountRequest {
+    pub vehicle: u16,
+    pub seat: u8,
+    pub character: u32,
+    pub accepted_route: bool,
+    pub history_available: bool,
+}
+
+impl GroundMountRequest {
+    /// A number that names no vehicle becomes a request of nobody's, and a seat
+    /// number too high for a byte one no vehicle has.
+    pub(super) fn new(
+        request: protocol::MountSeat,
+        accepted_route: bool,
+        history_available: bool,
+    ) -> Self {
+        let vehicle = request.vehicle_id as u16;
+        let named = request.vehicle_id == 0x0100_0000 | u32::from(vehicle);
+        Self {
+            vehicle,
+            seat: u8::try_from(request.seat_id).unwrap_or(u8::MAX),
+            character: if named { request.character_id } else { 0 },
+            accepted_route,
+            history_available,
+        }
+    }
+}
+
+/// Which of a vehicle's two working places a seat is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GroundRoles {
+    pub driver: bool,
+    pub gunner: bool,
+}
+
+impl<W: Write> Engine<W> {
+    pub(crate) fn ground_roles(&self, vehicle: u16, seat: u32) -> GroundRoles {
+        GroundRoles {
+            driver: self
+                .ground_driver_seat(vehicle)
+                .is_some_and(|driver| u32::from(driver.seat) == seat),
+            gunner: seat == 1 && self.ground_turret_policy(vehicle).is_some(),
+        }
+    }
+
+    /// Why `actor` is refused the seat it asks for, if it is, with the
+    /// occupants in `count` taking up room.
+    pub(crate) fn ground_mount_denial(
+        &self,
+        actor: &Active,
+        request: &GroundMountRequest,
+        count: Count,
+        now: Duration,
+    ) -> Option<&'static str> {
+        if let Some(denial) = self.ground_seat_denial(actor, request, count, now) {
+            return Some(denial);
+        }
+        let aboard = actor
+            .ground_seat
+            .is_some_and(|seat| seat.vehicle_index == request.vehicle);
+        if !aboard
+            && let Some(vehicle) = self.current_ground_vehicle(request.vehicle)
+            && let Err(code) = ground_seats::authorize_mount_position(
+                actor,
+                &vehicle,
+                now,
+                self.idle_updates_confirm_mount_position(),
+            )
+        {
+            return Some(code);
+        }
+        (!request.history_available).then_some("replication_history_limit")
+    }
+
+    /// Whether `actor` could have `seat` of `vehicle` if it were at the door
+    /// and any bot in its way had moved: [`Self::ground_mount_denial`] without
+    /// where the player is and what its client still has to confirm.
+    pub(crate) fn may_have_ground_seat(
+        &self,
+        actor: &Active,
+        vehicle: u16,
+        seat: u8,
+        now: Duration,
+    ) -> bool {
+        let request = GroundMountRequest {
+            vehicle,
+            seat,
+            character: 0x0380_0000 | u32::from(actor.reservation.player),
+            accepted_route: true,
+            history_available: true,
+        };
+        self.ground_seat_denial(actor, &request, Count::PlayersOnly, now)
+            .is_none()
+    }
+
+    fn ground_seat_denial(
+        &self,
+        actor: &Active,
+        request: &GroundMountRequest,
+        count: Count,
+        now: Duration,
+    ) -> Option<&'static str> {
+        let &GroundMountRequest {
+            vehicle: index,
+            seat,
+            accepted_route,
+            ..
+        } = request;
+        let taken = self.ground_roles(index, seat.into());
+        let own = actor
+            .ground_seat
+            .filter(|seat| seat.vehicle_index == index)
+            .map(|seat| seat.seat);
+        let left = own
+            .map(|seat| self.ground_roles(index, seat.into()))
+            .unwrap_or_default();
+        if (taken.gunner || left.gunner) && (!accepted_route || !self.round_combat_allowed(now)) {
+            return Some("ground_turret_mount_not_allowed");
+        }
+        if (taken.driver || left.driver) && (!accepted_route || self.match_terminal.is_some()) {
+            return Some("ground_driver_mount_not_allowed");
+        }
+        let sender = 0x0380_0000 | u32::from(actor.reservation.player);
+        let Some(vehicle) = self
+            .current_ground_vehicle(index)
+            .filter(|vehicle| {
+                taken.driver || taken.gunner || vehicle.passenger_seats.contains(&seat)
+            })
+            .filter(|_| seat < 16 && request.character == sender)
+        else {
+            let gunport = self
+                .ground_vehicles
+                .as_ref()
+                .is_some_and(|catalog| catalog.is_unserved_gunport(index, seat.into()));
+            return Some(if gunport {
+                "ground_gunport_not_served"
+            } else {
+                "invalid_ground_mount_target"
+            });
+        };
+        // Already in the vehicle, and asking for another of its seats.
+        let changes = own.is_some_and(|own| own != seat);
+        if !self.ground_vehicle_is_operational(index) {
+            Some("ground_vehicle_not_operational")
+        } else if !actor.entered_game || !actor.ready_for_updates || !actor.life.is_alive() {
+            Some("ground_mount_requires_living_actor")
+        } else if actor.is_mounted() && !changes {
+            Some("must_exit_current_seat")
+        } else if actor.ground_vehicle_batch < self.ground_vehicles.as_ref()?.batch_count() {
+            Some("ground_vehicle_creation_required")
+        } else if vehicle.team != actor.team()
+            || vehicle.faction != actor.reservation.character.faction
+        {
+            Some("passenger_vehicle_side_mismatch")
+        } else if taken.driver && self.wheel_is_another_squads(&vehicle, actor) {
+            Some("ground_wheel_of_another_squad")
+        } else if vehicle.exit_policy().is_none() {
+            Some("ground_exit_policy_required")
+        } else if self.wheel_is_promised(actor, index, seat)
+            || self
+                .ground_occupants(index, count)
+                .any(|holder| holder.seat.number() == seat)
+        {
+            Some("ground_passenger_seat_occupied")
+        } else if !changes && self.ground_occupancy_full(&vehicle, count) {
+            Some("ground_passenger_seats_full")
+        } else if !changes && self.ground_seat_reserved_for_other_squads(&vehicle, actor, count) {
+            Some("ground_seats_reserved_for_other_squads")
+        } else {
+            None
+        }
+    }
+}
+
 fn ground_mount<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
     requested: protocol::MountSeat,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
+    if ctx.accepted_client_route
+        && let Some(wait) = ctx.engine.wheel_waits(requested, ctx.now)
+    {
+        plan.wheel_pause = Some(requested.vehicle_id as u16);
+        return Ok(
+            json!({"type":"mount_seat","vehicle_id":requested.vehicle_id,
+            "seat_id":requested.seat_id,"transition_sent":false,"wheel_pause_ms":wait}),
+        );
+    }
     // Every check below applies to the seat the player would be given.
     let substitute = ctx.engine.ground_gunport_substitute(
         active,
@@ -265,115 +450,28 @@ fn ground_mount<W: Write>(
         seat_id: substitute.map_or(requested.seat_id, u32::from),
         ..requested
     };
-    let current_vehicle = ctx.engine.current_ground_vehicle(request.vehicle_id as u16);
-    let vehicle = current_vehicle.as_ref();
-    let driver = ctx.engine.ground_driver_seat(request.vehicle_id as u16);
-    let takes_driver = driver.is_some_and(|d| u32::from(d.seat) == request.seat_id);
-    let takes_gunner = request.seat_id == 1
-        && ctx
-            .engine
-            .ground_turret_policy(request.vehicle_id as u16)
-            .is_some();
-    let leaves_gunner = ctx.engine.is_ground_gunner(active)
-        && active
-            .ground_seat
-            .is_some_and(|seat| seat.vehicle_index == request.vehicle_id as u16);
-    let leaves_driver = active.ground_seat.is_some_and(|seat| {
-        seat.vehicle_index == request.vehicle_id as u16
-            && driver.is_some_and(|d| d.seat == seat.seat)
-    });
-    let same_vehicle_switch = active.ground_seat.is_some_and(|seat| {
-        seat.vehicle_index == request.vehicle_id as u16 && u32::from(seat.seat) != request.seat_id
-    });
-    let denial = if (takes_gunner || leaves_gunner)
-        && (!ctx.accepted_client_route || !ctx.engine.round_combat_allowed(ctx.now))
-    {
-        Some("ground_turret_mount_not_allowed")
-    } else if (takes_driver || leaves_driver)
-        && (!ctx.accepted_client_route || ctx.engine.match_terminal.is_some())
-    {
-        Some("ground_driver_mount_not_allowed")
-    } else if request.character_id != (0x03800000 | u32::from(active.reservation.player))
-        || vehicle.is_none_or(|v| {
-            v.object_id() != request.vehicle_id
-                || (!takes_driver
-                    && !takes_gunner
-                    && !v.passenger_seats.contains(&(request.seat_id as u8)))
-        })
-        || request.seat_id >= 16
-    {
-        let gunport = ctx.engine.ground_vehicles.as_ref().is_some_and(|catalog| {
-            catalog.is_unserved_gunport(request.vehicle_id as u16, request.seat_id)
-        });
-        Some(if gunport {
-            "ground_gunport_not_served"
-        } else {
-            "invalid_ground_mount_target"
-        })
-    } else if !ctx
-        .engine
-        .ground_vehicle_is_operational(request.vehicle_id as u16)
-    {
-        Some("ground_vehicle_not_operational")
-    } else if !active.entered_game || !active.ready_for_updates || !active.life.is_alive() {
-        Some("ground_mount_requires_living_actor")
-    } else if active.is_mounted() && !same_vehicle_switch {
-        Some("must_exit_current_seat")
-    } else if active.ground_vehicle_batch
-        < ctx.engine.ground_vehicles.as_ref().unwrap().batch_count()
-    {
-        Some("ground_vehicle_creation_required")
-    } else if vehicle.unwrap().team != active.team()
-        || vehicle.unwrap().faction != active.reservation.character.faction
-    {
-        Some("passenger_vehicle_side_mismatch")
-    } else if vehicle.unwrap().exit_policy().is_none() {
-        Some("ground_exit_policy_required")
-    } else if ctx
-        .engine
-        .peers
-        .values()
-        .chain(ctx.engine.active.iter())
-        .any(|p| {
-            p.ground_seat
-                == Some(ground_seats::PassengerSeat {
-                    vehicle_index: request.vehicle_id as u16,
-                    seat: request.seat_id as u8,
-                })
-        })
-    {
-        Some("ground_passenger_seat_occupied")
-    } else if !same_vehicle_switch && ctx.engine.ground_occupancy_full(vehicle.unwrap()) {
-        Some("ground_passenger_seats_full")
-    } else if !same_vehicle_switch
-        && ctx
-            .engine
-            .ground_seat_reserved_for_other_squads(vehicle.unwrap(), active)
-    {
-        Some("ground_seats_reserved_for_other_squads")
-    } else if !same_vehicle_switch
-        && let Err(code) = ground_seats::authorize_mount_position(
-            active,
-            vehicle.unwrap(),
-            ctx.now,
-            ctx.engine.idle_updates_confirm_mount_position(),
-        )
-    {
-        Some(code)
-    } else if !ctx.history_available {
-        Some("replication_history_limit")
-    } else {
-        None
-    };
+    let index = request.vehicle_id as u16;
+    let taken = ctx.engine.ground_roles(index, request.seat_id);
+    let left = active
+        .ground_seat
+        .filter(|seat| seat.vehicle_index == index)
+        .map(|seat| ctx.engine.ground_roles(index, seat.seat.into()))
+        .unwrap_or_default();
+    let denial = ctx.engine.ground_mount_denial(
+        active,
+        &GroundMountRequest::new(request, ctx.accepted_client_route, ctx.history_available),
+        Count::Everyone,
+        ctx.now,
+    );
     if let Some(denial) = denial {
         plan.gameplay_denial = Some(denial);
     } else {
         let seat = ground_seats::PassengerSeat {
-            vehicle_index: vehicle.unwrap().index,
+            vehicle_index: index,
             seat: request.seat_id as u8,
         };
-        let turret = if takes_gunner || leaves_gunner {
-            match stage_ground_turret_seat(ctx, plan, seat.vehicle_index, takes_gunner) {
+        let turret = if taken.gunner || left.gunner {
+            match stage_ground_turret_seat(ctx, plan, seat.vehicle_index, taken.gunner) {
                 Ok(update) => Some(update),
                 Err(reason) => {
                     plan.gameplay_denial = Some(reason);
@@ -385,7 +483,7 @@ fn ground_mount<W: Write>(
         } else {
             None
         };
-        let authority = if takes_driver {
+        let authority = if taken.driver {
             // In this server the authenticated reservation slot is also the
             // assigned connection client index.
             let mut runtime = ctx
@@ -396,7 +494,7 @@ fn ground_mount<W: Write>(
             runtime.begin_driver(seat.vehicle_index, ctx.now.as_millis() as u64)?;
             plan.ground_runtime = Some(runtime);
             Some((seat.vehicle_index, active.reservation.player))
-        } else if leaves_driver {
+        } else if left.driver {
             Some((seat.vehicle_index, ground_vehicles::SERVER_OWNER))
         } else {
             None
@@ -413,7 +511,7 @@ fn ground_mount<W: Write>(
         plan.outgoing = Some(packet.clone());
         plan.replication.seat_transition = Some(packet);
         plan.session.new_ground_seat = Some(Some(seat));
-        if takes_gunner {
+        if taken.gunner {
             plan.session.server_position = Some((
                 ctx.engine.ground_seat_position(seat)?,
                 player_tracking::PositionOrigin::ServerMount,
@@ -508,7 +606,15 @@ fn ground_dismount<W: Write>(
             .engine
             .current_ground_vehicle(request.vehicle_id as u16)
             .ok_or("ground_exit_policy_required")
-            .and_then(|vehicle| ctx.engine.current_ground_exit(&vehicle, active));
+            .and_then(|vehicle| {
+                let catalog = active.squad_catalog.as_ref();
+                ctx.engine.current_ground_exit(
+                    &vehicle,
+                    active.reservation.player,
+                    catalog,
+                    catalog.squad_index(),
+                )
+            });
         if let Ok(qualified) = exit {
             exit_audit = Some(qualified.audit());
             let mut exit = qualified.exit;
@@ -574,7 +680,9 @@ fn replay_terminal_exit<W: Write>(
     seat: crate::seated_death::SeatIdentity,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
-    let exit = ctx.engine.seat_exit(active, seat);
+    let exit = ctx
+        .engine
+        .seat_exit(active.reservation.player, active.tracked_pose(), seat);
     if request.character_id != (0x0380_0000 | u32::from(active.reservation.player)) {
         plan.gameplay_denial = Some("invalid_terminal_exit_target");
     } else if exit.is_none() {

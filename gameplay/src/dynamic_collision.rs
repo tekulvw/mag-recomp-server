@@ -3,6 +3,7 @@
 use crate::{
     acquisition_atomic::WorldKey,
     acquisition_volume_damage::{Target, TargetKind},
+    actor_collision::Bounds,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -85,6 +86,26 @@ pub enum Geometry {
     },
 }
 impl Geometry {
+    /// The box that holds the shape, in its own axes.
+    fn bounds(&self) -> Bounds {
+        let around = |points: &[[f64; 3]]| {
+            let edge = |i: usize, of: fn(f64, f64) -> f64| {
+                let values = points.iter().map(|point| point[i]);
+                values.reduce(of).unwrap_or(0.)
+            };
+            Bounds {
+                min: std::array::from_fn(|i| edge(i, f64::min) - self.radius()),
+                max: std::array::from_fn(|i| edge(i, f64::max) + self.radius()),
+            }
+        };
+        match self {
+            Self::Sphere { .. } => around(&[[0.; 3]]),
+            Self::Capsule { a, b, .. } => around(&[*a, *b]),
+            Self::Box { half_extents, .. } => around(&[*half_extents, half_extents.map(|v| -v)]),
+            Self::Hull { vertices, .. } => around(vertices),
+            Self::Triangle { vertices, .. } => around(vertices),
+        }
+    }
     pub fn radius(&self) -> f64 {
         match self {
             Self::Sphere { radius }
@@ -156,6 +177,7 @@ struct Root {
     translation: [f64; 3],
     rotation: Rotation,
     shape: Arc<Geometry>,
+    bounds: Bounds,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -254,7 +276,9 @@ impl Catalog {
                 if total > 262144 {
                     return Err("dynamic_body_catalog_geometry_limit");
                 }
+                let bounds = r.shape.bounds();
                 roots.push(Root {
+                    bounds,
                     id: r.id,
                     layer: r.layer,
                     dead_layer: r.dead_layer,
@@ -281,6 +305,17 @@ impl Catalog {
             runtime_bindings: d.runtime_bindings,
             templates,
         })
+    }
+    /// The radius of the sphere around an entity that holds all its bodies.
+    pub(crate) fn reach(&self, template: &str) -> Option<f64> {
+        let roots = &self.templates.get(template)?.roots;
+        let length = |v: [f64; 3]| geometry::dot(v, v).sqrt();
+        let reach = |root: &Root| {
+            let Bounds { min, max } = root.bounds;
+            let corner = std::array::from_fn(|i| max[i].abs().max(min[i].abs()));
+            length(root.translation) + length(corner)
+        };
+        Some(roots.iter().map(reach).fold(0., f64::max))
     }
     pub(crate) fn template_kind(&self, id: &str) -> Option<TargetKind> {
         self.templates.get(id).map(|v| v.kind.target())
@@ -331,6 +366,7 @@ impl Catalog {
                 target,
                 pose: p,
                 shape: Arc::clone(&root.shape),
+                bounds: root.bounds,
                 layer: if dead {
                     root.dead_layer.unwrap_or(root.layer)
                 } else {
@@ -361,11 +397,49 @@ pub(crate) struct Body {
     pub(crate) target: Target,
     pub(crate) pose: Pose,
     pub(crate) shape: Arc<Geometry>,
+    /// The box that holds the shape, in the axes of `pose`.
+    bounds: Bounds,
     pub(crate) layer: u8,
     pub(crate) live_layer: u8,
     pub(crate) dead_layer: Option<u8>,
 }
 impl Body {
+    /// Whether the line from `start` to `end` meets the box around the body:
+    /// if not, it does not meet the body.
+    pub(crate) fn ray_is_near(&self, start: [f64; 3], end: [f64; 3]) -> bool {
+        // Rounding must not hide a body that is just touched.
+        const MARGIN_M: f64 = 0.01;
+        let own = |point| {
+            let from_center = geometry::sub(point, self.pose.translation);
+            geometry::local_direction(self.pose, from_center)
+        };
+        let around = Bounds {
+            min: self.bounds.min.map(|v| v - MARGIN_M),
+            max: self.bounds.max.map(|v| v + MARGIN_M),
+        };
+        crate::bot_firearms::intersects(own(start), own(end), around)
+    }
+    /// How much of the way from `start` to `end` is clear, if the body is in it.
+    pub(crate) fn ray_fraction(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        limits: QueryLimits,
+        budget: &mut usize,
+    ) -> Result<Option<f64>, &'static str> {
+        let point = Geometry::Box {
+            half_extents: [0.; 3],
+            radius: 0.,
+        };
+        let settings = geometry::SweepLimits {
+            tolerance: limits.boundary_epsilon,
+            extra: 0.,
+            query: limits,
+        };
+        let from = Pose::at(start);
+        let hit = geometry::sweep(&point, from, end, &self.shape, self.pose, settings, budget)?;
+        Ok(hit.map(|(fraction, _)| fraction))
+    }
     pub(crate) fn bot_regional_bounds(
         &self,
         budget: &mut usize,
@@ -521,28 +595,13 @@ impl Snapshot {
         {
             return Err("invalid_dynamic_ray");
         }
-        let point = Geometry::Box {
-            half_extents: [0.; 3],
-            radius: 0.,
-        };
         let mut budget = limits.max_support_points;
         for body in &self.bodies {
             if ignored.contains(&Some(body.target.key.id)) || rows[24] & (1 << body.layer) == 0 {
                 continue;
             }
-            if let Some((fraction, _)) = geometry::sweep(
-                &point,
-                Pose::at(start),
-                end,
-                &body.shape,
-                body.pose,
-                geometry::SweepLimits {
-                    tolerance: limits.boundary_epsilon,
-                    extra: 0.,
-                    query: limits,
-                },
-                &mut budget,
-            )? && fraction > 0.
+            if let Some(fraction) = body.ray_fraction(start, end, limits, &mut budget)?
+                && fraction > 0.
                 && fraction < 1.
             {
                 return Ok(true);

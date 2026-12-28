@@ -333,6 +333,7 @@ impl<W: Write> Engine<W> {
         self.record(prepared.audit, wall)?;
         let messages = self.install_character_effects_after_record(prepared.characters, native);
         self.ground_runtime = Some(prepared.after);
+        self.revoke_stale_bot_ground_turrets();
         if let Some(packet) = prepared.packet {
             self.broadcast_ground_packet(packet);
         }

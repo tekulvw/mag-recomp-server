@@ -148,6 +148,7 @@ impl Active {
             .saturating_sub(self.hospital_bootstrap.len())
             .saturating_sub(self.smoke_bootstrap.len())
             .saturating_sub(self.state_frames.len())
+            .saturating_sub(self.absent_frames.len())
     }
 
     pub(super) fn queue_hospital_bootstrap(&mut self, packets: Vec<Vec<u8>>) {
@@ -174,6 +175,9 @@ impl Active {
         if self.pending_shared.pop_front().is_some() {
             if self.state_frames.front() == Some(&self.shared_frames_drained) {
                 self.state_frames.pop_front();
+            }
+            if self.absent_frames.front() == Some(&self.shared_frames_drained) {
+                self.absent_frames.pop_front();
             }
             self.shared_frames_drained = self.shared_frames_drained.saturating_add(1);
         }
@@ -1422,6 +1426,15 @@ impl<W: Write> Engine<W> {
         Ok((limit, total))
     }
 
+    /// What one reply may carry, shared frames included.
+    pub(crate) fn shared_reply_limits(&self) -> crate::reply_budget::Budget {
+        if self.per_recipient_reply_budget {
+            crate::reply_budget::PER_RECIPIENT
+        } else {
+            crate::reply_budget::Budget::legacy(self.maximum_players)
+        }
+    }
+
     /// Which recipients [`Self::drain_shared`] may release shared frames to.
     pub(crate) fn shared_drain_gate(&self) -> SharedDrainGate {
         SharedDrainGate {
@@ -1465,11 +1478,7 @@ impl<W: Write> Engine<W> {
         // Larger match admission explicitly opts into the expanded message count;
         // the aggregate raw-byte budget is the same for every match size.
         let (mut limit, mut total) = self.reply_budget(&messages)?;
-        let budget = if self.per_recipient_reply_budget {
-            crate::reply_budget::PER_RECIPIENT
-        } else {
-            crate::reply_budget::Budget::legacy(self.maximum_players)
-        };
+        let budget = self.shared_reply_limits();
         // Leave room for converted messages that already wait (`v212_surplus`).
         let (surplus, surplus_bytes) = self.v212_surplus.size();
         limit = limit.max(budget.messages).saturating_sub(surplus);

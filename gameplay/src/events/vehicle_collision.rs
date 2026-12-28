@@ -6,17 +6,123 @@
 //! ordinary typed damage: ExternalKinetic, at hit location 0, through the
 //! victim's armor, friendly-fire base and owned modifiers, attributed to the
 //! driver with the vehicle as its source object.
+//!
+//! The damage itself is [`plan_impact`], which a bot's vehicle uses too
+//! (`crate::vehicle_contacts`).
 use super::*;
 use crate::vehicle_collision::{ReportKind, VehicleReport, closing_speed};
 
 /// A character on foot that the vehicle can hit: a human in this world or a
 /// registered bot.
-enum Victim<'a> {
+pub(crate) enum Victim<'a> {
     Human(&'a Active),
     Bot(bot_registry::BotCombatSnapshot),
 }
+impl<'a> Victim<'a> {
+    /// The living or downed character `defender`, if it is on foot.
+    pub(crate) fn find<W: Write>(
+        engine: &'a Engine<W>,
+        world: u32,
+        defender: u32,
+        now: Duration,
+    ) -> Option<Self> {
+        engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|peer| {
+                0x0380_0000 | u32::from(peer.reservation.player) == defender
+                    && peer.reservation.world == world
+                    && on_foot_in_the_world(peer)
+            })
+            .map(Self::Human)
+            .or_else(|| {
+                engine
+                    .bot_combat_snapshots()
+                    .into_iter()
+                    .find(|bot| {
+                        engine.is_registry_bot(bot.object_index)
+                            && 0x0380_0000 | u32::from(bot.object_index) == defender
+                            && (bot.health_quarter_points > 0
+                                || engine.bot_revivable(bot.object_index, now).is_some())
+                    })
+                    .map(Self::Bot)
+            })
+    }
 
-struct Impact {
+    fn index(&self) -> u16 {
+        match self {
+            Self::Human(peer) => peer.reservation.player,
+            Self::Bot(bot) => bot.object_index,
+        }
+    }
+
+    pub(crate) fn team(&self) -> u8 {
+        match self {
+            Self::Human(peer) => peer.team(),
+            Self::Bot(bot) => bot.team,
+        }
+    }
+
+    /// The life it is in and its health, 0 while downed.
+    pub(crate) fn life(&self) -> Option<(u32, u16)> {
+        match self {
+            Self::Human(peer) => peer.life.damage_health(),
+            Self::Bot(bot) => Some((bot.generation, bot.health_quarter_points)),
+        }
+    }
+
+    /// Alive and not downed.
+    fn standing(&self) -> bool {
+        match self {
+            Self::Human(peer) => peer.life.is_alive(),
+            Self::Bot(bot) => bot.health_quarter_points > 0,
+        }
+    }
+}
+
+/// Whether a vehicle can hit this player: on foot, alive or downed.
+pub(crate) fn on_foot_in_the_world(player: &Active) -> bool {
+    player.ready_for_updates
+        && player.entered_game
+        && !player.is_mounted()
+        && player.life.damage_health().is_some()
+}
+
+/// The vehicle's side of an impact, its driver already checked.
+pub(crate) struct Source {
+    pub kind: ReportKind,
+    pub vehicle: u16,
+    pub vehicle_team: u8,
+    pub vehicle_velocity: Option<[f32; 3]>,
+    /// The driver's object ID, the attacker of record.
+    pub driver: u32,
+    /// The driver's life if it is a bot, whose kills are counted with its
+    /// victim's death.
+    pub bot_driver: Option<bot_firearm_kd::Life>,
+    pub world: u32,
+    /// Replication sequence of the damage update.
+    pub sequence: u32,
+    pub now: Duration,
+}
+
+/// What an impact does to its victim, whole and not yet made.
+pub(crate) struct Impact {
+    pub damage: replication::CharacterDamage,
+    /// A human victim's life after it.
+    pub life: Option<CharacterLife>,
+    /// A bot victim's downed state after it.
+    pub bot_downed: Option<incapacitation::Downed>,
+    bot_finished: bool,
+    /// It ended a life that was not downed before.
+    pub killed: bool,
+    pub bot_kd: Option<bot_firearm_kd::Plan>,
+    pub notice: Option<death_notifications::CharacterEffectNotice>,
+    /// The victim's damage update.
+    pub packets: crate::weapon_scavenge::CharacterPackets,
+}
+
+struct Adjusted {
     amount: f32,
     damage: replication::CharacterDamage,
     calculation: Value,
@@ -83,138 +189,28 @@ fn apply<W: Write>(
         .ok_or("unknown_ground_vehicle")?
         .team;
     let world = active.reservation.world;
-    let victim = engine
-        .peers
-        .values()
-        .find(|peer| {
-            0x0380_0000 | u32::from(peer.reservation.player) == report.defender
-                && peer.reservation.world == world
-                && peer.ready_for_updates
-                && peer.entered_game
-                && !peer.is_mounted()
-                && peer.life.damage_health().is_some()
-        })
-        .map(Victim::Human)
-        .or_else(|| {
-            engine
-                .bot_combat_snapshots()
-                .into_iter()
-                .find(|bot| {
-                    engine.is_registry_bot(bot.object_index)
-                        && 0x0380_0000 | u32::from(bot.object_index) == report.defender
-                        && (bot.health_quarter_points > 0
-                            || engine.bot_revivable(bot.object_index, ctx.now).is_some())
-                })
-                .map(Victim::Bot)
-        })
+    let victim = Victim::find(engine, world, report.defender, ctx.now)
         .ok_or("unsupported_vehicle_collision_target")?;
-    let now_ms = ctx.now.as_millis() as u64;
-    // Someone who just got out of this vehicle is not run over by it.
-    if let Victim::Human(peer) = &victim
-        && let Some((left, at)) = peer.ground_exit
-        && left == index
-        && ctx.now.saturating_sub(at) < Duration::from_millis(rules.recent_exit_grace_ms)
-    {
-        audit["outcome"] = json!("recent_occupant");
-        return Ok(());
-    }
     let (previous, latest) = vehicle.driver_motion();
-    let vehicle_velocity = rules.estimated_velocity(previous, latest, now_ms);
-    let victim_velocity = match &victim {
-        Victim::Human(peer) => {
-            let (previous, latest) = peer.tracking.client_motion();
-            rules.estimated_velocity(previous, latest, now_ms)
-        }
-        // Bot motion has no sampled history here; it counts as standing still.
-        Victim::Bot(_) => None,
+    let source = Source {
+        kind: report.kind,
+        vehicle: index,
+        vehicle_team,
+        vehicle_velocity: rules.estimated_velocity(previous, latest, ctx.now.as_millis() as u64),
+        driver: 0x0380_0000 | u32::from(active.reservation.player),
+        bot_driver: None,
+        world,
+        sequence: ctx.next_sequence,
+        now: ctx.now,
     };
-    let speed = closing_speed(vehicle_velocity, victim_velocity);
-    let victim_team = match &victim {
-        Victim::Human(peer) => peer.team(),
-        Victim::Bot(bot) => bot.team,
-    };
-    let friendly_fire = (victim_team == vehicle_team).then(|| {
-        engine
-            .character_damage_rules
-            .as_ref()
-            .map_or(1.0, |rules| rules.friendly_fire_multiplier())
-    });
-    audit["closing_speed_mps"] = json!(speed);
-    audit["vehicle_velocity"] = json!(vehicle_velocity);
-    audit["target_velocity"] = json!(victim_velocity);
-    let Some(raw) = rules.raw_damage(report.kind, speed, friendly_fire) else {
-        audit["outcome"] = json!("below_minimum_speed");
+    let Some(impact) = plan_impact(engine, &plan.leadership, &source, &victim, audit)? else {
         return Ok(());
     };
-    audit["raw_damage_hp"] = json!(raw);
-    let driver = 0x0380_0000 | u32::from(active.reservation.player);
-    let Some(impact) = resolve(ctx, plan, &victim, raw, driver, report)? else {
-        audit["outcome"] = json!("no_damage");
-        return Ok(());
-    };
-    let mut damage = impact.damage;
-    let mut life = None;
-    if let Victim::Human(peer) = &victim {
-        let (model, next) = engine.plan_human_damage(peer, impact.amount, damage, ctx.now)?;
-        life = Some((model, next));
-    }
-    // A downed bot takes finishing damage; its kill belongs to the down.
-    let mut bot_downed = None;
-    let mut bot_finished = false;
-    let mut lethal = damage.health_quarter_points == 0;
-    if let Victim::Bot(bot) = &victim {
-        let was_downed = engine.bot_revivable(bot.object_index, ctx.now).is_some();
-        let (model, downed) =
-            engine.plan_bot_damage(bot.object_index, impact.amount, damage, ctx.now)?;
-        damage = model;
-        bot_downed = downed;
-        bot_finished = was_downed && downed.is_none();
-        lethal = lethal && bot.health_quarter_points > 0;
-    }
-    let bot_kd = match &victim {
-        Victim::Bot(bot) if lethal && engine.match_terminal.is_none() => {
-            Some(bot_firearm_kd::Plan::prepare(
-                engine,
-                world,
-                None,
-                Some(bot_firearm_kd::Life {
-                    index: bot.object_index,
-                    generation: bot.generation,
-                    team: bot.team,
-                    health: bot.health_quarter_points,
-                }),
-            )?)
-        }
-        _ => None,
-    };
-    let damage = life.map_or(damage, |(model, _)| model);
-    let notice = match &victim {
-        Victim::Human(peer) if !peer.life.is_alive() => None,
-        Victim::Bot(bot) if bot.health_quarter_points == 0 => None,
-        _ if !lethal => None,
-        _ => Some(engine.plan_vehicle_impact_death_notice(
-            world,
-            report.defender as u16,
-            driver,
-            report.attacker,
-            rules.damage_source_type,
-        )?),
-    };
-    let update = engine.character_damage_update(
-        ctx.next_sequence,
-        now_ms as u32,
-        report.defender as u16,
-        damage,
-        damage.health_quarter_points == 0,
-    );
-    let packet = plan
-        .replication
-        .character_packet(engine.character_packets(update)?, active.reservation.player);
 
     // Everything is resolved; stage the effects.
     match &victim {
         Victim::Human(peer) => {
-            let (_, next) = life.unwrap();
+            let next = impact.life.ok_or("vehicle_collision_target_not_alive")?;
             plan.combat
                 .peer_lives
                 .push((peer.reservation.id.clone(), next));
@@ -236,16 +232,21 @@ fn apply<W: Write>(
                 }
             }
             if let Some((generation, _)) = peer.life.damage_health() {
-                plan.combat
-                    .peer_damage
-                    .push((peer.reservation.id.clone(), generation, damage));
+                plan.combat.peer_damage.push((
+                    peer.reservation.id.clone(),
+                    generation,
+                    impact.damage,
+                ));
             }
         }
         Victim::Bot(bot) => {
-            plan.combat
-                .bot_damage
-                .push((bot.object_index, bot.generation, damage, bot_downed));
-            if bot_finished {
+            plan.combat.bot_damage.push((
+                bot.object_index,
+                bot.generation,
+                impact.damage,
+                impact.bot_downed,
+            ));
+            if impact.bot_finished {
                 statistics::finished(plan, active, bot.team);
                 if active.team() != bot.team
                     && let Some(recipient) = progression::RewardRecipient::from_active(active)
@@ -263,7 +264,7 @@ fn apply<W: Write>(
                     ));
                 }
             }
-            if lethal {
+            if impact.killed {
                 statistics::target_killed(plan, active, bot.team);
                 if active.team() != bot.team
                     && let Some(recipient) = progression::RewardRecipient::from_active(active)
@@ -281,31 +282,149 @@ fn apply<W: Write>(
                     plan.combat.new_rewards.push(reward);
                 }
             }
-            plan.combat.bot_firearm_kd = bot_kd;
+            plan.combat.bot_firearm_kd = impact.bot_kd;
         }
     }
-    audit["damage_calculation"] = impact.calculation;
-    audit["applied_damage"] = json!({"amount_hp":impact.amount,
-        "health_after_quarter_points":damage.health_quarter_points,
-        "replication_sequence":ctx.next_sequence});
-    audit["death_notice"] = json!(notice.as_ref().map(|n| n.audit()));
-    plan.combat.vehicle_impact_notice = notice;
+    plan.combat.vehicle_impact_notice = impact.notice;
+    let packet = plan
+        .replication
+        .character_packet(impact.packets, active.reservation.player);
     plan.replication.damage_delta = Some(packet.clone());
     plan.outgoing = Some(packet);
     Ok(())
 }
 
+/// The damage of one accepted contact, for a player's report and for a bot's
+/// vehicle alike. `Ok(None)` when it has no effect; `audit` says why.
+pub(crate) fn plan_impact<W: Write>(
+    engine: &Engine<W>,
+    leadership: &leadership_runtime::LeadershipPlan,
+    source: &Source,
+    victim: &Victim<'_>,
+    audit: &mut Value,
+) -> Result<Option<Impact>, &'static str> {
+    let rules = engine
+        .vehicle_collision_rules
+        .as_ref()
+        .ok_or("vehicle_collision_rules_missing")?;
+    let now = source.now;
+    let now_ms = now.as_millis() as u64;
+    // Someone who just got out of this vehicle is not run over by it.
+    if let Victim::Human(peer) = victim
+        && let Some((left, at)) = peer.ground_exit
+        && left == source.vehicle
+        && now.saturating_sub(at) < Duration::from_millis(rules.recent_exit_grace_ms)
+    {
+        audit["outcome"] = json!("recent_occupant");
+        return Ok(None);
+    }
+    let victim_velocity = match victim {
+        Victim::Human(peer) => {
+            let (previous, latest) = peer.tracking.client_motion();
+            rules.estimated_velocity(previous, latest, now_ms)
+        }
+        // Bot motion has no sampled history here; it counts as standing still.
+        Victim::Bot(_) => None,
+    };
+    let speed = closing_speed(source.vehicle_velocity, victim_velocity);
+    let friendly_fire = (victim.team() == source.vehicle_team).then(|| {
+        engine
+            .character_damage_rules
+            .as_ref()
+            .map_or(1.0, |rules| rules.friendly_fire_multiplier())
+    });
+    audit["closing_speed_mps"] = json!(speed);
+    audit["vehicle_velocity"] = json!(source.vehicle_velocity);
+    audit["target_velocity"] = json!(victim_velocity);
+    let Some(raw) = rules.raw_damage(source.kind, speed, friendly_fire) else {
+        audit["outcome"] = json!("below_minimum_speed");
+        return Ok(None);
+    };
+    audit["raw_damage_hp"] = json!(raw);
+    let Some(adjusted) = resolve(engine, leadership, source, victim, raw)? else {
+        audit["outcome"] = json!("no_damage");
+        return Ok(None);
+    };
+    let mut damage = adjusted.damage;
+    let killed = damage.health_quarter_points == 0 && victim.standing();
+    let mut life = None;
+    // A downed bot takes finishing damage; its kill belongs to the down.
+    let mut bot_downed = None;
+    let mut bot_finished = false;
+    match victim {
+        Victim::Human(peer) => {
+            let (model, next) = engine.plan_human_damage(peer, adjusted.amount, damage, now)?;
+            damage = model;
+            life = Some(next);
+        }
+        Victim::Bot(bot) => {
+            let was_downed = engine.bot_revivable(bot.object_index, now).is_some();
+            let (model, downed) =
+                engine.plan_bot_damage(bot.object_index, adjusted.amount, damage, now)?;
+            damage = model;
+            bot_downed = downed;
+            bot_finished = was_downed && downed.is_none();
+        }
+    }
+    let bot_victim = match victim {
+        Victim::Human(_) => None,
+        Victim::Bot(bot) => Some(bot_firearm_kd::Life {
+            index: bot.object_index,
+            generation: bot.generation,
+            team: bot.team,
+            health: bot.health_quarter_points,
+        }),
+    };
+    let counted = source.bot_driver.is_some() || bot_victim.is_some();
+    let bot_kd = (killed && counted && engine.match_terminal.is_none())
+        .then(|| bot_firearm_kd::Plan::prepare(engine, source.world, source.bot_driver, bot_victim))
+        .transpose()?;
+    let vehicle_id = 0x0100_0000 | u32::from(source.vehicle);
+    let defender = victim.index();
+    let notice = killed
+        .then(|| {
+            engine.plan_vehicle_impact_death_notice(
+                source.world,
+                defender,
+                source.driver,
+                vehicle_id,
+                rules.damage_source_type,
+            )
+        })
+        .transpose()?;
+    let packets = engine.character_packets(engine.character_damage_update(
+        source.sequence,
+        now_ms as u32,
+        defender,
+        damage,
+        damage.health_quarter_points == 0,
+    ))?;
+    audit["damage_calculation"] = adjusted.calculation;
+    audit["applied_damage"] = json!({"amount_hp":adjusted.amount,
+        "health_after_quarter_points":damage.health_quarter_points,
+        "replication_sequence":source.sequence});
+    audit["death_notice"] = json!(notice.as_ref().map(|n| n.audit()));
+    Ok(Some(Impact {
+        damage,
+        life,
+        bot_downed,
+        bot_finished,
+        killed,
+        bot_kd,
+        notice,
+        packets,
+    }))
+}
+
 /// The victim's adjusted damage: friendly-fire base and owned modifiers, then
 /// its armor at hit location 0 with no armor reduction.
 fn resolve<W: Write>(
-    ctx: &PlanningContext<'_, W>,
-    plan: &EventPlan,
+    engine: &Engine<W>,
+    leadership: &leadership_runtime::LeadershipPlan,
+    source: &Source,
     victim: &Victim<'_>,
     raw: f32,
-    driver: u32,
-    report: VehicleReport,
-) -> Result<Option<Impact>, &'static str> {
-    let engine = ctx.engine;
+) -> Result<Option<Adjusted>, &'static str> {
     let catalog = engine.item_catalog.retail_combat()?;
     let (kit, modifiers, health) = match victim {
         Victim::Human(peer) => (
@@ -322,7 +441,7 @@ fn resolve<W: Write>(
                     }
                 })
                 .ok_or("missing_target_loadout")?,
-            plan.leadership.modifiers(peer),
+            leadership.modifiers(peer),
             peer.life
                 .damage_health()
                 .ok_or("vehicle_collision_target_not_alive")?
@@ -340,15 +459,15 @@ fn resolve<W: Write>(
     let armor = armor::ArmorProfile::from_retail_loadout(&kit, catalog)?
         .with_modifiers(&modifiers)
         .with_incoming_base(engine.character_incoming_base(
-            driver,
-            report.defender,
-            ctx.active.reservation.world,
+            source.driver,
+            0x0380_0000 | u32::from(victim.index()),
+            source.world,
         ))?;
     let armor = match victim {
         Victim::Human(peer) if matches!(peer.life, CharacterLife::Incapacitated { .. }) => {
             armor.for_incapacitated(catalog)?
         }
-        Victim::Bot(bot) if engine.bot_revivable(bot.object_index, ctx.now).is_some() => {
+        Victim::Bot(bot) if engine.bot_revivable(bot.object_index, source.now).is_some() => {
             armor.for_incapacitated(catalog)?
         }
         _ => armor,
@@ -371,12 +490,12 @@ fn resolve<W: Write>(
         // Retail sends type 5 alone: a lethal impact can down, like a bullet.
         kinetic_response: false,
         location: 0,
-        attacker_id: driver,
-        source_object_id: report.attacker,
+        attacker_id: source.driver,
+        source_object_id: 0x0100_0000 | u32::from(source.vehicle),
         user_data: 0,
     }
     .apply(health)?;
-    Ok(Some(Impact {
+    Ok(Some(Adjusted {
         amount,
         damage,
         calculation,

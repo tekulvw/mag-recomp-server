@@ -3,9 +3,10 @@ use super::*;
 use crate::{
     acquisition_gameplay_engine::Runtime,
     acquisition_ground_runtime::{self as ground, Body, Key},
+    bot_ground_seats::GroundLeaving,
     dynamic_collision::{Geometry, Pose, geometry},
     ground_vehicles::Creation,
-    replication::{CharacterState, ObjectiveState},
+    replication::{CharacterPosition, CharacterState, ObjectiveState},
     vehicle_exit::BunkerExit,
 };
 use std::collections::BTreeMap;
@@ -18,9 +19,15 @@ struct OccupantExit {
     packet: Vec<u8>,
 }
 
+/// Everyone's way out of a vehicle: the players' and then the bots'.
+struct OccupantExits {
+    players: Vec<OccupantExit>,
+    bots: Vec<GroundLeaving>,
+}
+
 struct Delivery {
     driver: u16,
-    exits: Vec<OccupantExit>,
+    exits: OccupantExits,
     rule: &'static str,
 }
 
@@ -37,7 +44,7 @@ pub(crate) struct ArrivalRequest {
 
 /// The operational Escort of `chain` when its capture is complete and its
 /// Arrival is open; otherwise `None`.
-fn linked_escort(
+pub(crate) fn linked_escort(
     runtime: &Runtime,
     ground: &ground::Runtime,
     chain: &acquisition_control::Chain,
@@ -175,7 +182,7 @@ impl<W: Write> Engine<W> {
                 delivery.driver,
                 now,
             )?;
-            self.install_acquisition_occupant_exits(delivery.exits, now)?;
+            let bots = self.install_acquisition_occupant_exits(delivery.exits, now)?;
             ground.deliver(key)?;
             if let Some(witness) = witness {
                 rewards.insert(chain.arrival_token, witness);
@@ -198,6 +205,7 @@ impl<W: Write> Engine<W> {
                 "vehicle":key.object_id(),"driver":delivery.driver,
                 "requested":requested,"rule":delivery.rule}),
             );
+            audit.extend(bots.into_iter().map(|(_, receipt)| receipt));
         }
         Ok((audit, Vec::new()))
     }
@@ -229,7 +237,7 @@ impl<W: Write> Engine<W> {
             let vehicle = self
                 .current_ground_vehicle(key.index)
                 .ok_or("acquisition_delivery_vehicle_missing")?;
-            let exits = self.plan_acquisition_occupant_exits(&vehicle, now)?;
+            let exits = self.plan_acquisition_occupant_exits(&vehicle, false, now)?;
             return Ok(Some(Delivery {
                 driver: driver.unwrap_or(u16::MAX),
                 exits,
@@ -303,7 +311,7 @@ impl<W: Write> Engine<W> {
         if !qualified {
             return Ok(None);
         }
-        let exits = self.plan_acquisition_occupant_exits(&vehicle, now)?;
+        let exits = self.plan_acquisition_occupant_exits(&vehicle, false, now)?;
         Ok(Some(Delivery {
             driver,
             exits,
@@ -415,6 +423,94 @@ impl<W: Write> Engine<W> {
         Ok(vec![message])
     }
 
+    /// The middle of the trigger box of an Arrival on the ground plane.
+    pub(crate) fn arrival_middle(&self, arrival_token: u32) -> Option<[f64; 2]> {
+        let setup = &self.acquisition_gameplay.as_ref()?.setup;
+        let [x, _, z] = setup.arrival_triggers.get(&arrival_token)?.centre;
+        Some([x.into(), z.into()])
+    }
+
+    /// Whether the upright line from `foot` meets the trigger box of an Arrival.
+    pub(crate) fn arrival_box_meets(
+        &self,
+        arrival_token: u32,
+        foot: [f64; 3],
+        height: f64,
+    ) -> bool {
+        let runtime = self.acquisition_gameplay.as_ref();
+        let trigger =
+            runtime.and_then(|runtime| runtime.setup.arrival_triggers.get(&arrival_token));
+        trigger.is_some_and(|trigger| trigger.overlaps_column(foot, height, 0.))
+    }
+
+    /// Whether the server has the container of an Arrival, which decides what
+    /// its delivery asks, and whether that is over a vehicle's origin.
+    pub(crate) fn arrival_container(
+        &self,
+        arrival_token: u32,
+        origin: crate::replication::CharacterPosition,
+    ) -> Option<(bool, bool)> {
+        let setup = &self.acquisition_gameplay.as_ref()?.setup;
+        let trigger = setup.arrival_triggers.get(&arrival_token)?;
+        let mut budget = setup.physics.query_limits.max_support_points;
+        let over = setup.arrival_static.as_ref().is_some_and(|scene| {
+            scene.positive_hit(origin, setup.filter_rows, &mut budget) == Ok(true)
+        });
+        Some((arrival_container_modelled(setup, trigger).ok()?, over))
+    }
+
+    /// Ask for the delivery of an Escort for the bot that drives it, as the
+    /// client of a player asks at the trigger. The request stays until the
+    /// objective tick takes it, so asking again does nothing meanwhile. An
+    /// answer other than the `last` one is recorded.
+    pub(crate) fn file_bot_arrival(
+        &mut self,
+        arrival_token: u32,
+        vehicle: Key,
+        driver: crate::bot_crews::Crew,
+        last: Option<Result<(), &'static str>>,
+        now: Duration,
+        wall: u64,
+    ) -> Result<Result<(), &'static str>, &'static str> {
+        let (runtime, ground) = (self.acquisition_gameplay.as_ref())
+            .zip(self.ground_runtime.as_ref())
+            .ok_or("acquisition_gameplay_unavailable")?;
+        let chains = runtime.setup.controller.chains();
+        let chain = chains.iter().find(|c| c.arrival_token == arrival_token);
+        let answer = match chain {
+            None => Err("acquisition_arrival_unknown"),
+            Some(_) if !runtime.started() => Err("acquisition_gameplay_not_started"),
+            Some(chain) => match linked_escort(runtime, ground, chain)? {
+                None => Err("acquisition_arrival_unavailable"),
+                Some(linked) if linked != vehicle => Err("acquisition_arrival_vehicle_not_linked"),
+                Some(_) => Ok(()),
+            },
+        };
+        if last != Some(answer) {
+            self.record(
+                json!({"op":"acquisition_arrival_request","timestamp_ms":now.as_millis() as u64,
+                    "bot":driver.bot,"bot_generation":driver.generation,
+                    "objective":arrival_token,"accepted":answer.is_ok(),"reason":answer.err(),
+                    "vehicle":vehicle.object_id()}),
+                wall,
+            )?;
+        }
+        if answer.is_ok()
+            && let Some(runtime) = &mut self.acquisition_gameplay
+        {
+            runtime
+                .arrival_requests
+                .entry(arrival_token)
+                .or_insert(ArrivalRequest {
+                    vehicle,
+                    player: driver.bot,
+                    generation: driver.generation,
+                    timestamp_ms: now.as_millis() as u32,
+                });
+        }
+        Ok(answer)
+    }
+
     /// Outer errors are configuration faults; inner errors refuse the request.
     fn admit_arrival_request(
         &self,
@@ -453,20 +549,24 @@ impl<W: Write> Engine<W> {
         }))
     }
 
+    /// Returns the bots that got out, each with its record.
     pub(crate) fn stage_acquisition_ground_ejection(
         &mut self,
         vehicle: &Creation,
         now: Duration,
-    ) -> Result<(), &'static str> {
-        let exits = self.plan_acquisition_occupant_exits(vehicle, now)?;
+    ) -> Result<Vec<(u16, Value)>, &'static str> {
+        let exits = self.plan_acquisition_occupant_exits(vehicle, true, now)?;
         self.install_acquisition_occupant_exits(exits, now)
     }
 
+    /// Where everybody aboard gets out. A delivery can wait until there is room;
+    /// a destroyed vehicle cannot, and puts them out (`at_once`) wherever it is.
     fn plan_acquisition_occupant_exits(
         &self,
         vehicle: &Creation,
+        at_once: bool,
         now: Duration,
-    ) -> Result<Vec<OccupantExit>, &'static str> {
+    ) -> Result<OccupantExits, &'static str> {
         let mut occupants: Vec<_> = self
             .active
             .iter()
@@ -485,10 +585,14 @@ impl<W: Write> Engine<W> {
             let (generation, state) = match actor.life {
                 CharacterLife::Alive { generation, .. } => (generation, 1),
                 CharacterLife::Incapacitated { generation, .. } => (generation, 7),
+                _ if at_once => continue,
                 _ => return Err("invalid_acquisition_delivery_occupant"),
             };
             let player = actor.reservation.player;
-            let exit = self.ground_exit_with_reserved(vehicle, player, &reserved)?;
+            let exit = match self.ground_exit_with_reserved(vehicle, player, &reserved) {
+                Err(_) if at_once => self.exit_from_wreck(vehicle, actor, &reserved)?,
+                exit => exit?,
+            };
             let state = CharacterState {
                 state,
                 stance: 0,
@@ -512,15 +616,51 @@ impl<W: Write> Engine<W> {
                 packet,
             });
         }
-        Ok(exits)
+        Ok(OccupantExits {
+            players: exits,
+            bots: self.plan_bots_out(vehicle, reserved, now)?,
+        })
+    }
+
+    /// The way out of a destroyed vehicle with no free place at its doors: one
+    /// nearby or at the squad's insertion, else the door all the same, else where
+    /// the vehicle is.
+    fn exit_from_wreck(
+        &self,
+        vehicle: &Creation,
+        actor: &Active,
+        reserved: &[CharacterPosition],
+    ) -> Result<BunkerExit, &'static str> {
+        let nearby = self.spawn_catalog.as_ref().and_then(|catalog| {
+            let player = actor.reservation.player;
+            let squad = actor.squad_catalog.squad_index();
+            self.current_ground_exit_with_reserved(vehicle, player, catalog, squad, reserved)
+                .ok()
+        });
+        if let Some(found) = nearby {
+            return Ok(found.exit);
+        }
+        let door = vehicle
+            .exit_policy()
+            .and_then(|policy| policy.exit(u32::MAX).ok());
+        if let Some(door) = door
+            && let Ok(position) = correction_ack::quantized(door.position)
+        {
+            return Ok(BunkerExit { position, ..door });
+        }
+        Ok(BunkerExit {
+            candidate_index: 0,
+            position: correction_ack::quantized(vehicle.position)?,
+            packed_yaw: 0,
+        })
     }
 
     fn install_acquisition_occupant_exits(
         &mut self,
-        exits: Vec<OccupantExit>,
+        exits: OccupantExits,
         now: Duration,
-    ) -> Result<(), &'static str> {
-        for planned in exits {
+    ) -> Result<Vec<(u16, Value)>, &'static str> {
+        for planned in exits.players {
             let actor = self
                 .active
                 .iter_mut()
@@ -559,6 +699,14 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(planned.packet.clone());
             }
         }
-        Ok(())
+        let mut bots = Vec::with_capacity(exits.bots.len());
+        for leaving in exits.bots {
+            bots.push((
+                leaving.bot(),
+                leaving.receipt("vehicle_let_everyone_out", now),
+            ));
+            self.install_ground_leaving(leaving, now)?;
+        }
+        Ok(bots)
     }
 }

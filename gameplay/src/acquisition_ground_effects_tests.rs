@@ -40,6 +40,11 @@ fn destruction_fixture(wall: bool) -> Engine<Vec<u8>> {
 }
 
 fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec<u8>> {
+    destruction_fixture_by(wall, detached.then_some(1))
+}
+
+/// Destroyed by the plant of a bot of this team, else by the other player.
+fn destruction_fixture_by(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
     let mut engine =
         ground_firearm_fixture(135., false).with_collision_world(destruction_scene(wall));
     let sha = engine
@@ -105,12 +110,12 @@ fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec
         player_tracking::PositionOrigin::ServerExit,
         3300,
     );
-    if detached {
+    if let Some(team) = planter {
         let source = crate::objective_control::BotPlantSource {
             player: 1,
             allocation: 23,
             life: 1,
-            team: 1,
+            team,
             world: 1,
             round: engine.round_number,
         };
@@ -497,6 +502,373 @@ fn detached_ground_damage_origin_survives_repair_and_changes_only_on_applied_dam
         ground.get(4).unwrap().damage_wire().last_attacker,
         0x0380_0001
     );
+}
+
+/// SYNTHETIC: a bot in `seat` since before the Escort of the fixture caught fire.
+fn aboard_since_before(engine: &mut Engine<Vec<u8>>, seat: u8, shown: Option<u8>) -> u16 {
+    crate::ground_turrets::tests::opt_in(engine, 4);
+    let mut whole = ground_firearm_fixture(135., false);
+    crate::ground_turrets::tests::opt_in(&mut whole, 4);
+    let mut burning = std::mem::replace(&mut engine.ground_runtime, whole.ground_runtime).unwrap();
+    let bot = crate::bot_ground_seats::tests::board(engine, 4, seat, shown, 3250);
+    let used = engine.ground_runtime.take().unwrap();
+    burning.install_turret(4, used.get(4).unwrap().turret.clone().unwrap());
+    engine.ground_runtime = Some(burning);
+    dress(engine, bot);
+    bot
+}
+
+/// Dress `bot` as the fixture's people are, so that it can be hurt.
+fn dress(engine: &mut Engine<Vec<u8>>, bot: u16) {
+    let worn = engine.peers["synthetic-reservation-0000"]
+        .spawned_loadout
+        .clone();
+    let bot = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    bot.target.loadout = worn.unwrap();
+}
+
+/// A player drives, one bot is at the gun, and the Escort burns out.
+#[test]
+fn a_destroyed_escort_kills_the_bots_and_players_aboard_once_each() {
+    use crate::bot_ground_seats::tests::Sight;
+    let mut engine = destruction_fixture(true);
+    let gunner = aboard_since_before(&mut engine, 1, None);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    assert_eq!(vehicle.state, 4);
+    assert!(!vehicle.turret.as_ref().unwrap().has_grant());
+    let player = &engine.peers["synthetic-reservation-0000"];
+    assert!(!player.life.is_alive() && player.ground_seat.is_none());
+    let bot = &engine.bot_registry.bots[&gunner];
+    assert_eq!((bot.health, bot.seat), (0, None));
+    assert_eq!(bot.damage.last_attacker, 0x0380_0001);
+    assert_eq!(
+        engine
+            .ground_occupants(4, crate::character_seats::Count::Everyone)
+            .count(),
+        0
+    );
+    // Whoever burnt it is credited once for each of the two.
+    let killer = engine.active.as_ref().unwrap();
+    let kills: Vec<_> = killer.reward_statistics.values().collect();
+    assert!(kills.contains(&&2), "{:?}", killer.reward_statistics);
+    assert!(
+        kills.iter().all(|count| **count <= 2),
+        "{:?}",
+        killer.reward_statistics
+    );
+    // Everyone is shown both dead outside, and the gun and wheel free.
+    let sight = Sight::of(&engine);
+    for reader in [0, 1] {
+        assert_eq!(
+            (sight.seat(reader, 0), sight.seat(reader, gunner)),
+            (None, None)
+        );
+        assert_eq!(
+            sight.wheel_and_gun(reader, 4),
+            (Some(0x105), Some(u16::MAX))
+        );
+        for body in [0, gunner] {
+            assert!((sight.place(reader, body).x - 1000.).abs() < 8.);
+        }
+    }
+}
+
+#[test]
+fn a_destroyed_escort_with_only_a_bot_at_the_wheel_kills_it() {
+    use crate::bot_ground_seats::tests::Sight;
+    let mut engine = destruction_fixture(true);
+    engine
+        .peers
+        .get_mut("synthetic-reservation-0000")
+        .unwrap()
+        .ground_seat = None;
+    let driver = aboard_since_before(&mut engine, 0, Some(3));
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let bot = &engine.bot_registry.bots[&driver];
+    assert_eq!((bot.health, bot.seat), (0, None));
+    assert!(engine.bot_driver(4).is_none());
+    assert!(engine.peers["synthetic-reservation-0000"].life.is_alive());
+    let sight = Sight::of(&engine);
+    assert_eq!(sight.seat(0, driver), None);
+    assert_eq!(sight.wheel_and_gun(0, 4).0, Some(0x105));
+}
+
+/// SYNTHETIC: a whole Escort with bots at the wheel and the gun, on a floor that
+/// 2.12 command abilities can hit, and a leader of either side to call them.
+fn crew_under_212_abilities(
+    change: impl Fn(&mut crate::active_ability_effects::EffectRules),
+) -> (Engine<Vec<u8>>, [u16; 2]) {
+    let mut engine = destruction_fixture(false);
+    let occupant = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+    occupant.ground_seat = None;
+    // Not the burning one.
+    engine.ground_runtime = ground_firearm_fixture(135., false).ground_runtime;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(4).unwrap().key;
+    let blast = ground::Destruction {
+        damage: 70.,
+        full_radius: 8.,
+        half_radius: 4.,
+    };
+    let abilities = ground::Capabilities {
+        destruction: Some(blast),
+        ..Default::default()
+    };
+    ground.configure(key, abilities).unwrap();
+    crate::ground_turrets::tests::opt_in(&mut engine, 4);
+    let mut board = |seat, shown| {
+        let bot = crate::bot_ground_seats::tests::board(&mut engine, 4, seat, shown, 3350);
+        dress(&mut engine, bot);
+        bot
+    };
+    let (driver, gunner) = (board(0, Some(3)), board(1, None));
+    let mut floor: Value = json!({
+        "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
+        "metadata":{"map_name":"synthetic_arena","build":"synthetic","provenance":["synthetic"],
+            "unknowns":[],"coverage":"provisional"}
+    });
+    floor["instances"] = json!([{
+        "id":"invented-floor",
+        "vertices_xyz":[[950.,2.,950.],[1120.,2.,950.],[950.,2.,1080.],[1120.,2.,1080.]],
+        "triangles":[[0,1,2],[1,2,3]], "material_index":255,
+        "collision":{"filter_info":9,"ray_child_filter_info":0,"convex_radius":0.,
+            "provenance":"synthetic","child_filter_policy":"uniform"}
+    }]);
+    let floor = floor.to_string();
+    let floor = collision::CollisionWorld::from_bytes(floor.as_bytes(), Default::default());
+    engine.collision_world = Some(floor.unwrap());
+    let runtime = engine.acquisition_gameplay.as_mut().unwrap();
+    let setup = std::sync::Arc::get_mut(&mut runtime.setup).unwrap();
+    let rows = &mut setup.filter_rows;
+    rows[6] |= (1 << 6) | (1 << 21) | (1 << 22);
+    rows[19] |= 1 | (1 << 9);
+    rows[24] |= 1 | (1 << 9);
+    let mut setup = crate::active_ability_v212_tests::setup();
+    setup.map_name = engine.map_name().to_owned();
+    setup.effects.iter_mut().for_each(|row| change(&mut row.3));
+    engine.active_abilities = Some(std::sync::Arc::new(setup).runtime().unwrap());
+    (engine, [driver, gunner])
+}
+
+/// Every update from `from` on until the ability is over; the last one's time.
+fn until_over(
+    engine: &mut Engine<Vec<u8>>,
+    ability: crate::active_abilities::Ability,
+    from: u64,
+) -> u64 {
+    let mut now = from;
+    while engine.command_effect_active_for_test(ability) {
+        now += 50;
+        assert!(now < from + 30_000);
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(now), 4)
+            .unwrap();
+    }
+    now
+}
+
+#[test]
+fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
+    use crate::{
+        active_abilities::Ability, active_ability_effects::EffectRules,
+        bot_ground_seats::tests::Sight,
+    };
+    let (mut engine, crew) = crew_under_212_abilities(|rules| {
+        if let EffectRules::MortarBarrage(rules) = rules {
+            (rules.damage, rules.inner_radius, rules.outer_radius) = (900., 6., 9.);
+        }
+    });
+    let caller = engine.active.as_ref().unwrap().reservation.player;
+    engine.active.as_mut().unwrap().tracking.server_position(
+        replication::CharacterPosition {
+            x: 1050.,
+            y: 3.,
+            z: 1050.,
+        },
+        player_tracking::PositionOrigin::ServerExit,
+        3350,
+    );
+    let at = Duration::from_millis(3400);
+    engine
+        .arm_command_for_test(caller, Ability::MortarBarrage, [1000., 2., 1000.], at)
+        .unwrap();
+    let ended = until_over(&mut engine, Ability::MortarBarrage, 3400);
+    for now in (ended + 50..ended + 10_000).step_by(50) {
+        let now = Duration::from_millis(now);
+        engine.tick_acquisition_objectives(now, 4).unwrap();
+    }
+    let log = String::from_utf8_lossy(&engine.writer).into_owned();
+    assert!(!log.contains("active_ability_effect_failed"), "{log}");
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    assert_eq!(vehicle.state, 4);
+    assert!(!vehicle.turret.as_ref().unwrap().has_grant());
+    let attacker = 0x0380_0000 | u32::from(caller);
+    for bot in crew {
+        let bot = &engine.bot_registry.bots[&bot];
+        assert_eq!((bot.health, bot.seat), (0, None));
+        assert_eq!(bot.damage.last_attacker, attacker);
+    }
+    assert!(engine.bot_driver(4).is_none());
+    let sight = Sight::of(&engine);
+    for bot in crew {
+        assert_eq!(sight.seat(caller, bot), None);
+    }
+    assert_eq!(
+        sight.wheel_and_gun(caller, 4),
+        (Some(0x105), Some(u16::MAX))
+    );
+}
+
+/// They are seen in their seats, and no longer once they are dead there.
+#[test]
+fn a_212_recon_uav_marks_the_bot_crew_of_a_vehicle_until_it_dies() {
+    use crate::{active_abilities::Ability, active_ability_effects::EffectRules};
+    let (mut engine, crew) = crew_under_212_abilities(|rules| {
+        if let EffectRules::ReconUav(rules) = rules {
+            (rules.radius, rules.duration_ms, rules.detection_seconds) = (40., 3_000, 20.);
+        }
+    });
+    let bots = &engine.bot_registry.bots;
+    let theirs = bots[&crew[0]].target.squad.team();
+    // Of the other side than the crew.
+    let caller = engine.active.iter().chain(engine.peers.values());
+    let caller = caller.filter(|actor| actor.team() != theirs);
+    let caller = caller.map(|actor| actor.reservation.player).next().unwrap();
+    let at = Duration::from_millis(3400);
+    engine
+        .arm_command_for_test(caller, Ability::ReconUav, [1000., 2., 1000.], at)
+        .unwrap();
+    let ended = until_over(&mut engine, Ability::ReconUav, 3400);
+    let marked = |engine: &Engine<Vec<u8>>| {
+        let marked = engine.active_abilities.as_ref().unwrap().marked_for_test();
+        crew.map(|bot| marked.contains(&bot))
+    };
+    assert_eq!(marked(&engine), [true, true]);
+    let generation = engine.bot_registry.bots[&crew[1]].target.runtime.unwrap();
+    let dead = replication::CharacterDamage {
+        health_quarter_points: 0,
+        ..bot_registry::initial_damage()
+    };
+    let now = Duration::from_millis(ended + 50);
+    engine
+        .apply_bot_damage(crew[1], generation.generation, dead, now)
+        .unwrap();
+    engine.tick_acquisition_objectives(now, 4).unwrap();
+    assert_eq!(marked(&engine), [true, false]);
+}
+
+/// The burning Escort explodes 3 m from another one with a bot in it: as with
+/// a player there, the vehicle takes the blast and the bot does not.
+#[test]
+fn an_explosion_passes_over_a_bot_seated_in_another_vehicle() {
+    let mut engine = destruction_fixture_with_bot_origin(false, true);
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    let second = runtime.get(5).unwrap();
+    let key = second.key;
+    let respawn = ground::QualifiedRespawn {
+        spawn_point_index: second.source_spawn_point_index,
+        spawn_point_token: second.source_spawn_point_token,
+        active: true,
+        pose: ground::Pose {
+            position: replication::CharacterPosition {
+                x: 997.,
+                y: 3.,
+                z: 1000.,
+            },
+            rotation: second.pose.rotation,
+        },
+    };
+    runtime.respawn_existing(key, respawn, false).unwrap();
+    runtime.update(key, 0., 0).unwrap();
+    let whole = runtime.get(5).unwrap().health_quarter_points;
+    let bot = crate::bot_ground_seats::tests::board(&mut engine, 5, 2, None, 3350);
+    dress(&mut engine, bot);
+    let healthy = engine.bot_registry.bots[&bot].health;
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let second = engine.ground_runtime.as_ref().unwrap().get(5).unwrap();
+    assert!(!second.is_dead() && second.health_quarter_points < whole);
+    let bot = &engine.bot_registry.bots[&bot];
+    assert!(bot.seat.is_some());
+    assert_eq!(bot.health, healthy);
+}
+
+/// Where damage among teammates is switched off, whoever is aboard outlives a
+/// vehicle that a teammate destroys. They get out, also where no place is free,
+/// and the world goes on.
+#[test]
+fn whoever_outlives_a_destroyed_vehicle_gets_out_of_it() {
+    for (walled_in, at_the_edge) in [(false, false), (true, false), (true, true)] {
+        let mut engine = destruction_fixture_by(false, Some(0));
+        let sha = engine.spawn_catalog.as_ref().unwrap().source_sha256();
+        let rules = json!({"schema_version":1,"application_id":20231,
+            "map_name":"synthetic_arena","game_type":1,"friendly_fire_multiplier":0.,
+            "provenance":{"spawn_catalog_sha256":sha,"source":"synthetic"}});
+        let rules = character_damage_rules::Rules::from_json(&rules.to_string()).unwrap();
+        engine.character_damage_rules = Some(rules);
+        let runtime = engine.ground_runtime.as_ref().unwrap();
+        let vehicle = runtime.get(4).unwrap().clone();
+        // Bots may stand at the doors.
+        engine.bot_registry.ground_seats_used = true;
+        if walled_in {
+            engine.collision_world = Some(lidded_scene());
+        }
+        if at_the_edge {
+            let mut pose = vehicle.pose;
+            pose.position.x = 0.1;
+            let runtime = engine.ground_runtime.as_mut().unwrap();
+            runtime.force_pose(vehicle.key, pose).unwrap();
+        }
+        let place = engine.current_ground_vehicle(4).unwrap().position;
+        let who = "synthetic-reservation-0000";
+        for step in 0..3 {
+            engine
+                .tick_acquisition_objectives(Duration::from_millis(7300 + 50 * step), 4)
+                .unwrap();
+        }
+        assert_ne!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(4)
+                .unwrap()
+                .state,
+            3
+        );
+        let rider = &engine.peers[who];
+        assert!(rider.life.is_alive(), "{walled_in} {at_the_edge}");
+        assert!(rider.ground_seat.is_none());
+        let stands = rider.tracking.sample.unwrap().position;
+        stands.validate().unwrap();
+        assert!((stands.x - place.x).hypot(stands.z - place.z) < 20.);
+    }
+}
+
+/// The floor with two lids over it, under which nobody can stand.
+fn lidded_scene() -> collision::CollisionWorld {
+    let sheet = |id: &str, y: f64| {
+        json!({"id":id,"vertices_xyz":[[0.,y,980.],[1120.,y,980.],[0.,y,1080.],[1120.,y,1080.]],
+            "triangles":[[0,1,2],[1,2,3]]})
+    };
+    collision::CollisionWorld::from_bytes(
+        json!({
+            "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
+            "metadata":{"map_name":"synthetic_arena","build":"synthetic",
+                "provenance":["synthetic"],"unknowns":[],"coverage":"provisional"},
+            "instances":[sheet("floor", 2.), sheet("lid", 2.6), sheet("lid-above", 4.2)],
+        })
+        .to_string()
+        .as_bytes(),
+        Default::default(),
+    )
+    .unwrap()
 }
 
 /// A client may say at any time that it is not ready. Its living character is

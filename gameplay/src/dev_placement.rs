@@ -13,7 +13,7 @@
 //! nothing. Every request gets one `op: dev_placement` record saying what was
 //! done or why it was refused.
 //!
-//! Four modes, each through a placement the server already uses:
+//! Five modes, each through a placement the server already uses:
 //!
 //! - On foot (no `vehicle`): the same push the Acquisition spawn blockers and
 //!   `--development-spawn-correction` send, one ordinary Character update
@@ -37,6 +37,8 @@
 //!   nobody sits in, forced the same way.
 //! - `"bot": {"index": N, "hold_seconds": S}`: holds one bot still, placed
 //!   first if asked (see [`bot`]).
+//! - `"drive": {"vehicle": V, "route": "NAME"}`: a bot drives a vehicle down a
+//!   prepared road (see [`drive`]).
 //!
 //! Map axes: north is +z and west is +x. `yaw_deg` is the facing in degrees
 //! from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east.
@@ -107,12 +109,15 @@ pub struct Request {
     pub snap_to_ground: bool,
     #[serde(default)]
     pub vehicle: Option<VehicleRequest>,
-    /// Bot mode: the bot to hold (and place), or to release.
+    /// Bot mode: the bot to hold (and place), to put at a gun, or to release.
     #[serde(default)]
     pub bot: Option<bot::BotRequest>,
     /// Bot mode: place the bot ahead of a player instead of at `position`.
     #[serde(default)]
     pub in_front_of_player: Option<bot::InFrontOf>,
+    /// Drive mode: a bot drives a vehicle down a prepared road.
+    #[serde(default)]
+    pub drive: Option<drive::DriveRequest>,
 }
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +157,9 @@ impl Request {
             return Err("invalid_reservation_prefix");
         }
         let targeted = self.player.is_some() || self.reservation_prefix.is_some();
+        if let Some(drive) = &self.drive {
+            return drive.check(self, targeted);
+        }
         if let Some(bot) = self.bot {
             return bot.check(self, targeted);
         }
@@ -341,9 +349,11 @@ enum Plan {
     Vehicle {
         runtime: acquisition_ground_runtime::Runtime,
         occupants: Vec<Occupant>,
+        bots: Vec<(u16, replication::CharacterPosition)>,
         packet: Vec<u8>,
     },
     Bot(bot::BotPlan),
+    Drive(drive::DrivePlan),
 }
 struct Occupant {
     id: String,
@@ -435,10 +445,17 @@ impl<W: Write> Engine<W> {
             "snap_to_ground":request.snap_to_ground,
             "vehicle":request.vehicle.map(|v| json!({"mode":v.mode,"index":v.index})),
             "timestamp_ms":now.as_millis() as u64});
-        let planned = match request.bot {
-            Some(bot) => {
+        let planned = match (request.bot, &request.drive) {
+            (_, Some(drive)) => {
+                record["drive"] = json!(drive);
+                self.plan_dev_drive(drive, now, &mut record)
+            }
+            (Some(bot), None) => {
                 record["bot"] = json!({"index":bot.index,"hold_seconds":bot.hold_seconds,
                     "release":bot.release});
+                if let Some(gun) = bot.gun {
+                    record["bot"]["gun"] = json!(gun);
+                }
                 record["in_front_of_player"] = json!(
                     request
                         .in_front_of_player
@@ -446,7 +463,7 @@ impl<W: Write> Engine<W> {
                 );
                 self.plan_dev_bot(request, bot, now, &mut record)
             }
-            None => self.plan_dev_placement(request, now, &mut record),
+            (None, None) => self.plan_dev_placement(request, now, &mut record),
         };
         match planned {
             Err(reason) => {
@@ -458,6 +475,11 @@ impl<W: Write> Engine<W> {
                 record["outcome"] = json!("applied");
                 self.record(record, wall)?;
                 self.commit_dev_bot(plan, request, now, wall)?;
+            }
+            Ok(Plan::Drive(plan)) => {
+                record["outcome"] = json!("applied");
+                self.record(record, wall)?;
+                self.commit_dev_drive(plan, now, wall)?;
             }
             Ok(plan) => {
                 record["outcome"] = json!("applied");
@@ -664,7 +686,12 @@ impl<W: Write> Engine<W> {
             .chain(self.peers.values())
             .filter(|a| a.ground_seat.is_some_and(|s| s.vehicle_index == index))
             .collect();
-        if vehicle.mode == VehicleMode::Empty && !occupants.is_empty() {
+        if vehicle.mode == VehicleMode::Empty
+            && self
+                .ground_occupants(index, crate::character_seats::Count::Everyone)
+                .next()
+                .is_some()
+        {
             return Err("vehicle_occupied");
         }
         let position = self.dev_placement_point(
@@ -729,9 +756,11 @@ impl<W: Write> Engine<W> {
         );
         record["mechanism"] = json!("ground_vehicle_force_pose");
         record["publication_hex"] = json!(protocol::encode_hex(&packet));
+        let bots = self.bot_places(index, &runtime);
         Ok(Plan::Vehicle {
             runtime,
             occupants: moved,
+            bots,
             packet,
         })
     }
@@ -782,9 +811,11 @@ impl<W: Write> Engine<W> {
             Plan::Vehicle {
                 runtime,
                 occupants,
+                bots,
                 packet,
             } => {
                 self.ground_runtime = Some(runtime);
+                self.place_carried(bots);
                 for occupant in occupants {
                     if let Some(actor) = self.dev_placement_actor_mut(&occupant.id) {
                         actor.fall_tracker = occupant.fall;
@@ -795,8 +826,8 @@ impl<W: Write> Engine<W> {
                 }
                 self.broadcast_ground_packet(packet);
             }
-            // Committed by `commit_dev_bot`.
-            Plan::Bot(_) => (),
+            // Committed by `commit_dev_bot` and `commit_dev_drive`.
+            Plan::Bot(_) | Plan::Drive(_) => (),
         }
     }
 
@@ -918,6 +949,8 @@ impl<W: Write> Engine<W> {
 
 #[path = "dev_placement_bot.rs"]
 pub mod bot;
+#[path = "dev_placement_drive.rs"]
+pub mod drive;
 
 #[cfg(test)]
 #[path = "dev_placement_tests.rs"]

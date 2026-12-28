@@ -47,6 +47,7 @@ pub mod ballistics;
 pub mod blast_rules;
 pub mod blast_visibility;
 pub mod bootstrap_loadouts;
+mod bot_absent_clients;
 mod bot_armed_objectives;
 mod bot_assault;
 mod bot_blast;
@@ -54,11 +55,15 @@ mod bot_breach;
 mod bot_cover;
 #[cfg(test)]
 mod bot_cover_tests;
+mod bot_crews;
 mod bot_demolition;
+mod bot_vehicles;
 // Filled by the three-team bot work; declared here so it never edits this file.
 mod bot_escalation_objectives;
 mod bot_firearm_kd;
 pub mod bot_firearms;
+mod bot_ground_seats;
+mod bot_gunners;
 pub mod bot_healing;
 pub mod bot_incapacitation;
 mod bot_interdiction_objectives;
@@ -79,6 +84,9 @@ mod bot_repair;
 pub mod bot_resupply;
 pub mod bot_resupply_approach_policy;
 pub mod bot_resupply_catalog;
+mod bot_road_breach;
+mod bot_seats;
+mod bot_shots;
 mod bot_spawn_selection;
 mod bot_squad_orders;
 #[cfg(test)]
@@ -198,6 +206,7 @@ mod resources;
 mod reward_outbox;
 mod v212_surplus;
 mod vehicle_hit_areas;
+mod vehicle_routes;
 mod verified_read;
 mod world_bounds;
 mod world_tick;
@@ -218,6 +227,7 @@ mod ballistic_projectile_motion;
 mod character_coalescing;
 pub mod character_damage_rules;
 mod character_frag_damage;
+mod character_seats;
 pub mod domination_helo;
 mod domination_helo_damage;
 mod domination_helo_engine;
@@ -314,6 +324,8 @@ pub mod tick_timing;
 pub mod turret;
 pub mod underbarrel_launchers;
 pub mod vehicle_collision;
+mod vehicle_contacts;
+mod vehicle_driving;
 pub mod vehicle_exit;
 pub mod weapon_scavenge;
 mod weapon_swap;
@@ -1448,7 +1460,12 @@ struct Active {
     /// The bots this client has created, or will once its queue drains. Unlike
     /// `BotRegistry::known`, a stay on the deploy screen does not end this: the
     /// client keeps them until it is told that they have gone.
-    created_bots: std::collections::BTreeSet<u16>,
+    /// Shared, since staged effects capture it for every client in every tick.
+    created_bots: std::sync::Arc<std::collections::BTreeSet<u16>>,
+    /// FIFO frame numbers of what waits for this client of bots it takes no
+    /// updates of now, and what it was not told: see `bot_absent_clients`.
+    absent_frames: std::collections::VecDeque<u64>,
+    missed_guns: std::collections::BTreeSet<bot_gunners::GunMount>,
     /// FIFO frame numbers of this player's own queued seat changes.
     seat_frames: std::collections::VecDeque<u64>,
     /// FIFO frame number of this player's last queued respawn, and whether it
@@ -1566,6 +1583,9 @@ pub struct Engine<W: Write> {
     /// Engine ↔ 2.12 ObjectUpdate sequences per 1793 recipient (identity until
     /// an update is split).
     v212_sequences: std::collections::BTreeMap<String, protocol_v212::live::SequenceMap>,
+    /// Whose player sits in which ground vehicle, and the follow interval its
+    /// client has for it, per 1793 recipient.
+    v212_followers: std::collections::BTreeMap<String, protocol_v212::follow::Follower>,
     /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
     /// its full end-of-game sheet at the next CharacterStatsComplete.
     v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
@@ -1586,6 +1606,9 @@ pub struct Engine<W: Write> {
     split_update: Option<weapon_scavenge::CharacterPackets>,
     world_epoch: Option<Duration>,
     bot_registry: bot_registry::BotRegistry,
+    bot_crews: bot_crews::Crews,
+    bot_vehicles: bot_vehicles::Vehicles,
+    bot_gunners: bot_gunners::Gunners,
     bot_perception: bot_perception::World,
     bot_cover: bot_cover::World,
     /// Spawn-route qualification jobs that run off the world tick.
@@ -1656,6 +1679,8 @@ pub struct Engine<W: Write> {
     interdiction_config: Option<std::sync::Arc<interdiction_config::Config>>,
     /// The selected 2.12 map's team borders (`world_bounds`); no rule without.
     map_border: Option<std::sync::Arc<map_border::Borders>>,
+    /// The prepared roads of the selected map's vehicles; no bot drives without.
+    vehicle_routes: Option<std::sync::Arc<vehicle_routes::Routes>>,
     interdiction: Option<interdiction_rules::Interdiction>,
     /// Interdiction's ground vehicles; `None` unless its profile opts in.
     interdiction_ground: Option<interdiction_ground::Runtime>,
@@ -1717,6 +1742,8 @@ pub struct Engine<W: Write> {
     active_ability_damage_team: Option<(u32, u32, u8)>,
     fall_damage_rules: Option<fall_damage::Rules>,
     vehicle_collision_rules: Option<vehicle_collision::Rules>,
+    /// What vehicles driven by bots do to people (`vehicle_contacts`).
+    vehicle_contacts: vehicle_contacts::State,
     incapacitation_rules: Option<incapacitation::Rules>,
     character_damage_rules: Option<character_damage_rules::Rules>,
     firearm_assists: firearm_assists::State,
@@ -2087,6 +2114,12 @@ impl<W: Write> Engine<W> {
             .and_then(|dialect| dialect.config().team_damage_scale)
             .map(protocol_v212::live::TeamDamageScale::get)
     }
+    /// The crews bots form (`MAG_GAMEPLAY_V212_BOT_CREWS`); none for v1.0.
+    pub(crate) fn v212_bot_crews(&self) -> protocol_v212::live::BotCrews {
+        self.v212
+            .map(|dialect| dialect.config().bot_crews)
+            .unwrap_or_default()
+    }
     /// The state a held Escalation point goes out in
     /// (`MAG_GAMEPLAY_V212_ESC_HELD_STATE`); the default for v1.0.
     pub(crate) fn v212_esc_held_state(&self) -> protocol_v212::live::EscHeldState {
@@ -2287,6 +2320,7 @@ impl<W: Write> Engine<W> {
                 self.v212_sequences.remove(&reservation_id);
                 self.v212_game_state.remove(&reservation_id);
                 self.v212_final_rows.remove(&reservation_id);
+                self.v212_followers.remove(&reservation_id);
                 self.v212_surplus.forget(&reservation_id);
                 if let Some(holds) = self.v212_holds.as_mut() {
                     holds.forget(&reservation_id);
@@ -2308,6 +2342,22 @@ impl<W: Write> Engine<W> {
         config: protocol_v212::live::LiveConfig,
     ) {
         self.v212_enabled = Some((opt_in, config));
+    }
+    /// Refuses a world whose settings ask for bots it hasn't the rules for:
+    /// they don't stop for enemies, so without the collision rules they would
+    /// drive through them.
+    pub fn check_bot_crews(&self) -> Result<(), &'static str> {
+        let crews = self.v212_enabled.as_ref();
+        let crews = crews.map_or_else(Default::default, |(_, config)| config.bot_crews);
+        if self.vehicle_collision_rules.is_some() {
+            Ok(())
+        } else if crews.escorts {
+            Err("v212_bot_escorts_need_vehicle_collision_rules")
+        } else if crews.apcs {
+            Err("v212_bot_apcs_need_vehicle_collision_rules")
+        } else {
+            Ok(())
+        }
     }
     /// Rewrites a 1793 client event to its v1.0 form. A message the engine has
     /// no counterpart for is answered with success and recorded once by
@@ -2424,8 +2474,8 @@ impl<W: Write> Engine<W> {
         if !response.ok {
             return;
         }
-        let messages = std::mem::take(&mut response.messages);
-        for message in messages {
+        let mut messages = std::mem::take(&mut response.messages).into_iter();
+        while let Some(message) = messages.next() {
             let bytes = protocol::decode_hex(&message.payload_hex);
             let wire = bytes
                 .get(..2)
@@ -2459,6 +2509,10 @@ impl<W: Write> Engine<W> {
                 out.messages
                     .splice(0..0, dialect.final_sheet(&row).messages);
             }
+            // For the recipient whose own player got into or out of a ground
+            // vehicle, behind this update and with a number of its own.
+            let carried = [response.messages.as_slice(), messages.as_slice()];
+            let follow = self.v212_follow(dialect, &message, &bytes, &mut out, carried);
             // A split update's parts take consecutive 2.12 sequences; later
             // updates follow them (identity until the first split).
             let mut first_sequence = None;
@@ -2469,7 +2523,8 @@ impl<W: Write> Engine<W> {
                     .v212_sequences
                     .entry(message.reservation_id.clone())
                     .or_default();
-                let first = map.outbound(sequence, parts as u32);
+                let extra = usize::from(follow.is_some());
+                let first = map.outbound(sequence, (parts + extra) as u32);
                 first_sequence = Some(first);
                 let mut next = first;
                 for part in out.messages.iter_mut().filter(|m| is_update(m)) {
@@ -2478,6 +2533,16 @@ impl<W: Write> Engine<W> {
                 }
                 for part in out.deferred.iter_mut().filter(|m| is_update(m)) {
                     protocol_v212::live::set_update_sequence(part, first);
+                }
+                if let Some(mut follow) = follow {
+                    let last = first.wrapping_add(parts as u32);
+                    protocol_v212::live::set_update_sequence(&mut follow, last);
+                    // Behind the vehicle, wherever that waits.
+                    if dialect.defers_ground() {
+                        out.deferred.push(follow);
+                    } else {
+                        out.messages.push(follow);
+                    }
                 }
             }
             if dialect.config().hexdump {
@@ -2561,6 +2626,11 @@ impl<W: Write> Engine<W> {
                 response.messages.extend(now_out);
             }
         }
+        let surplus = &self.v212_surplus;
+        let holds = self.v212_holds.as_ref();
+        self.bot_vehicles.held_updates_leave(now, |id| {
+            surplus.waits_for(id) || holds.is_some_and(|holds| holds.waits_for(id))
+        });
         let Some(holds) = self.v212_holds.as_mut() else {
             return;
         };
@@ -2588,6 +2658,66 @@ impl<W: Write> Engine<W> {
             }
             let _ = self.record(record, wall_secs);
         }
+    }
+    /// The update that tells `message`'s recipient how to follow the ground
+    /// vehicles its own player got into or left ([`protocol_v212::follow`]), to
+    /// go out behind `out`, the 2.12 form of engine update `v1`. `carried`: what
+    /// the reply has already, in 2.12 form, and what is still to come, in v1.0
+    /// form. Horizon refuses a reply past its limits as a whole, so without room
+    /// for one more there is none, not even for a `v1` sent again: that leaves
+    /// the number it had unused, and the client can ask for it once more.
+    fn v212_follow(
+        &mut self,
+        dialect: protocol_v212::live::Dialect,
+        message: &OutboundMessage,
+        v1: &[u8],
+        out: &mut protocol_v212::live::Outbound,
+        carried: [&[OutboundMessage]; 2],
+    ) -> Option<Vec<u8>> {
+        let interval = dialect.config().follow_interval()?;
+        let (sequence, _) = protocol_v212::live::update_sequences(v1)?;
+        let limits = self.shared_reply_limits();
+        if !out.news.is_empty() && !self.v212_followers.contains_key(&message.reservation_id) {
+            let id = message.reservation_id.clone();
+            self.v212_followers.insert(id, Default::default());
+        }
+        let follower = self.v212_followers.get_mut(&message.reservation_id)?;
+        let changes = follower.changes(sequence, message.player_id, &out.news, interval);
+        if changes.is_empty() {
+            return None;
+        }
+        let Ok(follow) = dialect.follow_update(v1, &changes) else {
+            out.notes.push("v212_vehicle_follow_not_encoded");
+            return None;
+        };
+        // What waits already goes ahead of it.
+        let (waiting, waiting_bytes) = self.v212_surplus.size();
+        let mut count = 1 + waiting;
+        let mut bytes = follow.len() + waiting_bytes;
+        let mut add = |length: usize| {
+            count += 1;
+            bytes += length;
+        };
+        let [done, to_come] = carried;
+        done.iter().for_each(|m| add(m.payload_hex.len() / 2));
+        let own = out.messages.iter().chain(&out.deferred);
+        own.for_each(|m| add(m.len()));
+        for message in to_come {
+            let v1 = protocol::decode_hex(&message.payload_hex);
+            // It can grow, or become several.
+            let out = dialect.outbound(&v1);
+            let own = out.messages.iter().chain(&out.deferred);
+            own.for_each(|m| add(m.len()));
+            // CharacterStatsComplete goes out behind one more sheet.
+            if v1.starts_with(&[0x02, 0x05]) {
+                add(replication::MAX_UPDATE_BYTES);
+            }
+        }
+        if count > limits.messages || bytes > limits.payload_bytes {
+            return None;
+        }
+        follower.sent(sequence, changes);
+        Some(follow)
     }
     #[allow(clippy::too_many_arguments)]
     fn note_v212(
@@ -3247,6 +3377,18 @@ impl<W: Write> Engine<W> {
                     configured["v212_vehicle_wave_deadlines"] =
                         json!(config.vehicle_wave_deadlines);
                     configured["v212_order_hold_ms"] = json!(config.order_hold.as_millis() as u64);
+                    let crews = config.bot_crews.describe();
+                    if !crews.is_empty() {
+                        configured["v212_bot_crews"] = json!(crews);
+                        self.describe_bot_escorts(config.bot_crews, &mut configured);
+                        self.describe_bot_apcs(config.bot_crews, &mut configured);
+                    }
+                    if config.bot_crews.turrets {
+                        configured["v212_bot_crew_starts"] = json!(config.bot_crew_starts);
+                    }
+                    if config.bot_crews.apcs {
+                        configured["v212_bot_apc_starts"] = json!(config.bot_apc_starts);
+                    }
                     configured["v212_team_damage_scale"] =
                         json!(config.team_damage_scale.map(|scale| scale.get()));
                     configured["v212_kill_box"] = json!(config.kill_box);
@@ -3261,6 +3403,10 @@ impl<W: Write> Engine<W> {
                     });
                     configured["v212_ground_create_fields"] =
                         json!(config.indices.vehicles().ground_create_fields());
+                    if config.bot_crews.vehicles() {
+                        configured["v212_vehicle_follow_ms"] = json!(config.vehicle_follow_ms);
+                        configured["wheel_pause_ms"] = json!(config.wheel_pause_ms);
+                    }
                     configured["v212_ground_rotation"] =
                         json!(config.indices.vehicles().ground_rotation());
                     configured["v212_dev_acq_capture_ms"] = json!(config.dev.acq_capture_ms);

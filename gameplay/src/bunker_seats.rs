@@ -1,5 +1,5 @@
 //! Per-emplacement hospital seating, distinct from the legacy Alpha turret.
-use crate::*;
+use crate::{character_seats::Count, seated_death::SeatIdentity, *};
 
 impl<W: Write> Engine<W> {
     /// Hospital points seat a life in their own indexed emplacement: always in
@@ -21,16 +21,13 @@ impl<W: Write> Engine<W> {
         seat: Option<u8>,
     ) -> replication::AlphaVehicleOwnership {
         let owner = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor.reservation.player != player && actor.mounted_bunker.unwrap_or(0) == index
-            })
-            .filter_map(|actor| {
-                actor
-                    .mounted_seat
-                    .map(|seat| (actor.reservation.player, seat))
+            .seat_holders()
+            .filter(|holder| holder.character != player)
+            .filter_map(|holder| match holder.seat {
+                SeatIdentity::Bunker { index: own, seat } if own.unwrap_or(0) == index => {
+                    Some((holder.character, seat))
+                }
+                _ => None,
             })
             .chain(seat.map(|seat| (player, seat)))
             .min_by_key(|(player, seat)| (*seat != 0, *player));
@@ -80,6 +77,9 @@ impl<W: Write> Engine<W> {
         })
     }
 
+    /// Kill everyone in hospital `index`, or only its gunner (`only_seat`), in
+    /// seat order. Each death shows its own seat exit; the ownership that is
+    /// left is queued once, after the last.
     pub(crate) fn stage_bunker_occupants(
         &mut self,
         index: u16,
@@ -111,6 +111,7 @@ impl<W: Write> Engine<W> {
                     },
                 ))
             })
+            .chain(self.seated_bot_targets(index, only_seat))
             .collect();
         occupants.sort_by_key(|(seat, target)| (*seat, target.character_id));
         let before = self.bunker_ownership_after(index, u16::MAX, None);
@@ -143,19 +144,44 @@ impl<W: Write> Engine<W> {
         Ok((audit, messages))
     }
 
+    /// The living bots of [`Self::stage_bunker_occupants`], with their seats.
+    fn seated_bot_targets(
+        &self,
+        index: u16,
+        only_seat: Option<u8>,
+    ) -> impl Iterator<Item = (u8, acquisition_character_effects::Target)> + '_ {
+        self.seat_holders()
+            .filter(|holder| holder.bot)
+            .filter_map(move |holder| {
+                let SeatIdentity::Bunker {
+                    index: Some(own),
+                    seat,
+                } = holder.seat
+                else {
+                    return None;
+                };
+                let bot = &self.bot_registry.bots[&holder.character];
+                let taken = own == index && only_seat.is_none_or(|only| only == seat);
+                (taken && bot.health > 0).then_some((
+                    seat,
+                    acquisition_character_effects::Target {
+                        character_id: 0x0380_0000 | u32::from(holder.character),
+                        generation: bot.target.runtime?.generation,
+                        world: holder.world,
+                    },
+                ))
+            })
+    }
+
     pub(crate) fn bunker_passenger_seat(
         &self,
         bunker: &structures::IndexedHospital<'_>,
         player: u16,
     ) -> Result<u8, &'static str> {
         let occupied: Vec<_> = self
-            .peers
-            .values()
-            .chain(self.active.iter())
-            .filter(|actor| {
-                actor.reservation.player != player && actor.mounted_bunker == Some(bunker.index)
-            })
-            .filter_map(|actor| actor.mounted_seat)
+            .bunker_occupants(bunker.index, Count::Everyone)
+            .filter(|(_, character)| *character != player)
+            .map(|(seat, _)| seat)
             .collect();
         if occupied.len() >= usize::from(bunker.max_occupancy) {
             return Err("bunker_seats_full");
@@ -183,6 +209,21 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// The map's solid scene, if places to stand can be looked for in it.
+    pub(crate) fn bunker_exit_scene(&self) -> Result<&collision::CollisionWorld, &'static str> {
+        let scene = self
+            .collision_world
+            .as_ref()
+            .filter(|scene| {
+                scene.stats().triangles != 0 && scene.metadata().map_name == self.map_name()
+            })
+            .ok_or("bunker_exit_current_geometry_required")?;
+        if self.dynamic_body_resources.is_none() {
+            return Err("bunker_exit_dynamic_geometry_required");
+        }
+        Ok(scene)
+    }
+
     /// Find where an occupant leaves a hospital. Each authored exit point only
     /// says roughly where to stand: the feet go just above the walkable surface
     /// found on that vertical (scene, placed structures), the standing body
@@ -204,16 +245,7 @@ impl<W: Write> Engine<W> {
             .ok_or("bunker_exit_policy_required")?;
         let policy = bunker.exit_policy;
         let preferred = policy.exit(camera)?;
-        let scene = self
-            .collision_world
-            .as_ref()
-            .filter(|scene| {
-                scene.stats().triangles != 0 && scene.metadata().map_name == self.map_name()
-            })
-            .ok_or("bunker_exit_current_geometry_required")?;
-        if self.dynamic_body_resources.is_none() {
-            return Err("bunker_exit_dynamic_geometry_required");
-        }
+        let scene = self.bunker_exit_scene()?;
         let snapshot = self.owned_dynamic_collision_snapshot(u32::MAX, Some(player))?;
         let world = self.exit_world(scene);
         let order = policy.exit_order(camera);
@@ -438,7 +470,7 @@ impl ExitWorld<'_> {
             return Ok(false);
         }
         for sequences in [self.structures, self.acquisition].into_iter().flatten() {
-            if sequences.blocks_ray(from, to, u32::MAX, &mut budget)? {
+            if sequences.blocks_ray(from, to, u32::MAX, None, &mut budget)? {
                 return Ok(false);
             }
         }

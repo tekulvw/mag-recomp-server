@@ -200,6 +200,130 @@ fn the_opt_in_alone_keeps_1740_worlds_byte_identical() {
 }
 
 #[test]
+fn a_212_world_records_its_bot_crews_and_a_v1_world_has_none() {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{BotCrews, LiveConfig},
+    };
+    let turrets = BotCrews {
+        turrets: true,
+        ..Default::default()
+    };
+    let escorts = BotCrews {
+        escorts: true,
+        ..Default::default()
+    };
+    let both = BotCrews {
+        turrets: true,
+        escorts: true,
+        ..Default::default()
+    };
+    let named = |crews: &[&str]| Some(json!(crews));
+    let on = Some("turrets");
+    let off = BotCrews::default();
+    for (setting, starts, protocol, crews, recorded, told) in [
+        (None, None, 1793, off, None, None),
+        (None, Some("0"), 1793, off, None, None),
+        (on, None, 1793, turrets, named(&["turrets"]), Some(true)),
+        (
+            on,
+            Some("0"),
+            1793,
+            turrets,
+            named(&["turrets"]),
+            Some(false),
+        ),
+        // Nobody starts in a vehicle.
+        (
+            Some("escorts"),
+            None,
+            1793,
+            escorts,
+            named(&["escorts"]),
+            None,
+        ),
+        (
+            Some("turrets,escorts"),
+            None,
+            1793,
+            both,
+            named(&["turrets", "escorts"]),
+            Some(true),
+        ),
+        (on, None, 1740, off, None, None),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap()
+            .with_bot_crews(setting)
+            .unwrap()
+            .with_bot_crew_starts(starts)
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        assert_eq!(engine.v212_bot_crews(), BotCrews::default());
+        assert!(configure(&mut engine, Some(protocol)).ok);
+        assert_eq!(engine.v212_bot_crews(), crews, "{setting:?} {protocol}");
+        let configured = records(&engine, "match_configured");
+        assert_eq!(configured[0].get("v212_bot_crews"), recorded.as_ref());
+        let told = told.map(|on| json!(on));
+        assert_eq!(configured[0].get("v212_bot_crew_starts"), told.as_ref());
+    }
+}
+
+#[test]
+fn a_212_world_records_whether_bots_start_at_their_apc_only_with_apc_crews() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    for (crews, starts, told) in [
+        (None, Some("0"), None),
+        (Some("turrets,escorts"), None, None),
+        (Some("apcs"), None, Some(json!(true))),
+        (Some("turrets,apcs"), Some("0"), Some(json!(false))),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .unwrap()
+            .with_bot_crews(crews)
+            .unwrap()
+            .with_bot_apc_starts(starts)
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        engine.vehicle_collision_rules = crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::vehicle_collision::scene(2, 400).vehicle_collision_rules;
+        assert!(configure(&mut engine, Some(1793)).ok);
+        let configured = records(&engine, "match_configured");
+        assert_eq!(configured[0].get("v212_bot_apc_starts"), told.as_ref());
+    }
+}
+
+#[test]
+fn a_212_world_records_the_timings_of_bots_that_drive_only_with_them() {
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
+    for (crews, told) in [
+        (None, [None, None]),
+        (Some("turrets"), [None, None]),
+        (Some("escorts"), [Some(json!(150)), Some(json!(100))]),
+        (Some("apcs"), [Some(json!(150)), Some(json!(100))]),
+    ] {
+        let mut engine = engine();
+        let config = LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret,ground"), None, None)
+            .and_then(|config| config.with_bot_crews(crews))
+            .unwrap();
+        engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), config);
+        engine.vehicle_collision_rules = crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::vehicle_collision::scene(2, 400).vehicle_collision_rules;
+        assert!(configure(&mut engine, Some(1793)).ok);
+        let configured = &records(&engine, "match_configured")[0];
+        let named = ["v212_vehicle_follow_ms", "wheel_pause_ms"];
+        assert_eq!(
+            named.map(|name| configured.get(name).cloned()),
+            told,
+            "{crews:?}"
+        );
+    }
+}
+
+#[test]
 fn a_212_world_joins_through_the_live_transcoder() {
     use crate::protocol_v212::{OptIn, first_match};
     let opt_in = OptIn::from_value(Some("1")).unwrap();

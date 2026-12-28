@@ -140,6 +140,30 @@ impl OwnerDynamics {
     }
 }
 
+/// The relayed driver's update `wire` without where `vehicle` is and how it is
+/// turned; `None` if it says neither.
+pub(crate) fn without_pose(wire: &[u8], vehicle: u16, profile: WireProfile) -> Option<Vec<u8>> {
+    let update = ObjectUpdate::decode_with_profile(wire, profile).ok()?;
+    let [row] = OwnerDynamics::decode(&update, profile).ok()?[..] else {
+        return None;
+    };
+    if row.index != vehicle || row.position.is_none() && row.rotation_xyzw.is_none() {
+        return None;
+    }
+    let rest = OwnerDynamics {
+        position: None,
+        rotation_xyzw: None,
+        ..row
+    };
+    let UpdateHeader {
+        sequence,
+        timestamp_ms,
+        ..
+    } = update.header;
+    let rest = rest.encode_relay(profile, timestamp_ms).ok()?;
+    crate::replication::multiplayer::for_recipient_with_profile(&rest, sequence, profile).ok()
+}
+
 /// One Ground object and its independent driver and turret components.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OwnerUpdate {
@@ -547,11 +571,6 @@ pub struct Catalog {
     seat_visibility: Option<SeatVisibility>,
 }
 impl Catalog {
-    #[cfg(test)]
-    pub(crate) fn creations_mut(&mut self) -> impl Iterator<Item = &mut Creation> {
-        self.vehicles.iter_mut()
-    }
-
     pub fn load(
         path: impl AsRef<Path>,
         spawns: &crate::spawn_catalog::SpawnCatalog,
@@ -1184,6 +1203,44 @@ impl Catalog {
             .map(|row| row.occupant_visible)
     }
 
+    #[cfg(test)]
+    pub(crate) fn creations_mut(&mut self) -> impl Iterator<Item = &mut Creation> {
+        self.vehicles.iter_mut()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_spawn_type(&mut self, index: u16, kind: u8) {
+        let mut sources = self.vehicle_sources.iter_mut();
+        let source = sources.find(|source| source.vehicle_index == index);
+        source.unwrap().spawn_type = kind;
+    }
+
+    /// Another vehicle with the seats of `like`, the spawn point `point`.
+    #[cfg(test)]
+    pub(crate) fn add_like(&mut self, like: u16, index: u16, point: u16) {
+        let mut vehicle = self.vehicle(like).unwrap().clone();
+        (vehicle.index, vehicle.spawn_point_index) = (index, point);
+        self.vehicles.push(vehicle);
+        let mut sources = self.vehicle_sources.iter();
+        let mut source = sources
+            .find(|source| source.vehicle_index == like)
+            .unwrap()
+            .clone();
+        (source.vehicle_index, source.spawn_point_index) = (index, point);
+        self.vehicle_sources.push(source);
+        let mut wheel = self.driver_seat(like).unwrap();
+        wheel.vehicle_index = index;
+        self.driver_seats.push(wheel);
+        if let Some(turret) = self.turret_policy(like) {
+            self.turret_policies.insert(index, turret);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn remove_driver_seats(&mut self) {
+        self.driver_seats.clear();
+    }
+
     pub(crate) fn driver_seat(&self, index: u16) -> Option<DriverSeat> {
         self.driver_seats
             .iter()
@@ -1368,12 +1425,32 @@ impl<W: io::Write> crate::Engine<W> {
             && self.ground_vehicle_is_operational(index)
     }
 
+    /// Who drives vehicle `index`, player or bot. For the owner that clients
+    /// are sent, see [`Self::ground_shown_owner`].
     pub(crate) fn ground_driver_owner(&self, index: u16) -> Option<u16> {
+        self.ground_player_driver(index)
+            .or_else(|| self.ground_bot_driver(index))
+    }
+
+    /// The owner clients are sent for vehicle `index`. The server moves a
+    /// vehicle a bot drives, so it stays the owner of that one.
+    pub(crate) fn ground_shown_owner(&self, index: u16) -> u16 {
+        self.ground_player_driver(index).unwrap_or(SERVER_OWNER)
+    }
+
+    fn ground_player_driver(&self, index: u16) -> Option<u16> {
         self.peers
             .values()
             .chain(self.active.iter())
             .find(|actor| self.ground_driver_authority(actor, index))
             .map(|actor| actor.reservation.player)
+    }
+
+    /// The living bot at the wheel of a working vehicle, wherever it is shown.
+    fn ground_bot_driver(&self, index: u16) -> Option<u16> {
+        let driver = self.bot_driver(index)?;
+        self.ground_vehicle_is_operational(index)
+            .then_some(driver.bot)
     }
 
     pub(crate) fn current_ground_vehicle(&self, index: u16) -> Option<Creation> {
@@ -1446,8 +1523,7 @@ impl<W: io::Write> crate::Engine<W> {
             vehicle.encode_fields_with_damage(
                 bits,
                 current.damage_wire(),
-                self.ground_driver_owner(vehicle.index)
-                    .unwrap_or(SERVER_OWNER),
+                self.ground_shown_owner(vehicle.index),
                 current.driver_controls,
                 self.ground_turret_snapshot(vehicle.index),
             )

@@ -160,6 +160,9 @@ from the original game's bot logic.
   Requests the rules refuse change nothing. A holding bot that leaves the
   trigger releases its hold; a bot that dies loses it in the rules' own tick.
   Bots earn no objective rewards.
+- **APCs.** With `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS` the bots of a squad drive
+  the APC they spawn at to the post they work on
+  ([bot-crews.md](bot-crews.md#bots-drive-their-squads-apc)). Otherwise they walk.
 
 Synthetic checks cover the board in each post state, bots walking into a
 trigger and capturing a post with the other team's tickets bleeding, and a

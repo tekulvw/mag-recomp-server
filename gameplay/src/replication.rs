@@ -2193,6 +2193,24 @@ impl AlphaVehicleOwnership {
         timestamp_ms: u32,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        self.encode_bunker_update_with_definition(
+            bunker_index,
+            None,
+            sequence,
+            timestamp_ms,
+            profile,
+        )
+    }
+
+    /// `definition` is the turret inventory granted with the gunner seat.
+    pub(crate) fn encode_bunker_update_with_definition(
+        &self,
+        bunker_index: u16,
+        definition: Option<crate::hospital_turret_wire::InventoryDefinition>,
+        sequence: u32,
+        timestamp_ms: u32,
+        profile: crate::wire_profile::WireProfile,
+    ) -> Result<Vec<u8>, &'static str> {
         if bunker_index >= 16 {
             return Err("invalid_bunker_index");
         }
@@ -2206,7 +2224,7 @@ impl AlphaVehicleOwnership {
             timestamp_ms,
         }
         .encode(&mut bits)?;
-        self.encode_at(bunker_index, None, &mut bits)?;
+        self.encode_at(bunker_index, definition, &mut bits)?;
         Ok(bits.finish())
     }
     fn encode_at(

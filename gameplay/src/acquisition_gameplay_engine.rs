@@ -309,6 +309,19 @@ pub(crate) struct Runtime {
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
 }
 impl Runtime {
+    /// LOCAL DIAGNOSTIC (headless simulation and test worlds only): see
+    /// `acquisition_structural::Runtime::queue_scripted_state`.
+    pub(crate) fn queue_structural_state(
+        &mut self,
+        index: u16,
+        state: ObjectiveState,
+    ) -> Result<(), &'static str> {
+        self.structural
+            .as_mut()
+            .ok_or("acquisition_structural_unavailable")?
+            .queue_scripted_state(index, state)
+    }
+
     pub(crate) fn from_setup(setup: Arc<Setup>) -> Self {
         Self {
             state: setup.state.clone(),
@@ -727,12 +740,16 @@ impl<W: Write> Engine<W> {
                 },
             );
         }
-        for &id in self.bot_registry.bots.keys() {
+        for (&id, bot) in &self.bot_registry.bots {
             states.insert(
                 0x0380_0000 | u32::from(id),
                 NativeState {
                     invulnerability: Some(0),
-                    associated_vehicle: Some(protocol::VictimWasMounted::NoAssociatedVehicle),
+                    associated_vehicle: Some(if bot.seated() {
+                        protocol::VictimWasMounted::AssociatedVehicle
+                    } else {
+                        protocol::VictimWasMounted::NoAssociatedVehicle
+                    }),
                 },
             );
         }
@@ -748,9 +765,8 @@ impl<W: Write> Engine<W> {
     ) -> Result<(), &'static str> {
         self.acquisition_gameplay
             .as_mut()
-            .and_then(|runtime| runtime.structural.as_mut())
             .ok_or("acquisition_structural_unavailable")?
-            .queue_scripted_state(index, state)
+            .queue_structural_state(index, state)
     }
 
     pub(crate) fn tick_acquisition_objectives(
@@ -1238,6 +1254,8 @@ impl<W: Write> Engine<W> {
         self.record(audit, wall)?;
         let messages = self.install_character_effects_after_record(characters, &mut native);
         self.ground_runtime = Some(ground);
+        // Copied while a bot that has since died may have held its gun.
+        self.revoke_stale_bot_ground_turrets();
         self.objective_world = Some(world);
         if let Some(round) = round {
             self.acquisition_round = Some(round);
@@ -1278,7 +1296,9 @@ impl<W: Write> Engine<W> {
             self.broadcast_ground_packet(packet);
         }
         if let Some(hospitals) = hospitals {
+            // Copied while a bot that has since died may have held its gun.
             self.bunker_world = Some(hospitals);
+            self.revoke_stale_bot_turrets();
         }
         // A client learns each emplacement from its creation batch, which
         // already carries the current state; only those recipients get deltas.
@@ -1349,6 +1369,7 @@ pub(crate) fn objective_actors<W: Write>(engine: &Engine<W>) -> BTreeMap<u16, Ob
     for (&id, bot) in &engine.bot_registry.bots {
         if let Some(r) = bot.target.runtime
             && bot.health > 0
+            && !bot.seated()
         {
             actors.insert(
                 id,

@@ -85,6 +85,21 @@ How it works:
   for example an anti-aircraft structure opening its platoon's parachute drop
   zones. Each request is logged as `sim_structural_completion_requested`, with
   `error` set when the profile has no such Structural objective.
+- `MAG_SIM_DRIVE_ROUTES=all`, or names separated by commas, drives the prepared
+  roads of the profile's `vehicle_routes` when the run is over, each once from
+  where its vehicle is parked. It moves nothing in the world: people and other
+  vehicles are ignored, and so are the structures in the road's own `needs`. Each
+  road gets one `sim_route_survey` record: `arrived`, `seconds`, `length_m`,
+  `longest_step_m`, `steepest_pitch_deg`, `steepest_roll_deg`,
+  `mean_wheel_gap_m` and `largest_wheel_gap_m` (from the wheels to the ground),
+  `wheels_without_ground`, and `crossings`: where the body's outline, 0.5 or
+  1.5 m above the ground, met the map or a structure (`what`, `at`, `height_m`,
+  `from_m`, `to_m`, `from_end_m`; the first few, with `crossings_found` for how
+  many there were). A road to a delivery also has `front_in_the_box_from_end_m`,
+  how far from the end the front first touched the trigger box, and, about the
+  end, `origin_in_the_box`, `container_known` and `container_over_origin`. A
+  profile without `vehicle_routes`, or a name it does not have, fails the run. Use
+  a run of a second or two: `MAG_SIM_DRIVE_ROUTES=all ... --headless-sim-seconds 2`.
 - `MAG_SIM_PLACED_STRUCTURES=PATH` writes the placed structures standing when
   the run ends as `mag_placed_structures_v1`: each one's label and triangles
   in world space. A one-second run gives a profile's opening state, from which
@@ -120,8 +135,10 @@ before `MAG_SIM_WARMUP_S` (default `0`) are left out of it.
 - `tick_ms`: mean, p50, p99, p99.9 and maximum wall time of `tick_world`, plus
   `ticks_over_25ms` and `ticks_over_50ms`.
 - `phase_ms`: the same statistics per subsystem. `bots.population`,
-  `bots.drops` and `bots.objectives` (which includes route planning) are part
-  of `bots`; `bots.objectives.medics` (medic approaches) is part of
+  `bots.drops`, `bots.objectives` (which includes route planning),
+  `bots.crews` (who mans the bunker guns), `bots.vehicles` (vehicles that bots
+  drive, and their crews) and `bots.gunners` (aim and fire of the bots at guns, also those of
+  vehicles) are part of `bots`; `bots.objectives.medics` (medic approaches) is part of
   `bots.objectives`. `sim.worker_wait` is the simulation's own wait for the
   cover and spawn-route workers, which run off the tick live: it is part of
   `tick_ms` but of no other phase, so tick work is `tick_ms` minus it. The engine records these only after `enable_tick_timing`, which

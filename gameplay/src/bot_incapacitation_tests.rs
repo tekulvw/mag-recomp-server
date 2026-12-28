@@ -137,7 +137,7 @@ fn a_lethal_bullet_downs_a_bot_and_holds_it_out_of_its_wave() {
 
 #[test]
 fn kinetic_threshold_and_disabled_hits_stay_terminal() {
-    for case in ["kinetic", "threshold", "policy_off", "no_rules"] {
+    for case in ["kinetic", "threshold", "policy_off", "no_rules", "seated"] {
         let (mut engine, medic) = downs(&[(PATIENT, 0, [5., 0., 0.], 120)]);
         if case == "no_rules" {
             engine.incapacitation_rules = None;
@@ -152,6 +152,13 @@ fn kinetic_threshold_and_disabled_hits_stay_terminal() {
                 .enabled = false;
         }
         let patient = medic + PATIENT;
+        if case == "seated" {
+            let seat = crate::seated_death::SeatIdentity::Bunker {
+                index: Some(5),
+                seat: 1,
+            };
+            crate::character_seats::tests::sit(&mut engine, patient, seat);
+        }
         let amount = if case == "threshold" { 83. } else { 40. };
         hit(&mut engine, patient, amount, case == "kinetic", at(1000));
         let bot = &engine.bot_registry.bots[&patient];

@@ -1,5 +1,6 @@
 //! Transactional retail firearm and knife notices for an on-foot victim.
 use super::*;
+use crate::{bot_gunners::GunMount, seated_death::SeatIdentity};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShooterMount {
@@ -48,7 +49,8 @@ impl Weapon {
                 .map(|_| item)
                 .map_err(|_| "unsupported_death_melee"),
             // Only the admitted, source-bound Hospital/APC/Escort branches
-            // construct this variant, after validating the held grant.
+            // construct this variant, after validating the held grant. A bot's
+            // grant is checked with its seat, in `death_participant`.
             Self::MountedPrimary(profile) => Ok(profile.item_id()),
         }
     }
@@ -108,6 +110,17 @@ impl<W: Write> Engine<W> {
             if bot.health == 0 || matches!(runtime.phase, development_target::BotPhase::Dead) {
                 return None;
             }
+            let mount = match bot.seat.map(|held| held.seat) {
+                None => None,
+                Some(seat) => Some(match (self.gun_of_bot(id, runtime.generation), seat) {
+                    (Some(GunMount::Hospital(index)), _) => ShooterMount::Hospital(index),
+                    (Some(GunMount::Ground(_)), SeatIdentity::Ground(seat)) => {
+                        ShooterMount::Ground(seat)
+                    }
+                    // Like a player in a seat with no gun of its own, below.
+                    _ => return None,
+                }),
+            };
             return Some(Participant {
                 id,
                 generation: runtime.generation,
@@ -115,7 +128,7 @@ impl<W: Write> Engine<W> {
                 world,
                 squad: bot.target.squad.squad_index(),
                 health: bot.health,
-                mount: None,
+                mount,
             });
         }
         let human = self

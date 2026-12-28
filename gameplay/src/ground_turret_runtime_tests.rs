@@ -21,12 +21,26 @@ pub(crate) fn synthetic_policy(kind: PolicyKind, primary: u16) -> Policy {
 }
 
 pub(crate) fn opt_in_primary<W: Write>(engine: &mut Engine<W>, index: u16, primary: u16) {
+    opt_in_at(engine, index, primary, [1., 2., 3.]);
+}
+
+/// With the gun at `place` in the vehicle's frame.
+pub(crate) fn opt_in_at<W: Write>(
+    engine: &mut Engine<W>,
+    index: u16,
+    primary: u16,
+    place: [f32; 3],
+) {
     let kind = match engine.match_profile().game_type {
         1 => PolicyKind::Escort,
         _ => PolicyKind::Apc,
     };
     let grounds = engine.ground_vehicles.as_mut().unwrap();
-    grounds.set_turret_policies(BTreeMap::from([(index, synthetic_policy(kind, primary))]));
+    let policy = Policy {
+        local_position_xyz: place,
+        ..synthetic_policy(kind, primary)
+    };
+    grounds.set_turret_policies(BTreeMap::from([(index, policy)]));
     engine
         .ground_runtime
         .as_mut()
@@ -120,7 +134,7 @@ fn primary(version: u8) -> InventoryItem {
     }
 }
 
-fn report(
+pub(crate) fn report(
     engine: &mut Engine<Vec<u8>>,
     sequence: u32,
     row: TurretUpdate,

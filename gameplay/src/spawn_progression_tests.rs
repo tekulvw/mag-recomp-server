@@ -302,6 +302,24 @@ pub(crate) fn report_ready(engine: &mut Engine<Vec<u8>>, ready: bool, now_ms: u6
     bytes.push(u8::from(ready) << 7);
     dispatch(engine, &bytes, now_ms).unwrap();
 }
+/// The client is on its deploy screen, after its character has died: it is never
+/// there with a living or downed one.
+pub(crate) fn to_deploy_screen(actor: &mut Active) {
+    if let Some((generation, _)) = actor.life.damage_health() {
+        actor.life = CharacterLife::AwaitingRespawn { generation };
+    }
+    actor.ready_for_updates = false;
+}
+/// It is back, with a living character.
+pub(crate) fn from_deploy_screen(actor: &mut Active) {
+    if let CharacterLife::AwaitingRespawn { generation } = actor.life {
+        actor.life = CharacterLife::Alive {
+            generation,
+            health_quarter_points: 400,
+        };
+    }
+    actor.ready_for_updates = true;
+}
 /// The same from the player with this reservation.
 pub(crate) fn peer_reports_ready(
     engine: &mut Engine<Vec<u8>>,

@@ -673,3 +673,19 @@ fn bots_of_three_teams_engage_every_other_team_and_never_their_own() {
         "nobody fires at its own team: {pairs:?}"
     );
 }
+
+#[test]
+fn a_bot_that_waits_on_crew_duty_shoots_back_from_where_it_stands() {
+    let (mut engine, bot) = fixture("perception-crew-duty");
+    let waits = engine.bot_registry.bots.get_mut(&bot).unwrap();
+    (waits.crew_walk, waits.yaw) = (true, 512);
+    let start = position(&engine, bot);
+    place_human(&mut engine, start[0] as f32, start[2] as f32 - 15.);
+    for step in 0..80 {
+        tick(&mut engine, step * 50);
+    }
+    let shots = records(&engine, "bot_firearm_shot");
+    assert!(shots.iter().any(|shot| shot["object_index"] == bot));
+    let now = position(&engine, bot);
+    assert!((now[0] - start[0]).hypot(now[2] - start[2]) < 0.1);
+}

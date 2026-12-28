@@ -2466,6 +2466,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "vehicles":config.indices.vehicles().describe()})
             );
             engine.enable_protocol_1793(opt_in, config);
+            engine.check_bot_crews().map_err(io::Error::other)?;
             // Test worlds only: off unless set, and acts only in 2.12 worlds.
             if let Some(path) = mag_gameplay::dev_placement::setting(
                 std::env::var(mag_gameplay::dev_placement::FILE_ENV)

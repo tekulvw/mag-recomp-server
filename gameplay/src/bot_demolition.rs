@@ -544,7 +544,8 @@ impl<W: Write> Engine<W> {
                         position: point(r.position),
                         available: !busy.contains(&id)
                             && !matches!(r.phase, development_target::BotPhase::Dead)
-                            && !b.has_supply_action(),
+                            && !b.has_supply_action()
+                            && !b.in_a_crew(),
                     })
                 })
                 .collect();

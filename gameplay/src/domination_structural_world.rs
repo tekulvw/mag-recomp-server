@@ -852,8 +852,9 @@ impl<W: Write> Engine<W> {
                 .bots
                 .get(&(id as u16))
                 .ok_or("domination_structural_blast_unqualified_stance")?;
-            // A downed bot, like a downed human, can still be finished.
-            if bot.health == 0 && bot.downed.is_none() {
+            // A downed bot, like a downed human, can still be finished; a
+            // seated one, like a mounted human, cannot be hit.
+            if (bot.health == 0 && bot.downed.is_none()) || bot.seated() {
                 return Ok(None);
             }
             let runtime = bot
@@ -1134,13 +1135,19 @@ impl<W: Write> Engine<W> {
         &self,
         target: character::Target,
     ) -> Result<bool, &'static str> {
-        let Some(actor) = self.active.iter().chain(self.peers.values()).find(|actor| {
-            actor.reservation.world == target.world
-                && actor.reservation.player == target.character_id as u16
-        }) else {
-            return Ok(false);
+        let index = target.character_id as u16;
+        let actor = self.active.iter().chain(self.peers.values()).find(|actor| {
+            actor.reservation.world == target.world && actor.reservation.player == index
+        });
+        let seat = match actor {
+            Some(actor) => actor.ground_seat,
+            None => self
+                .bot_registry
+                .bots
+                .get(&index)
+                .and_then(|bot| bot.seat?.ground()),
         };
-        let Some(seat) = actor.ground_seat else {
+        let Some(seat) = seat else {
             return Ok(false);
         };
         let catalog = self
@@ -1164,11 +1171,10 @@ impl<W: Write> Engine<W> {
             .and_then(|runtime| runtime.get(seat.vehicle_index))
             .is_none()
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == target.world && other.ground_seat == Some(seat)
+                    other.world == target.world
+                        && other.seat == seated_death::SeatIdentity::Ground(seat)
                 })
                 .count()
                 != 1
@@ -2556,12 +2562,14 @@ impl SequenceCollisionState {
     /// Whether a sight line or bullet path between two points crosses placed
     /// objective geometry (structures, hospitals, hulks and helicopters) that
     /// the given query row collides with. A crossed structure without a
-    /// qualified filter binding is solid: an unknown wall still hides.
+    /// qualified filter binding is solid: an unknown wall still hides. The shape
+    /// of hospital `except` is not asked.
     pub(crate) fn blocks_ray(
         &self,
         start: [f64; 3],
         end: [f64; 3],
         row: u32,
+        except: Option<u16>,
         budget: &mut usize,
     ) -> Result<bool, &'static str> {
         let crosses = |surface: &SequenceSurface, budget: &mut usize| {
@@ -2581,11 +2589,15 @@ impl SequenceCollisionState {
                 return Ok(true);
             }
         }
-        for (surfaces, layer) in [(&self.hulks, 17), (&self.hospitals, 22), (&self.helos, 22)] {
+        for (surfaces, layer, except) in [
+            (&self.hulks, 17, None),
+            (&self.hospitals, 22, except),
+            (&self.helos, 22, None),
+        ] {
             if row & (1 << layer) == 0 {
                 continue;
             }
-            for surface in surfaces.values() {
+            for (_, surface) in surfaces.iter().filter(|(index, _)| Some(**index) != except) {
                 if crosses(surface, budget)? {
                     return Ok(true);
                 }
@@ -2812,6 +2824,24 @@ impl SequenceCollisionState {
                 mesh,
             },
         );
+    }
+
+    /// Hospital `index` standing at `pose` with `mesh` for a body.
+    pub(crate) fn synthetic_hospital_mesh(
+        &mut self,
+        index: u16,
+        pose: Pose,
+        mesh: collision::CollisionWorld,
+    ) {
+        self.hospitals.insert(
+            index,
+            SequenceSurface {
+                projectile: None,
+                pose,
+                mesh,
+            },
+        );
+        self.touch();
     }
 
     pub(crate) fn synthetic_projectile_hospital(&mut self, index: u16, x: f64, digest: String) {

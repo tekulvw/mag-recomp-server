@@ -300,6 +300,7 @@ impl NavMesh {
             None,
             1.,
             true,
+            None,
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -342,6 +343,31 @@ impl NavMesh {
             first_drop,
             exit_goal_weight,
             false,
+            None,
+        )
+    }
+    /// As `route_with_drops`, but a route longer than `longest_m` is an error
+    /// (`TOO_LONG`), found as early as `route_within` can.
+    pub(crate) fn route_with_drops_within(
+        &self,
+        start: Point,
+        goal: Point,
+        radius: f64,
+        rules: &Rules,
+        hp: u16,
+        longest_m: f64,
+    ) -> Result<Route, Error> {
+        self.route_with_drop_costs_core(
+            start,
+            goal,
+            radius,
+            rules,
+            hp,
+            &BTreeMap::new(),
+            None,
+            1.,
+            false,
+            Some(longest_m),
         )
     }
     #[allow(clippy::too_many_arguments)]
@@ -356,6 +382,7 @@ impl NavMesh {
         first_drop: Option<u32>,
         exit_goal_weight: f64,
         beside: bool,
+        longest_m: Option<f64>,
     ) -> Result<Route, Error> {
         let began = Instant::now();
         if !valid_point(goal) || !radius.is_finite() || !(0.05..=5.).contains(&radius) {
@@ -421,9 +448,10 @@ impl NavMesh {
         {
             let link = selection.map(|i| links[i].2);
             let target = link.map_or(goal, |l| l.launch);
+            let left_m = longest_m.map(|longest| longest - horizontal_m(&route.waypoints));
             let ground = match link {
-                Some(_) => self.route(from, target, 0.75)?,
-                None => self.route_to(from, target, radius, beside)?,
+                Some(_) => self.route_within(from, target, 0.75, false, left_m)?,
+                None => self.route_within(from, target, radius, beside, left_m)?,
             };
             if ground.status != Status::Complete {
                 return err("navmesh_ground_segment_incomplete");
@@ -459,11 +487,7 @@ impl NavMesh {
                 route.projected_goal = ground.projected_goal;
             }
         }
-        route.length_m = route
-            .waypoints
-            .windows(2)
-            .map(|p| (p[1][0] - p[0][0]).hypot(p[1][2] - p[0][2]))
-            .sum();
+        route.length_m = horizontal_m(&route.waypoints);
         if !route.length_m.is_finite()
             || route.length_m > 2048.
             || route.waypoints.len() > MAX_ROUTE_CORRIDOR

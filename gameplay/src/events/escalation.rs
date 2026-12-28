@@ -385,6 +385,7 @@ impl<W: Write> Engine<W> {
             .collect();
         for (&id, bot) in &self.bot_registry.bots {
             if bot.health > 0
+                && !bot.seated()
                 && let Some(runtime) = bot.target.runtime.as_ref()
             {
                 actors.entry(id).or_insert((
@@ -508,6 +509,7 @@ impl<W: Write> Engine<W> {
             };
             if bot.health == 0
                 || bot.climb.is_some()
+                || bot.seated()
                 || !runtime.physics_motion.is_some_and(|m| m.grounded)
             {
                 continue;

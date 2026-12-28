@@ -136,6 +136,22 @@ impl<W: Write> Engine<W> {
         }
         Vec::new()
     }
+    /// Hand the bots the posts of a match whose rules have not done so yet:
+    /// they do for the first time late in its first tick.
+    pub(crate) fn publish_first_bot_interdiction_board(&mut self) -> Result<(), &'static str> {
+        if self.bot_escalation_board().is_some() {
+            return Ok(());
+        }
+        let Some(config) = self.interdiction_config.clone() else {
+            return Ok(());
+        };
+        let Some(game) = self.interdiction.take() else {
+            return Ok(());
+        };
+        let published = self.publish_bot_interdiction_board(&game, &config);
+        self.interdiction = Some(game);
+        published
+    }
     /// Hand the bots the posts as the Interdiction rules hold them now.
     pub(crate) fn publish_bot_interdiction_board(
         &mut self,

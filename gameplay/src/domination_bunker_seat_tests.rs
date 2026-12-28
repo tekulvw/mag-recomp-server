@@ -77,6 +77,69 @@ pub(crate) fn fixture_for_mode(game_type: u8) -> Engine<Vec<u8>> {
     world.bunkers.insert(6, bunker);
     engine
 }
+/// Move hospital `index`, its mount point and its exit 2 m along +x, to `at`.
+pub(crate) fn place_hospital(engine: &mut Engine<Vec<u8>>, index: u16, at: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers.get_mut(&index).unwrap();
+    bunker.repair_points = vec![at];
+    place_exit(engine, index, at);
+}
+/// Another hospital like `like`, with a turret of its own, standing `at`.
+pub(crate) fn add_hospital(engine: &mut Engine<Vec<u8>>, like: u16, index: u16, at: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers[&like].clone();
+    world.bunkers.insert(index, bunker);
+    let turret = world.hospital_turrets[&like].clone();
+    world.hospital_turrets.insert(index, turret);
+    place_hospital(engine, index, at);
+}
+/// No hospital but `index`, which belongs to `side`: its team and faction.
+pub(crate) fn only_hospital(engine: &mut Engine<Vec<u8>>, index: u16, side: (u8, u8)) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.retain(|&other, _| other == index);
+    world.hospital_turrets.retain(|&other, _| other == index);
+    let bunker = world.bunkers.get_mut(&index).unwrap();
+    (bunker.team, bunker.faction) = side;
+}
+/// Its authored exits only, relative to `at`.
+pub(crate) fn place_exit(engine: &mut Engine<Vec<u8>>, index: u16, [x, y, z]: [f32; 3]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let exit = &mut world.bunkers.get_mut(&index).unwrap().exit;
+    exit.as_mut().unwrap().transform.position = replication::CharacterPosition { x, y, z };
+}
+/// Its exits at `exits`, relative to where it stands.
+pub(crate) fn place_exits(engine: &mut Engine<Vec<u8>>, index: u16, exits: &[[f32; 3]]) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let policy = &mut world.bunkers.get_mut(&index).unwrap().exit;
+    let candidates = &mut policy.as_mut().unwrap().candidates;
+    let first = candidates[0];
+    candidates.clear();
+    candidates.extend(
+        exits
+            .iter()
+            .map(|&position_offset| crate::vehicle_exit::ExitCandidate {
+                position_offset,
+                ..first
+            }),
+    );
+}
+/// Hospital `index` in action again after [`destroy_hospital`].
+pub(crate) fn rebuild_hospital(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.get_mut(&index).unwrap().vehicle_state = VehicleState::Operational;
+}
+/// Hospital `index` with no health left, as the last hit on it leaves it.
+pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u32) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    let bunker = world.bunkers.get_mut(&index).unwrap();
+    bunker.health.damage(10_000.).unwrap();
+    bunker.damage.last_attacker = attacker;
+}
+/// Hospital `index` destroyed, as its objective cycle leaves it.
+pub(crate) fn destroy_hospital(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world.bunkers.get_mut(&index).unwrap().vehicle_state = VehicleState::Destroyed;
+}
 fn mount(engine: &mut Engine<Vec<u8>>, index: u16, seat: u32) -> Vec<OutboundMessage> {
     let mut wire = 0x0216u16.to_be_bytes().to_vec();
     wire.extend((0x0d00_0000 | u32::from(index)).to_be_bytes());

@@ -1,7 +1,9 @@
 //! Qualified turret-zero authority for physical seat one of movable Ground vehicles.
 use crate::{
     Active, Engine, Write, bullet_hit,
+    character_seats::Count,
     ground_vehicles::{Catalog, OwnerUpdate, TurretUpdate},
+    hospital_rockets::{Muzzle, MuzzleNode},
     hospital_turret_wire::InventoryDefinition,
     hospital_turrets::Runtime as Turret,
     item_catalog::ItemCatalog,
@@ -121,14 +123,30 @@ const LAST_INSIDE_M: f32 = 2048. - 1. / 32.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Policy {
-    kind: PolicyKind,
-    primary: u16,
+    pub(crate) kind: PolicyKind,
+    pub(crate) primary: u16,
     local_position_xyz: [f32; 3],
 }
 
 impl Policy {
     pub(crate) fn initial_turret(self) -> Turret {
         Turret::new(self.primary, None)
+    }
+
+    /// Where a shot leaves the gun, in the vehicle's frame. The loaded rules know
+    /// no muzzle of the gun itself, only where the gunner is: the middle the gun
+    /// turns about.
+    pub(crate) fn muzzle(self) -> Muzzle {
+        let at = |position_xyz| MuzzleNode {
+            position_xyz,
+            rotation_xyzw: [0., 0., 0., 1.],
+        };
+        Muzzle {
+            root: at(self.local_position_xyz.map(f64::from)),
+            yaw: at([0.; 3]),
+            pitch: at([0.; 3]),
+            firepoint: at([0.; 3]),
+        }
     }
 
     pub(crate) fn position(
@@ -487,7 +505,7 @@ impl<W: Write> Engine<W> {
         .then_some(kind)
     }
 
-    fn ground_turret(&self, index: u16) -> Option<&Turret> {
+    pub(crate) fn ground_turret(&self, index: u16) -> Option<&Turret> {
         self.ground_runtime.as_ref()?.get(index)?.turret.as_ref()
     }
 
@@ -509,10 +527,8 @@ impl<W: Write> Engine<W> {
                 .ground_turret(index)
                 .is_some_and(|turret| turret.grant_matches(actor))
             && self
-                .active
-                .iter()
-                .chain(self.peers.values())
-                .filter(|peer| peer.ground_seat == actor.ground_seat)
+                .ground_occupants(index, Count::Everyone)
+                .filter(|holder| holder.seat.number() == 1)
                 .count()
                 == 1
     }
@@ -572,13 +588,52 @@ impl<W: Write> Engine<W> {
             .iter()
             .chain(self.peers.values())
             .find(|actor| self.ground_gunner_authority(actor, index));
+        let owner = gunner
+            .map(|actor| actor.reservation.player)
+            .or_else(|| self.ground_bot_gunner(index));
         Some(TurretUpdate {
             index,
             driver_owner: None,
-            turret_owner: Some(gunner.map_or(u16::MAX, |actor| actor.reservation.player)),
-            definition: Some(turret.definition(gunner.is_some())),
+            turret_owner: Some(owner.unwrap_or(u16::MAX)),
+            definition: Some(turret.definition(owner.is_some())),
             fields: turret.snapshot(gunner, self.ground_vehicle_is_operational(index)),
         })
+    }
+
+    /// The living bot at the gun of vehicle `index`, while it alone holds it.
+    pub(crate) fn ground_bot_gunner(&self, index: u16) -> Option<u16> {
+        let turret = self
+            .ground_turret(index)
+            .filter(|turret| turret.held_by_bot())?;
+        let mut gunners = self
+            .ground_occupants(index, Count::Everyone)
+            .filter(|holder| holder.seat.number() == 1);
+        let gunner = gunners.next().filter(|holder| holder.bot)?.character;
+        let bot = &self.bot_registry.bots[&gunner];
+        let life = bot.target.runtime?.generation;
+        let vehicle = self.ground_vehicles.as_ref()?.vehicle(index)?;
+        (gunners.next().is_none()
+            && bot.health > 0
+            && turret.bot_grant(gunner, life)
+            && bot.target.squad.team() == vehicle.team
+            && bot.target.faction == vehicle.faction
+            && self.ground_vehicle_is_operational(index))
+        .then_some(gunner)
+    }
+
+    /// The guns of vehicles bots hold now: the vehicle, the bot and its life.
+    pub(crate) fn bot_held_ground_guns(&self) -> Vec<(u16, u16, u32)> {
+        self.ground_runtime
+            .iter()
+            .flat_map(|runtime| runtime.vehicles())
+            .filter(|vehicle| vehicle.turret.as_ref().is_some_and(Turret::held_by_bot))
+            .filter_map(|vehicle| {
+                let index = vehicle.key.index;
+                let bot = self.ground_bot_gunner(index)?;
+                let life = self.bot_registry.bots[&bot].target.runtime?.generation;
+                Some((index, bot, life))
+            })
+            .collect()
     }
 
     pub(crate) fn prepare_ground_turret_report(
@@ -615,6 +670,8 @@ impl<W: Write> Engine<W> {
         Ok((next, packets))
     }
 
+    /// The players at a gun. A bot gives its gun up with its seat
+    /// (`Engine::vacate_bot_seat`).
     pub(crate) fn active_ground_gunners(&self) -> Vec<(u16, u16)> {
         if !self.has_ground_turrets() {
             return Vec::new();

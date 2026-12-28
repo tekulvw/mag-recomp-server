@@ -327,6 +327,39 @@ outline with fewer than three corners, no area or a corner outside the world squ
 compares existing files instead of writing. How the worker uses them is described in
 [retail-v212-integration.md](retail-v212-integration.md#crossing-the-map-border).
 
+### 2.12 vehicle routes
+
+```sh
+python3 tools/extraction/project-retail-v212-vehicle-routes.py --study STUDY_ROUTES \
+  --ground-catalog GROUND_VEHICLES (--acquisition-control CONTROL | --goals GOALS) \
+  (--placed-structures PLACED_JSON | --no-placed-structures) [--solid-boxes BOXES] \
+  --half-extents WIDTH LENGTH --parked-body SPAWN_TYPE WIDTH LENGTH [--parked-body ...] \
+  --output PRIVATE_FILE
+```
+
+writes one map's `mag_vehicle_routes` document for the `vehicle_routes` member of its match
+profiles. The study is private operator data: lines of ground points worked out offline from the
+2.12 level collision for one size of body, which `--half-extents` repeats. Its vehicle, goal and
+variant are only in each line's name; the tool reads them with the map's catalogs and refuses any
+other form of name. It then lays the vehicle's outline along each line through the structures that
+stand at the start of a match ([headless-simulation.md](headless-simulation.md),
+`MAG_SIM_PLACED_STRUCTURES`) and lists what must hold for the road to be open: an objective that
+crosses the outline must be destroyed, one that carries the wheels must stand. Anything else in the
+way is an error. Roads after the main one name the parked vehicles that stand on it and not on them,
+each with the size `--parked-body` gives its spawn type. An APC that is parked on an Escort's road
+has a short line of its own, with the goal `aside`: it ends at least 1 m clear of all the Escorts'
+roads of the study, meets no parked vehicle and needs nothing destroyed or standing, or the tool
+refuses it. The tool's own description has the name forms and the exact rules.
+
+Some things the players' game shows as solid are in neither the level collision nor the placed
+structures, such as the container at an Acquisition delivery. `--solid-boxes` names them as a private
+`mag_solid_boxes_v1` document, `{"format", "map_name", "boxes"}`, each box with a `label`, its
+`centre`, three unit `axes` at right angles and its `half_extents` along them. The centre and the
+half extents are in metres, the centre and the axes in the world frame of the study and the level
+collision (x, y up, z), not in that of the object the box belongs to. A road or line that brings its
+vehicle within 0.2 m of one is refused, and so is a file without a box. The boxes change nothing in
+the document.
+
 ### 2.12 Domination Helo
 
 The Helo chain takes a required `--source-set`; retail-v1.0 reproduces its private receipts

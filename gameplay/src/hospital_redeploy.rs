@@ -1,5 +1,5 @@
 //! Indexed Hospital terminal occupancy and reliable owner publication.
-use crate::*;
+use crate::{seated_death::SeatIdentity, *};
 
 pub(crate) struct HospitalRedeploy {
     pub(crate) association: protocol::VictimWasMounted,
@@ -32,13 +32,14 @@ impl<W: Write> Engine<W> {
             || bunker.seat_position(seat).is_none()
             || (seat == 0 && !bunker.turret_qualified)
             || self
-                .active
-                .iter()
-                .chain(self.peers.values())
+                .seat_holders()
                 .filter(|other| {
-                    other.reservation.world == actor.reservation.world
-                        && other.mounted_bunker == Some(index)
-                        && other.mounted_seat == Some(seat)
+                    other.world == actor.reservation.world
+                        && other.seat
+                            == SeatIdentity::Bunker {
+                                index: Some(index),
+                                seat,
+                            }
                 })
                 .count()
                 != 1

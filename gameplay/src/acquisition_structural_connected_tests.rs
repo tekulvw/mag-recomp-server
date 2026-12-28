@@ -10,7 +10,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 
-const INDEX: u16 = 120;
+pub(crate) const INDEX: u16 = 120;
 const TARGET: u32 = 0x0c80_0078;
 
 pub(crate) fn terrain_and_assets(

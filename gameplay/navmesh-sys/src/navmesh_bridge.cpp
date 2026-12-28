@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <queue>
+#include <unordered_set>
 
 // One directed crossing between two tile clusters, represented by a single
 // point on the shared edge of a linked polygon pair.
@@ -1058,11 +1059,57 @@ public:
 private:
     const dtNavMeshQuery* query;const float* goal;float limit;float height;
 };
-// status:0 complete,1 partial,2 disconnected,3 out of nodes,4 invalid start,5 invalid goal,6 query failure.
+// Horizontal distance from `p` to the segment from `a` to `b`.
+static float distance_to_edge(const float* p, const float* a, const float* b) {
+    const float dx = b[0] - a[0], dz = b[2] - a[2], long2 = dx * dx + dz * dz;
+    float t = long2 > 0.f ? ((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / long2 : 0.f;
+    t = std::min(1.f, std::max(0.f, t));
+    return std::hypot(a[0] + dx * t - p[0], a[2] + dz * t - p[2]);
+}
+// Room for the millimetre by which a straight path may miss an edge, and for rounding.
+static constexpr float ReachSlack = .1f;
+// Whether any way from `start` to `goal` can be at most `longest` metres long
+// horizontally. A way over an edge is at least as long as the straight line to
+// that edge and on to the goal, so an edge too far from both is on no such way;
+// without those edges the goal may be cut off. True proves nothing: every edge
+// can be near enough and the way still too long. `looked` counts the polygons
+// entered, those nearest the goal first.
+static bool within_reach(const MagNav* h, const dtQueryFilter& filter, dtPolyRef start_ref, dtPolyRef goal_ref,
+                         const float* start, const float* goal, float longest, int* looked) {
+    typedef std::pair<float, dtPolyRef> Entry;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+    std::unordered_set<dtPolyRef> seen;
+    open.push(Entry(0.f, start_ref));
+    seen.insert(start_ref);
+    while (!open.empty()) {
+        const dtPolyRef ref = open.top().second;
+        open.pop();
+        ++*looked;
+        if (ref == goal_ref) return true;
+        const dtMeshTile* tile = nullptr; const dtPoly* poly = nullptr;
+        h->mesh->getTileAndPolyByRefUnsafe(ref, &tile, &poly);
+        for (unsigned int l = poly->firstLink; l != DT_NULL_LINK; l = tile->links[l].next) {
+            const dtPolyRef next = tile->links[l].ref;
+            float a[3], b[3];
+            if (!next || seen.count(next) || !shared_portal(h, ref, next, a, b)) continue;
+            const float left = distance_to_edge(goal, a, b);
+            if (distance_to_edge(start, a, b) + left > longest + ReachSlack) continue;
+            const dtMeshTile* next_tile = nullptr; const dtPoly* next_poly = nullptr;
+            h->mesh->getTileAndPolyByRefUnsafe(next, &next_tile, &next_poly);
+            if (!filter.passFilter(next, next_tile, next_poly)) continue;
+            seen.insert(next);
+            open.push(Entry(left, next));
+        }
+    }
+    return false;
+}
+// status:0 complete,1 partial,2 disconnected,3 out of nodes,4 invalid start,5 invalid goal,6 query failure,
+// 7 every way is longer than `longest` (0: no limit), found before any search; `looked` counts what that took.
 // `nodes` reports search nodes used and `stages` the corridor pieces of a staged route (0 when direct).
 static int route_impl(MagNav* h,const float* start,const float* goal,float radius,float* projected_start,float* projected_goal,
                   float* points,int* point_count,unsigned long long* refs,int* ref_count,int* nodes,int* stages,bool gated,
-                  bool relaxed=false,const std::vector<std::array<dtPolyRef,3>>* refused=nullptr) {
+                  bool relaxed=false,const std::vector<std::array<dtPolyRef,3>>* refused=nullptr,
+                  float longest=0,int* looked=nullptr) {
     *point_count=0;*ref_count=0;*nodes=0;*stages=0;
     GateFilter filter(h,gated,relaxed,refused);
     const float se[3]={.75f,2.f,.75f}, ge[3]={radius,8.f,radius};
@@ -1085,6 +1132,7 @@ static int route_impl(MagNav* h,const float* start,const float* goal,float radiu
     const dtPolyRef gr = selected.ref;
     rcVcopy(projected_goal, selected.p);
     if (h->core->reference && h->core->component_partition_separates_links && !selected.reachable) return 2;
+    if (longest > 0 && !within_reach(h, filter, sr, gr, projected_start, projected_goal, longest, looked)) return 7;
 
     dtPolyRef path[1024];
     int count = 0;
@@ -1128,10 +1176,14 @@ static int route_impl(MagNav* h,const float* start,const float* goal,float radiu
 // entry regions, nearest the goal, as a partial route.
 // `gated` 0 plans on the static mesh alone (a start inside a structure's
 // enclosed room, which no opening leaves).
+// Whether a way can be short enough does not depend on what a plan refuses or
+// what a crossing costs, so only the first plan looks (see `within_reach`).
 int mag_nav_route(MagNav* h,const MagNavGates* gate_set,const float* start,const float* goal,float radius,
                   float* projected_start,float* projected_goal,
-                  float* points,int* point_count,unsigned long long* refs,int* ref_count,int* nodes,int* stages,int options) {
+                  float* points,int* point_count,unsigned long long* refs,int* ref_count,int* nodes,int* stages,int options,
+                  float longest,int* looked) {
     const GateScope scope(h,gate_set);
+    *looked=0;
     // Bit 0: gate by the standing structures. Bit 1: a goal they wall off is
     // reached beside it (see `gate_tracked_violation`); callers that must
     // stand at the goal itself (an interaction range) leave it clear.
@@ -1141,8 +1193,8 @@ int mag_nav_route(MagNav* h,const MagNavGates* gate_set,const float* start,const
         std::vector<std::array<dtPolyRef,3>> refused;
         for(int attempt=0; attempt<RelaxedGateAttempts; ++attempt) {
             const int relaxed=route_impl(h,start,goal,radius,projected_start,projected_goal,points,point_count,refs,ref_count,
-                                         nodes,stages,true,true,&refused);
-            if(relaxed==4 || relaxed==5 || relaxed==6 || *ref_count<=0) return relaxed;
+                                         nodes,stages,true,true,&refused,attempt ? 0 : longest,looked);
+            if(relaxed==4 || relaxed==5 || relaxed==6 || relaxed==7 || *ref_count<=0) return relaxed;
             const float* reached = *point_count>0 ? points+3*(*point_count-1) : projected_goal;
             float arrival[3]; bool moved=false;
             const int at=beside
@@ -1165,8 +1217,9 @@ int mag_nav_route(MagNav* h,const MagNavGates* gate_set,const float* start,const
             refused.push_back(crossing);
         }
     }
-    const int status=route_impl(h,start,goal,radius,projected_start,projected_goal,points,point_count,refs,ref_count,nodes,stages,gated!=0);
-    if(!gated || status==4 || status==5 || status==6 || *ref_count<=0) return status;
+    const int status=route_impl(h,start,goal,radius,projected_start,projected_goal,points,point_count,refs,ref_count,nodes,stages,gated!=0,
+                                false,nullptr,*looked ? 0 : longest,looked);
+    if(!gated || status==7 || status==4 || status==5 || status==6 || *ref_count<=0) return status;
     const float* reached = *point_count>0 ? points+3*(*point_count-1) : projected_goal;
     const int cut=gate_violation(h,refs,*ref_count,projected_start,reached);
     if(cut<0) return status;

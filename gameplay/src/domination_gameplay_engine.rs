@@ -1290,6 +1290,8 @@ impl<W: std::io::Write> crate::Engine<W> {
         self.domination_round = Some(candidate.round);
         *runtime = candidate.runtime;
         install(self);
+        // `install` may put back guns copied before a bot died at one.
+        self.revoke_stale_bot_turrets();
         self.install_runtime_spawn_publication(&spawn_writes);
         for packet in shared {
             let mask =

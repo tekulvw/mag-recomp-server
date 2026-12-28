@@ -216,6 +216,11 @@ impl StructureObstacles {
             .collect()
     }
 
+    /// Whether an obstacle's bounds overlap the box `min`..`max`.
+    pub(crate) fn any_near(&self, min: [f64; 3], max: [f64; 3]) -> bool {
+        !self.near(min, max).is_empty()
+    }
+
     /// Whether feet at `p` stand in an enclosed room of a structure.
     pub(crate) fn enclosed(&self, p: [f64; 3]) -> bool {
         self.near(p, p).into_iter().any(|o| o.encloses(p))
@@ -305,20 +310,40 @@ impl StructureObstacles {
         end: [f64; 3],
         budget: &mut usize,
     ) -> Result<Option<RayCrossing>, &'static str> {
+        let hit = self.raycast_among(start, end, budget, |_| true)?;
+        Ok(hit.map(|(crossing, _)| crossing))
+    }
+
+    /// The same among the obstacles `counts` accepts by their label, with the
+    /// label of the one that is met.
+    pub(crate) fn raycast_among(
+        &self,
+        start: [f64; 3],
+        end: [f64; 3],
+        budget: &mut usize,
+        counts: impl Fn(&str) -> bool,
+    ) -> Result<Option<(RayCrossing, &str)>, &'static str> {
         let min = std::array::from_fn(|i| start[i].min(end[i]));
         let max = std::array::from_fn(|i| start[i].max(end[i]));
-        let mut nearest: Option<RayCrossing> = None;
+        let mut nearest: Option<(RayCrossing, &str)> = None;
         for obstacle in self.near(min, max) {
-            if let Some(hit) = obstacle
-                .mesh
-                .posed_raycast(obstacle.pose, start, end, budget)?
-                && nearest.is_none_or(|(f, ..)| hit.0 < f)
+            if counts(&obstacle.label)
+                && let Some(hit) = obstacle
+                    .mesh
+                    .posed_raycast(obstacle.pose, start, end, budget)?
+                && nearest.is_none_or(|((f, ..), _)| hit.0 < f)
             {
-                nearest = Some(hit);
+                nearest = Some((hit, &obstacle.label));
             }
         }
         Ok(nearest)
     }
+}
+
+/// The objective a placed structure belongs to, by its label.
+pub(crate) fn objective_of(label: &str) -> Option<u16> {
+    let rest = label.strip_prefix("objective-")?;
+    rest.split('-').next()?.parse().ok()
 }
 
 fn cell_of(p: [f64; 3]) -> (i64, i64) {

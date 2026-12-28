@@ -7,7 +7,7 @@ pub fn add(a: Point, b: Point) -> Point {
 pub fn sub(a: Point, b: Point) -> Point {
     std::array::from_fn(|i| a[i] - b[i])
 }
-fn scale(a: Point, s: f64) -> Point {
+pub fn scale(a: Point, s: f64) -> Point {
     a.map(|v| v * s)
 }
 pub fn dot(a: Point, b: Point) -> f64 {
@@ -16,7 +16,7 @@ pub fn dot(a: Point, b: Point) -> f64 {
 pub fn rotate(p: Pose, v: Point) -> Point {
     p.rotation.map(|row| dot(row, v))
 }
-fn local_direction(p: Pose, v: Point) -> Point {
+pub fn local_direction(p: Pose, v: Point) -> Point {
     std::array::from_fn(|i| {
         (p.rotation[0][i] * v[0] + p.rotation[1][i] * v[1]) + p.rotation[2][i] * v[2]
     })

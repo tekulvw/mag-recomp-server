@@ -309,6 +309,8 @@ impl<W: Write> Engine<W> {
             smoke_bootstrap: 0..0,
             state_frames: Default::default(),
             created_bots: Default::default(),
+            absent_frames: Default::default(),
+            missed_guns: Default::default(),
             seat_frames: Default::default(),
             queued_respawn: None,
             seat_since: None,

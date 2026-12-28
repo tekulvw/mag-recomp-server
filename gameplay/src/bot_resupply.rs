@@ -398,7 +398,7 @@ impl<W: Write> Engine<W> {
             .filter_map(|(&id, bot)| {
                 (bot.resupply_planning.is_some()
                     || (!bot.has_supply_action()
-                        && !bot.dev_held
+                        && !bot.on_crew_duty()
                         && now >= bot.resupply_planning_retry_at
                         && bot.firearm.is_resupply_dry()))
                 .then_some(id)
@@ -629,6 +629,7 @@ impl<W: Write> Engine<W> {
                             .as_ref()
                             .is_some_and(|seek| seek.owns(bot)))
                     || !bot_firearms::safe_for_supply_observation(bot)
+                    || bot.on_crew_duty()
                     || motion.vertical_velocity != 0.
                     || bot.holding_access.is_some()
                     || !motion.position.iter().all(|p| p.is_finite())

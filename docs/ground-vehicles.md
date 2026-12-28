@@ -169,6 +169,11 @@ request for a 2.12 APC gunport like this:
   only when no driver's seat or gun is open to the player), the request is
   refused with `ground_gunport_not_served` and the player keeps the seat.
 
+The server itself grants the driver's seat to other squads too while enough
+places are free. Only in Interdiction and Domination with bot crews for APCs
+([bot-crews.md](bot-crews.md#bots-drive-their-squads-apc)) does it keep to what
+the client offers and refuse them with `ground_wheel_of_another_squad`.
+
 Every other check applies to the seat given. The event's `decoded` record has
 the seat asked for in `seat_id` and the one given in `seat_given`. v1.0 APCs and
 Escorts are unaffected: their seats2–4 are passenger seats.

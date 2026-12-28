@@ -15,7 +15,13 @@ impl<W: Write> Engine<W> {
         }
         response
     }
-    fn tick_world_v1(&mut self, now: Duration, wall: u64, request_id: String) -> Response {
+    /// The same before it is put into 2.12's own encoding.
+    pub(crate) fn tick_world_v1(
+        &mut self,
+        now: Duration,
+        wall: u64,
+        request_id: String,
+    ) -> Response {
         if !self.world_tick_enabled
             || self.last_world_tick.is_some_and(|last| {
                 now <= last
@@ -30,6 +36,7 @@ impl<W: Write> Engine<W> {
         // the tick's queries go before off-tick workers' searches.
         let mesh = self.navmesh_world.clone();
         let _foreground = mesh.as_deref().map(crate::navmesh::NavMesh::foreground);
+        self.vehicle_contacts.begin_tick();
         let result = (|| {
             use tick_timing::{Phase, timed};
             let mut messages = timed!(self, Phase::Peers, self.expire_world_peers(now, wall))?;
@@ -46,6 +53,23 @@ impl<W: Write> Engine<W> {
             // Test-only placements (off by default) go before the bots plan,
             // so a bot it places or holds is left alone from this tick on.
             timed!(self, Phase::Support, self.tick_dev_placement(now, wall))?;
+            // Gunners make room for players before any bot looks or plans.
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsCrews, self.tick_bot_crews(now, wall))
+            )?;
+            // Before the vehicles move: the bot drives no further.
+            messages.extend(timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsVehicles, self.tick_wheel_pauses(now, wall))
+            )?);
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsVehicles, self.tick_bot_vehicles(now, wall))
+            )?;
             timed!(self, Phase::Perception, self.tick_bot_perception(now, wall))?;
             timed!(self, Phase::SimWorkerWait, {
                 self.wait_bot_cover_builds();
@@ -68,6 +92,11 @@ impl<W: Write> Engine<W> {
                 self,
                 Phase::Firearms,
                 self.tick_bot_firearms(now, wall)
+            )?);
+            messages.extend(timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsGunners, self.tick_bot_gunners(now, wall))
             )?);
             messages.extend(timed!(
                 self,
@@ -111,6 +140,11 @@ impl<W: Write> Engine<W> {
                 Phase::Resupply,
                 self.tick_human_static_resupply(now, wall)
             )?;
+            timed!(
+                self,
+                Phase::Bots,
+                timed!(self, Phase::BotsGunners, self.show_regained_guns(now))
+            )?;
             let messages = timed!(self, Phase::Drain, self.drain_world_frame(messages, wall))?;
             timed!(
                 self,
@@ -118,6 +152,7 @@ impl<W: Write> Engine<W> {
                 self.tick_results_cohorts(now, wall, messages)
             )
         })();
+        self.vehicle_contacts.end_tick();
         match result {
             Ok(messages) => {
                 let mut response = self.world_response(request_id, messages);

@@ -717,6 +717,31 @@ fn bot_resupply_drop_scheduler_reserves_idle_before_perception_without_starting_
 }
 
 #[test]
+fn a_dry_bot_on_its_way_to_a_gun_seeks_no_supplies() {
+    // Autonomous bots reserve a seek first; the others start one at once.
+    for autonomous in [true, false] {
+        for on_duty in [false, true] {
+            let (mut engine, shooter) = if autonomous {
+                autonomous_planning_fixture()
+            } else {
+                let (engine, shooter, _) = configured_approach_fixture();
+                (engine, shooter)
+            };
+            let bot = engine.bot_registry.bots.get_mut(&shooter).unwrap();
+            bot.crew_walk = on_duty;
+            let now = Duration::from_secs(1);
+            if autonomous {
+                engine.tick_bots(now, 1).unwrap();
+            } else {
+                engine.tick_bot_firearms(now, 1).unwrap();
+            }
+            let bot = &engine.bot_registry.bots[&shooter];
+            assert_eq!(bot.has_supply_action(), !on_duty, "{autonomous}");
+        }
+    }
+}
+
+#[test]
 fn bot_resupply_drop_planning_window_expires_without_quiet_and_leaves_tactical_cooldown() {
     use crate::world_tick::WORLD_TICK_INTERVAL;
     let (mut engine, shooter) = autonomous_planning_fixture();

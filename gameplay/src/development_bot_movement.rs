@@ -470,6 +470,12 @@ impl Target {
     pub(super) fn registry_move_destination(&self) -> Option<replication::CharacterPosition> {
         self.pending_move.as_ref().map(|p| p.movement.destination)
     }
+    /// How long the way to the destination was when it was planned, past the
+    /// end of the route too.
+    pub(super) fn registry_whole_way(&self) -> Option<f64> {
+        let navigation = self.pending_move.as_ref()?.navigation.as_ref()?;
+        Some(navigation.whole_way_m)
+    }
     pub(super) fn registry_route(&self) -> Option<&navmesh::Route> {
         Some(
             self.pending_move
@@ -759,6 +765,7 @@ impl Target {
             },
             speed: retail_movement::WALK_FORWARD_MPS,
             length,
+            whole_way_m: length,
         };
         self.pending_move = Some(PendingMove {
             movement_id: format!(
@@ -809,6 +816,17 @@ impl Target {
                 .sum::<f64>()
                 .sqrt(),
         ))
+    }
+    /// How much of the route is still ahead, in metres. Unlike the distance to
+    /// the destination, it shrinks on every leg.
+    pub(super) fn registry_route_remaining(&self) -> Option<f64> {
+        let (waypoint, to_next) = self.registry_route_progress()?;
+        let ahead = self.registry_route_points()?.get(waypoint..)?;
+        let legs = ahead.windows(2).map(|leg| {
+            let squares = leg[0].iter().zip(leg[1]).map(|(a, b)| (a - b).powi(2));
+            squares.sum::<f64>().sqrt()
+        });
+        Some(to_next + legs.sum::<f64>())
     }
     #[cfg(test)]
     pub(crate) fn begin_regional_test_walk(&mut self, destination: replication::CharacterPosition) {
@@ -864,6 +882,40 @@ impl Target {
             None,
             1.,
         )
+    }
+    /// As `begin_registry_move`, but a way longer than `longest_m` is refused,
+    /// and planning ends as soon as that is certain.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn begin_registry_move_within(
+        &mut self,
+        mesh: Arc<navmesh::NavMesh>,
+        map: &str,
+        movement: BotMove,
+        now: Duration,
+        health: u16,
+        rules: Option<&fall_damage::Rules>,
+        longest_m: f64,
+    ) -> Result<(), &'static str> {
+        let runtime = self.runtime.ok_or("bot_not_spawned")?;
+        movement.validate()?;
+        let (from, to) = (point(runtime.position), point(movement.destination));
+        let route = match rules {
+            Some(rules) => mesh.route_with_drops_within(from, to, 5.0, rules, health, longest_m),
+            None if mesh.artifact().drop_links.is_empty() => {
+                mesh.route_within(from, to, 5.0, false, Some(longest_m))
+            }
+            None => return Err("bot_navmesh_fall_rules_required"),
+        };
+        let navigation =
+            NavigationMove::from_navmesh_route(mesh, map, &movement, route, Some(192.), None)?;
+        self.prepare_registry_move(
+            movement,
+            navigation,
+            now,
+            format!("population-{}-{}", self.object_index, runtime.generation),
+        )?
+        .install(self);
+        Ok(())
     }
     #[allow(clippy::too_many_arguments)]
     pub(super) fn begin_registry_move_with_drop_costs(
@@ -2024,6 +2076,8 @@ struct NavigationMove {
     bounds: bot_navigation::PlanningBounds,
     speed: f64,
     length: f64,
+    /// How long the way to the destination is. The route may end before it.
+    whole_way_m: f64,
 }
 struct NavigationStep {
     motion: bot_physics::Motion,
@@ -2376,6 +2430,7 @@ impl NavigationMove {
             bounds,
             speed,
             length,
+            whole_way_m: length,
         })
     }
     /// A physically supported edge can lack the full-footprint grid support
@@ -2459,6 +2514,7 @@ impl NavigationMove {
             bounds,
             speed: length / (movement.duration_ms as f64 / 1000.),
             length,
+            whole_way_m: length,
         })
     }
     fn plan_navmesh(
@@ -2515,8 +2571,24 @@ impl NavigationMove {
             mesh.route(point(start), point(movement.destination), 5.0)
         } else {
             return Err("bot_navmesh_fall_rules_required");
+        };
+        let tolerance = goal_tolerance;
+        Self::from_navmesh_route(mesh, map_name, movement, route, segment_limit, tolerance)
+    }
+
+    /// The move along `route`, or why there is none.
+    fn from_navmesh_route(
+        mesh: Arc<navmesh::NavMesh>,
+        map_name: &str,
+        movement: &BotMove,
+        route: Result<navmesh::Route, navmesh::Error>,
+        segment_limit: Option<f64>,
+        goal_tolerance: Option<f64>,
+    ) -> Result<Self, &'static str> {
+        if mesh.artifact().map_name != map_name {
+            return Err("bot_navmesh_map_mismatch");
         }
-        .map_err(|e| e.0)?;
+        let route = route.map_err(|e| e.0)?;
         if route.status != navmesh::Status::Complete {
             return Err(match route.status {
                 navmesh::Status::Partial => "bot_navmesh_partial",
@@ -2536,12 +2608,16 @@ impl NavigationMove {
         {
             return Err("bot_objective_projection_too_far");
         }
+        let whole_way_m = route.length_m;
         let route = if let Some(limit) = segment_limit {
             route.bounded_prefix(limit).map_err(|e| e.0)?
         } else {
             route
         };
-        Self::from_complete_navmesh_route(mesh, route)
+        Ok(Self {
+            whole_way_m,
+            ..Self::from_complete_navmesh_route(mesh, route)?
+        })
     }
 
     fn from_complete_navmesh_route(
@@ -2560,6 +2636,7 @@ impl NavigationMove {
         }
         Ok(Self {
             length: route.length_m,
+            whole_way_m: route.length_m,
             speed,
             bounds: bot_navigation::PlanningBounds {
                 min_xz: [0.; 2],

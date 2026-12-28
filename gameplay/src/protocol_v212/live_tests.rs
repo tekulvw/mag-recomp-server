@@ -1242,3 +1242,207 @@ fn the_order_hold_is_off_by_default_and_bounded() {
         Some("invalid_v212_order_hold")
     );
 }
+
+#[test]
+fn bot_crew_starts_are_on_unless_switched_off() {
+    assert!(LiveConfig::default().bot_crew_starts);
+    let starts = |value| {
+        LiveConfig::default()
+            .with_bot_crew_starts(value)
+            .map(|config| config.bot_crew_starts)
+    };
+    assert_eq!(starts(None), Ok(true));
+    assert_eq!(starts(Some("1")), Ok(true));
+    assert_eq!(starts(Some("0")), Ok(false));
+    for bad in ["off", "2", "turrets", "01"] {
+        assert_eq!(starts(Some(bad)), Err("invalid_v212_bot_crew_starts"));
+    }
+}
+
+#[test]
+fn bot_apc_starts_are_on_unless_switched_off() {
+    assert!(LiveConfig::default().bot_apc_starts);
+    let starts = |value| {
+        LiveConfig::default()
+            .with_bot_apc_starts(value)
+            .map(|config| config.bot_apc_starts)
+    };
+    assert_eq!(starts(None), Ok(true));
+    assert_eq!(starts(Some("1")), Ok(true));
+    assert_eq!(starts(Some("0")), Ok(false));
+    for bad in ["off", "2", "apcs", "01"] {
+        assert_eq!(starts(Some(bad)), Err("invalid_v212_bot_apc_starts"));
+    }
+}
+
+#[test]
+fn the_vehicle_follow_interval_is_150_ms_unless_set() {
+    let follow = |value| {
+        LiveConfig::default()
+            .with_vehicle_follow(value)
+            .map(|config| config.vehicle_follow_ms)
+    };
+    assert_eq!(LiveConfig::default().vehicle_follow_ms, 150);
+    for (value, ms) in [
+        (None, 150),
+        (Some(""), 150),
+        (Some(" "), 150),
+        (Some("0"), 0),
+        (Some("1"), 1),
+        (Some(" 300 "), 300),
+        (Some("65535"), 65535),
+    ] {
+        assert_eq!(follow(value), Ok(ms), "{value:?}");
+    }
+    for bad in ["65536", "-1", "+5", "1.5", "150ms", "0x96", "off"] {
+        assert_eq!(follow(Some(bad)), Err("invalid_v212_vehicle_follow"));
+    }
+}
+
+#[test]
+fn the_wait_for_the_wheel_is_100_ms_unless_set() {
+    let pause = |value| {
+        LiveConfig::default()
+            .with_wheel_pause(value)
+            .map(|config| config.wheel_pause_ms)
+    };
+    assert_eq!(LiveConfig::default().wheel_pause_ms, 100);
+    for (value, ms) in [
+        (None, 100),
+        (Some(""), 100),
+        (Some(" "), 100),
+        (Some("0"), 0),
+        (Some("1"), 1),
+        (Some(" 250 "), 250),
+        (Some("500"), 500),
+    ] {
+        assert_eq!(pause(value), Ok(ms), "{value:?}");
+    }
+    for bad in [
+        "501", "65535", "65536", "-1", "+5", "1.5", "100ms", "0x64", "off",
+    ] {
+        assert_eq!(pause(Some(bad)), Err("invalid_wheel_pause"), "{bad}");
+    }
+}
+
+/// It is sent only where the client can hold the vehicle and take the field.
+#[test]
+fn the_vehicle_follow_interval_applies_to_vehicles_that_are_sent() {
+    let with_crews = |config: LiveConfig, crews| {
+        let config = config
+            .with_vehicles(Some("turret,ground"), None, None)
+            .unwrap();
+        let config = config.with_bot_crews(crews).unwrap();
+        config.follow_interval()
+    };
+    let ground = |config| with_crews(config, Some("apcs"));
+    let base = LiveConfig::default;
+    assert_eq!(ground(base()), Some(150));
+    assert_eq!(base().follow_interval(), None, "no ground vehicles");
+    for crews in [None, Some("")] {
+        assert_eq!(with_crews(base(), crews), None, "no bot drives");
+    }
+    assert_eq!(with_crews(base(), Some("escorts")), Some(150));
+    let off = base().with_vehicle_follow(Some("0")).unwrap();
+    assert_eq!(ground(off), None);
+    let aid = |fills| {
+        let config = base()
+            .with_vehicles(Some("turret,ground"), None, None)
+            .unwrap();
+        let config = config.with_ground_create_fields(Some(fills)).unwrap();
+        config
+            .with_bot_crews(Some("apcs"))
+            .unwrap()
+            .follow_interval()
+    };
+    assert_eq!(aid("f2=0"), None);
+    assert_eq!(aid("f13=0"), Some(150));
+    // The bisecting aids take the type, the field or every update away.
+    let types = base().with_diagnostics(Some("character"), None).unwrap();
+    assert_eq!(ground(types), None);
+    let fields = base().with_bisect(Some("ground:0,1"), None).unwrap();
+    assert_eq!(ground(fields), None);
+    let fields = base().with_bisect(Some("ground:2"), None).unwrap();
+    assert_eq!(ground(fields), Some(150));
+    let updates = base().with_bisect(None, Some("0x0008")).unwrap();
+    assert_eq!(ground(updates), None);
+}
+
+#[test]
+fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
+    assert_eq!(LiveConfig::default().bot_crews, BotCrews::default());
+    let sending = |families| {
+        LiveConfig::default()
+            .with_vehicles(Some(families), None, None)
+            .unwrap()
+    };
+    let sent = || sending("emplacement,turret,ground");
+    let crews = |[turrets, escorts, apcs]: [bool; 3]| BotCrews {
+        turrets,
+        escorts,
+        apcs,
+    };
+    let (on, off) = (true, false);
+    for (value, expected, named) in [
+        (None, [off, off, off], vec![]),
+        (Some(""), [off, off, off], vec![]),
+        (Some("  "), [off, off, off], vec![]),
+        (Some(" turrets "), [on, off, off], vec!["turrets"]),
+        (Some("escorts"), [off, on, off], vec!["escorts"]),
+        (Some("apcs"), [off, off, on], vec!["apcs"]),
+        (
+            Some("escorts, turrets"),
+            [on, on, off],
+            vec!["turrets", "escorts"],
+        ),
+        (
+            Some("apcs,escorts,turrets"),
+            [on, on, on],
+            vec!["turrets", "escorts", "apcs"],
+        ),
+    ] {
+        let parsed = sent().with_bot_crews(value).map(|config| config.bot_crews);
+        assert_eq!(parsed, Ok(crews(expected)), "{value:?}");
+        assert_eq!(parsed.unwrap().describe(), named, "{value:?}");
+    }
+    for (value, error) in [
+        ("rockets", "v212_bot_crews_not_built"),
+        ("turrets,rockets", "v212_bot_crews_not_built"),
+        ("apcs,rockets", "v212_bot_crews_not_built"),
+        ("escort", "unknown_v212_bot_crews"),
+        ("apc", "unknown_v212_bot_crews"),
+        ("turrets,,", "unknown_v212_bot_crews"),
+        ("1", "unknown_v212_bot_crews"),
+    ] {
+        assert_eq!(
+            sent().with_bot_crews(Some(value)).err(),
+            Some(error),
+            "{value}"
+        );
+    }
+    // A client that is sent no turret could never show or take the gun, and
+    // one that is sent no vehicle sees nobody drive.
+    for (families, value, error) in [
+        (
+            "ground",
+            "turrets",
+            Some("v212_bot_crews_require_emplacement_and_turret"),
+        ),
+        (
+            "emplacement,turret",
+            "escorts",
+            Some("v212_bot_crews_require_ground"),
+        ),
+        (
+            "emplacement,turret",
+            "turrets,apcs",
+            Some("v212_bot_crews_require_ground"),
+        ),
+        ("emplacement,turret", "turrets", None),
+        ("ground", "escorts", None),
+        ("ground", "apcs", None),
+    ] {
+        let config = sending(families).with_bot_crews(Some(value));
+        assert_eq!(config.err(), error, "{families} {value}");
+    }
+}

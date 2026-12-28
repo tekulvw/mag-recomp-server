@@ -173,6 +173,7 @@ fn placed_structures_block_bot_sight_and_shots_on_the_projectile_row() {
         let structures = Some(Structures {
             sequences: &sequences,
             row: rows()[PROJECTILE_QUERY_LAYER],
+            except: None,
         });
         let expected = if blocked {
             (Ok(false), Err("structure_blocked"))
@@ -186,6 +187,7 @@ fn placed_structures_block_bot_sight_and_shots_on_the_projectile_row() {
         let structures = Some(Structures {
             sequences: &away,
             row: rows()[PROJECTILE_QUERY_LAYER],
+            except: None,
         });
         assert_eq!(check(structures), (Ok(true), Ok(())), "{tag:?}");
     }

@@ -876,7 +876,7 @@ impl<W: Write> Engine<W> {
                 speed: -1.,
             });
         }
-        for bot in self.bot_combat_snapshots() {
+        for bot in self.detectable_bots() {
             if bot.health_quarter_points == 0 && !self.bot_is_downed(bot.object_index) {
                 continue;
             }

@@ -152,9 +152,11 @@ impl<W: Write> Engine<W> {
         if self.accepts_subscription_world(world) {
             for (&id, bot) in &self.bot_registry.bots {
                 let Some(runtime) = bot.target.runtime.filter(|runtime| {
-                    // A downed bot, like a downed human, can be finished.
-                    bot.downed.is_some()
-                        || (bot.health > 0 && !matches!(runtime.phase, BotPhase::Dead))
+                    // A downed bot, like a downed human, can be finished; a
+                    // seated one, like a mounted human, cannot be hit.
+                    !bot.seated()
+                        && (bot.downed.is_some()
+                            || (bot.health > 0 && !matches!(runtime.phase, BotPhase::Dead)))
                 }) else {
                     continue;
                 };

@@ -3,7 +3,10 @@ use super::*;
 pub use crate::bot_objectives::ObjectivePolicy;
 use development_bot_movement::{DropAdmission, DropPassage, DropPhase};
 use development_target::{BotPhase, BotRuntime, Target};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,13 +155,18 @@ pub(crate) struct BotRegistry {
     total: usize,
     pub(super) bots: BTreeMap<u16, WorldBot>,
     generations: BTreeMap<u16, u32>,
-    known: BTreeMap<String, BTreeSet<u16>>,
+    /// Shared with staged character effects, which capture it in every tick.
+    known: Arc<BTreeMap<String, BTreeSet<u16>>>,
     /// Per recipient, the FIFO frame number (counted like
     /// `shared_frames_drained`) through which its latest paced batch of bot
     /// snapshots is queued. The next batch waits until that frame drains.
     snapshot_batch_through: BTreeMap<String, u64>,
     pub(super) stats_publication: crate::bot_stat_publication::State,
     reservations: BTreeMap<u16, (crate::actor_collision::Reservation, Duration)>,
+    /// A bot has sat in a ground vehicle since the server started. From then on
+    /// people who leave one get out clear of the bots around it
+    /// ([`Engine::touching_is_occupied`]), also where nobody drives it.
+    pub(crate) ground_seats_used: bool,
     last_wait_receipt: Option<Duration>,
     collision_evidence: Option<String>,
     regional_unavailable: Option<&'static str>,
@@ -175,6 +183,8 @@ pub(crate) struct BotRegistry {
     /// waits for its first wave only before then. One entry per possible
     /// team; a two-team world never uses the third.
     pub(super) sides_started: [bool; crate::teams::MAX_TEAMS],
+    /// How far each side is with starting bots at its bunker guns.
+    pub(crate) first_starts: [crate::bot_crews::FirstStarts; crate::teams::MAX_TEAMS],
     /// The structure gates the spawn caches below were routed through.
     pub(super) spawn_route_gates: Option<(u64, u32)>,
     /// Placements per (spawn point, population source spawn).
@@ -291,6 +301,10 @@ pub(super) struct WorldBot {
     /// Held still by the test-only dev placement file (`dev_placement`):
     /// no movement, firing, healing, cover or objective work while set.
     pub(crate) dev_held: bool,
+    /// The seat this bot holds, if any (`character_seats`).
+    pub(crate) seat: Option<crate::character_seats::BotSeat>,
+    /// It is on its way to a gun (`bot_crews`), which moves it meanwhile.
+    pub(crate) crew_walk: bool,
 }
 /// A bot's varied kit identity and appearance; kept for all its lives.
 #[derive(Clone, Debug)]
@@ -515,7 +529,7 @@ fn distance(a: replication::CharacterPosition, b: replication::CharacterPosition
     let b = point(b);
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
-fn initial_damage() -> replication::CharacterDamage {
+pub(crate) fn initial_damage() -> replication::CharacterDamage {
     replication::CharacterDamage {
         last_location_and_type: 0,
         health_quarter_points: 400,
@@ -720,6 +734,15 @@ impl BotRegistry {
     }
 }
 impl WorldBot {
+    /// Put the body of a bot that has just died in a seat where the update of
+    /// its death says it lies.
+    pub(crate) fn lie_at(&mut self, exit: &replication::TerminalSeatExit) {
+        if let Some(runtime) = &mut self.target.runtime {
+            runtime.position = exit.position;
+        }
+        self.target.position = exit.position;
+        self.yaw = exit.packed_yaw;
+    }
     /// Leave another weapon with this body; the bot's own kit is kept.
     pub(crate) fn carry_single_inventory(&mut self, kit: replication::CharacterLoadout) {
         let own = std::mem::replace(&mut self.target.loadout, kit);
@@ -907,6 +930,7 @@ impl WorldBot {
         let runtime = self.target.runtime.ok_or("bot_runtime_missing")?;
         let descent = self.descent.filter(|_| self.health > 0);
         let climb = self.climb.filter(|_| self.health > 0);
+        let seat = self.seat.filter(|_| self.health > 0);
         let physical = replication::CharacterRespawn {
             sequence: 1,
             timestamp_ms: now.as_millis() as u32,
@@ -917,6 +941,8 @@ impl WorldBot {
                 crate::bot_parachute::parachute_state()
             } else if let Some(climb) = climb {
                 climb.state()
+            } else if let Some(seat) = seat {
+                seat.state()
             } else {
                 replication::CharacterState {
                     state: 1,
@@ -1001,7 +1027,7 @@ fn grid_body(body: bot_physics::Body) -> bot_physics::Body {
 }
 /// Reserve a bot's current pose: its capsule for a capsule body, the default
 /// box (as before capsule bodies) otherwise.
-fn reserve_pose(
+pub(crate) fn reserve_pose(
     actors: &mut crate::actor_collision::ActorGrid,
     id: u16,
     feet: [f64; 3],
@@ -1560,11 +1586,23 @@ impl<W: Write> Engine<W> {
         }
         Ok(grid)
     }
+    /// Every bot that can be shot or run into, dead ones included: the bots
+    /// on foot, since seated people cannot be.
     pub fn bot_combat_snapshots(&self) -> Vec<BotCombatSnapshot> {
+        self.bot_snapshots(|bot| !bot.seated())
+    }
+    /// Every bot that scans and surveillance can find: the
+    /// [`Self::bot_combat_snapshots`] and the seated bots, since seated
+    /// players are found too.
+    pub(crate) fn detectable_bots(&self) -> Vec<BotCombatSnapshot> {
+        self.bot_snapshots(|_| true)
+    }
+    fn bot_snapshots(&self, include: impl Fn(&WorldBot) -> bool) -> Vec<BotCombatSnapshot> {
         let mut result: Vec<_> = self
             .bot_registry
             .bots
             .iter()
+            .filter(|(_, b)| include(b))
             .map(|(&object_index, b)| {
                 let r = b.target.runtime.unwrap();
                 BotCombatSnapshot {
@@ -1594,9 +1632,9 @@ impl<W: Write> Engine<W> {
         }
         result
     }
-    /// `(object_index, generation)` of every combat snapshot for Character
-    /// `index`, in [`Self::bot_combat_snapshots`] order, without building the
-    /// snapshot of every other bot.
+    /// The generation of every one of [`Self::detectable_bots`] for Character
+    /// `index`, in that order, without building the snapshot of every other
+    /// bot. Detection identities are made from it.
     pub(crate) fn bot_combat_generations(&self, index: u16) -> impl Iterator<Item = u32> + '_ {
         let bot = self
             .bot_registry
@@ -1620,7 +1658,9 @@ impl<W: Write> Engine<W> {
         let bot = self.bot_registry.bots.get(&index);
         bot.is_some_and(|bot| bot.downed.is_some())
     }
-    /// The number of [`Self::bot_combat_snapshots`].
+    /// The number of [`Self::detectable_bots`]. Detection visits the Character
+    /// slots below the world's count of characters, and a seated bot still
+    /// fills its slot: without it the highest slot would never be visited.
     pub(crate) fn bot_combat_snapshot_count(&self) -> usize {
         self.bot_registry.bots.len()
             + self
@@ -1644,20 +1684,15 @@ impl<W: Write> Engine<W> {
         damage: replication::CharacterDamage,
         now: Duration,
     ) -> Result<(), &'static str> {
-        let packet = replication::CharacterDamageUpdate {
-            seated_exit: None,
-            sequence: 2,
-            timestamp_ms: now.as_millis() as u32,
-            object_index: id,
-            damage,
-            forced_state: (damage.health_quarter_points == 0).then(|| {
-                weapon_scavenge::death_state(
-                    self.marks_final_deaths(),
-                    weapon_scavenge::finally_dead(&damage),
-                )
-            }),
-        }
-        .encode_with_profile(self.wire_profile)?;
+        let packet = self
+            .character_damage_update(
+                2,
+                now.as_millis() as u32,
+                id,
+                damage,
+                damage.health_quarter_points == 0,
+            )
+            .encode_with_profile(self.wire_profile)?;
         self.commit_bot_damage(id, generation, damage, now)?;
         self.broadcast_bot_state_packet(id, packet);
         Ok(())
@@ -1675,7 +1710,9 @@ impl<W: Write> Engine<W> {
         self.commit_planned_bot_damage(id, generation, damage, None, now)
     }
     /// `downed` is the bot's downed state after this hit, as planned: `Some`
-    /// for a hit that downs it or a downed hit that does not finish it.
+    /// for a hit that downs it or a downed hit that does not finish it. A bot
+    /// left with no health also leaves its seat: build the update that shows
+    /// its death ([`Self::character_damage_update`]) before this.
     pub(crate) fn commit_planned_bot_damage(
         &mut self,
         id: u16,
@@ -1684,6 +1721,27 @@ impl<W: Write> Engine<W> {
         downed: Option<incapacitation::Downed>,
         now: Duration,
     ) -> Result<(), &'static str> {
+        self.install_bot_damage(id, generation, damage, downed, now)?;
+        if damage.health_quarter_points == 0 {
+            self.tell_absent_clients_of_a_seated_death(id, damage, now)?;
+            self.release_bot_seat(id, now)?;
+        }
+        Ok(())
+    }
+    /// [`Self::commit_planned_bot_damage`] without the seat, for a caller that
+    /// frees it and tells the clients itself. The body of a bot that dies in a
+    /// seat lies at the exit its update names, where the clients put it.
+    pub(crate) fn install_bot_damage(
+        &mut self,
+        id: u16,
+        generation: u32,
+        damage: replication::CharacterDamage,
+        downed: Option<incapacitation::Downed>,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        let exit = (damage.health_quarter_points == 0)
+            .then(|| self.seated_bot_death_exit(id))
+            .flatten();
         if let Some(bot) = self.bot_registry.bots.get_mut(&id) {
             let mut runtime = bot.target.runtime.ok_or("bot_runtime_missing")?;
             if runtime.generation != generation
@@ -1762,6 +1820,9 @@ impl<W: Write> Engine<W> {
                 bot.target.pending_move = None;
             }
             bot.target.runtime = Some(runtime);
+            if let Some(exit) = exit {
+                bot.lie_at(&exit);
+            }
             return Ok(());
         }
         for a in self.active.iter_mut().chain(self.peers.values_mut()) {
@@ -1888,6 +1949,93 @@ impl<W: Write> Engine<W> {
             recipient.queue_shared(packet.clone());
         }
     }
+    /// A bot's seat change in a hospital: `joint` for the recipients
+    /// [`Self::broadcast_bot_state_packet`] reaches, and `alone`, the hospital
+    /// half, for any other that has created the hospitals. One that has the bot
+    /// but takes no updates of it now has the change wait in its queue
+    /// ([`Self::tell_absent_clients`]).
+    pub(crate) fn broadcast_bot_seat_packets(
+        &mut self,
+        change: bot_absent_clients::SeatChange,
+        joint: Vec<u8>,
+        alone: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        let index = change.bot;
+        let gate = self.shared_drain_gate();
+        let known = &self.bot_registry.known;
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|a| a.initial_objects.is_some())
+        {
+            if gate.admits(recipient)
+                && known
+                    .get(&recipient.reservation.id)
+                    .is_some_and(|bots| bots.contains(&index))
+            {
+                recipient.queue_shared(joint.clone());
+            } else if gate.admits(recipient) && !recipient.created_bots.contains(&index) {
+                recipient.queue_shared(alone.clone());
+            }
+        }
+        self.tell_absent_clients(change, &[joint], &[alone])?;
+        self.show_bot_again(index);
+        Ok(())
+    }
+    /// A bot's change of seat in a ground vehicle: `joint` for the recipients
+    /// [`Self::broadcast_bot_state_packet`] reaches, and `alone`, what the
+    /// vehicle itself has of it, for any other that has created the vehicle.
+    /// One that has the bot but takes no updates of it now has the change wait
+    /// in its queue ([`Self::tell_absent_clients`]).
+    pub(crate) fn broadcast_bot_ground_packets(
+        &mut self,
+        change: bot_absent_clients::SeatChange,
+        joint: &[Vec<u8>],
+        alone: &[Vec<u8>],
+    ) -> Result<(), &'static str> {
+        self.bot_registry.ground_seats_used = true;
+        let gate = self.shared_drain_gate();
+        // Every admitted client has created all vehicles.
+        for recipient in self
+            .peers
+            .values_mut()
+            .chain(self.active.iter_mut())
+            .filter(|a| a.initial_objects.is_some() && gate.admits(a))
+        {
+            let packets = if self
+                .bot_registry
+                .shown_to(&recipient.reservation.id, change.bot)
+            {
+                joint
+            } else if !recipient.created_bots.contains(&change.bot) {
+                alone
+            } else {
+                &[]
+            };
+            for packet in packets {
+                recipient.queue_shared(packet.clone());
+            }
+        }
+        self.tell_absent_clients(change, joint, alone)?;
+        self.show_bot_again(change.bot);
+        Ok(())
+    }
+    /// Give bot `index`'s whole state once more to the clients that know it but
+    /// miss an update sent now, such as one on its deploy screen: each gets a
+    /// new snapshot when it is ready ([`Self::tick_bots`]).
+    pub(crate) fn show_bot_again(&mut self, index: u16) {
+        let gate = self.shared_drain_gate();
+        for recipient in self.peers.values().chain(self.active.iter()) {
+            if !gate.admits(recipient)
+                && self.bot_registry.shown_to(&recipient.reservation.id, index)
+                && let Some(known) =
+                    Arc::make_mut(&mut self.bot_registry.known).get_mut(&recipient.reservation.id)
+            {
+                known.remove(&index);
+            }
+        }
+    }
     pub(super) fn broadcast_known_bot_heal(&mut self, index: u16, packet: Vec<u8>) {
         let known = &self.bot_registry.known;
         for recipient in self
@@ -1924,6 +2072,7 @@ impl<W: Write> Engine<W> {
                 now,
                 wall,
             )?;
+            self.release_bot_seat(index, now)?;
         }
         if self.bot_registry.bots.remove(&index).is_some() {
             self.bot_registry.reservations.remove(&index);
@@ -1954,11 +2103,11 @@ impl<W: Write> Engine<W> {
                         .known
                         .get(&recipient.reservation.id)
                         .is_some_and(|known| known.contains(&index));
-                if recipient.created_bots.remove(&index) && !current {
-                    recipient.queue_state_shared(packet.clone());
+                if recipient.forget_bot(index) && !current {
+                    recipient.queue_uncounted(std::slice::from_ref(&packet));
                 }
             }
-            for known in self.bot_registry.known.values_mut() {
+            for known in Arc::make_mut(&mut self.bot_registry.known).values_mut() {
                 known.remove(&index);
             }
             self.bot_registry.stats_publication.retire(index);
@@ -2072,15 +2221,14 @@ impl<W: Write> Engine<W> {
             .filter(|a| a.initial_objects.is_some() && gate.admits(a))
             .map(|a| a.reservation.id.clone())
             .collect();
-        self.bot_registry
-            .known
-            .retain(|id, _| recipients.contains(id));
+        Arc::make_mut(&mut self.bot_registry.known).retain(|id, _| recipients.contains(id));
         self.bot_registry
             .snapshot_batch_through
             .retain(|id, _| recipients.contains(id));
         self.bot_registry
             .stats_publication
             .retain_recipients(&recipients);
+        self.tell_missed_guns(&recipients, now)?;
         for id in recipients {
             let recipient = self
                 .active
@@ -2094,7 +2242,9 @@ impl<W: Write> Engine<W> {
             // world, with 255 bots publishing behind them, overflowed its bound
             // within two seconds. Snapshots therefore go in batches, each queued
             // once the previous one has drained.
-            let known = self.bot_registry.known.entry(id.clone()).or_default();
+            let known = Arc::make_mut(&mut self.bot_registry.known)
+                .entry(id.clone())
+                .or_default();
             let missing = self.bot_registry.bots.len().saturating_sub(known.len());
             let batch_drained = self
                 .bot_registry
@@ -2130,7 +2280,7 @@ impl<W: Write> Engine<W> {
                 recipient.queue_shared(packet);
                 if recipient.pending_shared.len() > queued {
                     known.insert(index);
-                    recipient.created_bots.insert(index);
+                    std::sync::Arc::make_mut(&mut recipient.created_bots).insert(index);
                     self.bot_registry
                         .stats_publication
                         .register(&id, index, allocation, through);
@@ -2244,6 +2394,8 @@ impl<W: Write> Engine<W> {
                 }
                 bot.respawn_wait = None;
                 bot.climb = None;
+                // Its death freed the seat (`commit_planned_bot_damage`).
+                bot.seat = None;
                 // A drop zone life starts in the air above its landing spot
                 // (bot_parachute).
                 bot.descent = drop_zone.and_then(|(airborne_y, _)| {
@@ -2286,6 +2438,7 @@ impl<W: Write> Engine<W> {
                 bot.last_move_since = None;
                 bot.last_navigation_status = None;
                 bot.dev_held = false;
+                bot.crew_walk = false;
                 reserve_pose(
                     &mut actors,
                     id,
@@ -2327,6 +2480,10 @@ impl<W: Write> Engine<W> {
             // On a ladder a bot only climbs (bot_escalation_objectives::ladders).
             if bot.climb.is_some() {
                 self.tick_bot_climb(id, now, &mut packets, &mut receipts)?;
+                continue;
+            }
+            // In a seat a bot stays in it (bot_seats).
+            if bot.seated() {
                 continue;
             }
             // A bot the dev placement file holds stands where it was put.
@@ -2433,6 +2590,8 @@ impl<W: Write> Engine<W> {
                                 "precommit_passage_retreat",
                             _ if bot.target.registry_ground_recovery() => "mesh_recovery",
                             _ if bot.resupply_seek.is_some() => "resupply",
+                            _ if bot.crew_walk && self.bot_vehicles.has(id) => "vehicle",
+                            _ if bot.crew_walk => "bunker_gun",
                             _ if bot.traffic_yield.is_some() => "traffic_yield",
                             _ if bot.drop_holding_goal.is_some() => "drop_holding",
                             _ => "objective_or_fixed_goal",
@@ -3983,10 +4142,15 @@ impl<W: Write> Engine<W> {
             .map(|team| self.bot_team_first_wave(team))
             .collect();
         let sides_started = self.bot_registry.sides_started;
-        let started = |team: u8| {
-            sides_started[usize::from(team)]
-                || first_waves[usize::from(team)].is_none_or(|due| due <= now)
-        };
+        let due = |team: u8| first_waves[usize::from(team)].is_none_or(|due| due <= now);
+        let wait = self.first_bots_wait_for();
+        for team in teams.teams().filter(|&team| due(team)) {
+            if !sides_started[usize::from(team)] {
+                self.note_first_bots_wait(team, wait, now, wall)?;
+            }
+        }
+        let started = |team: u8| sides_started[usize::from(team)] || wait.is_none() && due(team);
+        let mut placed = BTreeSet::new();
         while self.bot_registry.bots.len() < desired {
             let counts = |team| {
                 humans.iter().filter(|h| h.1 == team).count()
@@ -4207,6 +4371,7 @@ impl<W: Write> Engine<W> {
             }
             self.bot_registry.sides_started[usize::from(team)] = true;
             self.bot_registry.generations.insert(index, generation);
+            placed.insert(index);
             self.bot_registry.bots.insert(
                 index,
                 WorldBot {
@@ -4288,15 +4453,55 @@ impl<W: Write> Engine<W> {
                     progress: Default::default(),
                     step_failed_at: None,
                     dev_held: false,
+                    seat: None,
+                    crew_walk: false,
                 },
             );
             reserve_pose(actors, index, runtime.physical_position(), body)?;
         }
+        let full = self.bot_registry.bots.len() >= desired;
+        for team in teams.teams().filter(|&team| started(team)) {
+            let bots = self.bot_registry.bots.values();
+            let on_side = humans.iter().filter(|h| h.1 == team).count()
+                + bots.filter(|b| b.target.squad.team() == team).count();
+            let complete = full || on_side >= self.bot_registry.total.div_ceil(teams.len());
+            self.start_first_bots(team, &placed, complete, actors, now, wall)?;
+        }
         Ok(())
+    }
+    /// Remove the bots that hold a seat from a world nobody is left in, as
+    /// [`Self::clear_bot_world`] removes them all: their hospitals and vehicles
+    /// are about to be reset. The next player's arrival fills their places.
+    /// Bots on their way to a seat stay, and forget it.
+    pub(crate) fn clear_seated_bots(&mut self) {
+        self.forget_crews();
+        self.forget_vehicles();
+        let registry = &mut self.bot_registry;
+        let seated: Vec<_> = registry
+            .bots
+            .iter()
+            .filter(|(_, bot)| bot.seated())
+            .map(|(&index, _)| index)
+            .collect();
+        for index in seated {
+            registry.bots.remove(&index);
+            registry.reservations.remove(&index);
+            Arc::make_mut(&mut registry.known)
+                .values_mut()
+                .for_each(|known| {
+                    known.remove(&index);
+                });
+            registry.stats_publication.retire(index);
+        }
+        self.revoke_stale_bot_turrets();
     }
     pub(super) fn clear_bot_world(&mut self) {
         self.bot_registry.bots.clear();
-        self.bot_registry.known.clear();
+        self.forget_crews();
+        self.forget_vehicles();
+        self.bot_gunners.forget_vehicles();
+        self.revoke_stale_bot_turrets();
+        self.bot_registry.known = Default::default();
         self.bot_registry.stats_publication = Default::default();
         self.bot_registry.reservations.clear();
         self.bot_registry.director = Default::default();
@@ -4316,6 +4521,7 @@ impl<W: Write> Engine<W> {
         self.bot_registry.spawn_candidates = Default::default();
         self.bot_spawn_routes.forget();
         self.bot_registry.sides_started = Default::default();
+        self.bot_registry.first_starts = Default::default();
     }
 }
 
@@ -4406,6 +4612,21 @@ pub(crate) mod identity_tests {
         engine
     }
 
+    /// Run the bots `target` already has under this module's population
+    /// settings, as a world of `total` characters.
+    pub(crate) fn adopt_population(target: &mut Engine<Vec<u8>>, total: usize) {
+        let mut config = engine("Synthetic Settings").bot_registry.config;
+        config.as_mut().unwrap().map_name = target.map_name().to_owned();
+        let registry = &mut target.bot_registry;
+        registry.config = config;
+        registry.total = total;
+        registry.generations = registry
+            .bots
+            .iter()
+            .map(|(&id, bot)| (id, bot.target.runtime.unwrap().generation))
+            .collect();
+    }
+
     #[test]
     fn indexed_combat_generations_match_the_full_snapshot_scan() {
         let mut engine = populated_engine("Synthetic Generations");
@@ -4417,6 +4638,15 @@ pub(crate) mod identity_tests {
         bot.target.runtime = Some(runtime);
         let snapshots = engine.bot_combat_snapshots();
         assert!(snapshots.len() >= 2);
+        assert_eq!(engine.bot_combat_snapshot_count(), snapshots.len());
+        // A bot that sits down stays detectable, under the same identity.
+        let seat = crate::seated_death::SeatIdentity::Bunker {
+            index: Some(5),
+            seat: 1,
+        };
+        crate::character_seats::tests::sit(&mut engine, first, seat);
+        assert_eq!(engine.bot_combat_snapshots().len(), snapshots.len() - 1);
+        assert_eq!(engine.detectable_bots().len(), snapshots.len());
         assert_eq!(engine.bot_combat_snapshot_count(), snapshots.len());
         for index in 0..=u16::from(u8::MAX) {
             let scanned: Vec<_> = snapshots
@@ -4865,6 +5095,7 @@ pub(crate) mod healing_reward_relationship_tests;
 pub(crate) struct CharacterDamageCandidate {
     bots: BTreeMap<u16, WorldBot>,
     reservations: BTreeMap<u16, (crate::actor_collision::Reservation, Duration)>,
+    known: Arc<BTreeMap<String, BTreeSet<u16>>>,
 }
 #[cfg(test)]
 impl BotRegistry {
@@ -4886,23 +5117,65 @@ impl BotRegistry {
     }
     /// The bots a recipient holds snapshots of, for a test to set.
     pub(crate) fn known_for_test(&mut self, reservation_id: &str) -> &mut BTreeSet<u16> {
-        self.known.entry(reservation_id.to_owned()).or_default()
+        Arc::make_mut(&mut self.known)
+            .entry(reservation_id.to_owned())
+            .or_default()
     }
 }
 impl BotRegistry {
+    /// Whether the client of `reservation` has bot `index`'s present snapshot,
+    /// or will once its queue drains.
+    pub(crate) fn shown_to(&self, reservation: &str, index: u16) -> bool {
+        self.known
+            .get(reservation)
+            .is_some_and(|bots| bots.contains(&index))
+    }
     pub(crate) fn character_damage_candidate(&self) -> CharacterDamageCandidate {
         CharacterDamageCandidate {
             bots: self.bots.clone(),
             reservations: self.reservations.clone(),
+            known: self.known.clone(),
         }
     }
     pub(crate) fn install_character_damage_candidate(&mut self, state: CharacterDamageCandidate) {
         self.bots = state.bots;
         self.reservations = state.reservations;
+        self.known = state.known;
     }
 }
 
 impl BotRegistry {
+    /// Put a boarding bot at its seat, at rest. Nobody meets a seated body,
+    /// so it reserves no path there.
+    pub(crate) fn place_seated(
+        &mut self,
+        id: u16,
+        generation: u32,
+        position: replication::CharacterPosition,
+        now: Duration,
+    ) -> Result<(), &'static str> {
+        self.correct_character_position(id, generation, position, now)?;
+        self.reservations.remove(&id);
+        if let Some(runtime) = self
+            .bots
+            .get_mut(&id)
+            .and_then(|bot| bot.target.runtime.as_mut())
+        {
+            runtime.physics_motion = Some(bot_physics::Motion::new(point(position)));
+        }
+        Ok(())
+    }
+    /// Move seated bot `id` with its vehicle. It stays at rest in its seat, so
+    /// nothing it was doing ends.
+    pub(crate) fn carry_seated(&mut self, id: u16, position: replication::CharacterPosition) {
+        if let Some(bot) = self.bots.get_mut(&id).filter(|bot| bot.seated()) {
+            bot.target.position = position;
+            if let Some(runtime) = bot.target.runtime.as_mut() {
+                runtime.position = position;
+                runtime.physics_motion = Some(bot_physics::Motion::new(point(position)));
+            }
+        }
+    }
     /// Owned force-position correction invalidates old navigation reservations.
     /// The next normal bot tick resumes navigation from the corrected body. A
     /// downed bot only lies elsewhere: a revival finds it there, and its life,

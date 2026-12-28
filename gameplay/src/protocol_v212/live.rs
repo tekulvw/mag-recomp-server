@@ -115,6 +115,33 @@ pub const ORDER_HOLD_ENV: &str = "MAG_GAMEPLAY_V212_ORDER_HOLD_MS";
 /// elsewhere). A rules file's `friendly_fire_multiplier` still wins (see
 /// [`LiveConfig::team_damage_scale`]).
 pub const TEAM_DAMAGE_SCALE_ENV: &str = "MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE";
+/// The vehicle and turret crews bots form, `,`-separated: `turrets` (bots man
+/// bunker turrets), `escorts` (bots crew the Escorts their side captures, drive
+/// them to their delivery and move parked APCs out of their way) and `apcs`
+/// (in Interdiction and Domination, bots drive the APC of their squad to where
+/// it fights). A crew fires its own vehicle's gun, and the last two need
+/// `--vehicle-collision-rules`. Unset or empty: none. `rockets` is planned but
+/// not built, so it refuses startup, as unknown names do (see [`BotCrews`]).
+pub const BOT_CREWS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREWS";
+/// `0`: no gunner starts the match at its bunker (see
+/// [`LiveConfig::bot_crew_starts`]). Unset or `1`: one for each gun does.
+pub const BOT_CREW_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_CREW_STARTS";
+/// `0`: no squad of bots starts the match at its APC (see
+/// [`LiveConfig::bot_apc_starts`]). Unset or `1`: those that can ride do.
+pub const BOT_APC_STARTS_ENV: &str = "MAG_GAMEPLAY_V212_BOT_APC_STARTS";
+/// The follow interval, in ms: how long the 2.12 client of a player aboard a
+/// ground vehicle takes to follow each position the server sends (see
+/// [`super::follow`]). Sent only with bot crews for `escorts` or `apcs`. Unset
+/// or empty: 150. `0`: none is sent, and the client keeps its own default. Any
+/// other whole number up to 65535 is used.
+pub const VEHICLE_FOLLOW_ENV: &str = "MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS";
+const DEFAULT_VEHICLE_FOLLOW_MS: u16 = 150;
+/// How long, in ms, a player aboard waits for the wheel of a vehicle that a bot
+/// drives at 1 m/s or faster (see `bot_vehicles_wheel_pause.rs`). Unset or
+/// empty: 100. `0`: no wait. At most 500.
+pub const WHEEL_PAUSE_ENV: &str = "MAG_GAMEPLAY_WHEEL_PAUSE_MS";
+const DEFAULT_WHEEL_PAUSE_MS: u16 = 100;
+const MAXIMUM_WHEEL_PAUSE_MS: u16 = 500;
 /// `0`: nobody dies for leaving the world (see [`LiveConfig::kill_box`]).
 /// Unset or `1`: a character below -300 m or outside the 2048 m world square
 /// dies.
@@ -337,8 +364,69 @@ pub struct LiveConfig {
     pub turret_wreck_wire: crate::structures::WreckWire,
     /// The state an Escalation point held after a capture goes out in.
     pub esc_held_state: EscHeldState,
+    /// The crews bots form ([`BOT_CREWS_ENV`]); none by default.
+    pub bot_crews: BotCrews,
+    /// On (the default): with turret crews, one bot for each bunker gun starts
+    /// the match beside it ([`BOT_CREW_STARTS_ENV`]).
+    pub bot_crew_starts: bool,
+    /// On (the default): with APC crews, the bots of a squad without a player
+    /// start the match beside its APC if that can drive off
+    /// ([`BOT_APC_STARTS_ENV`]).
+    pub bot_apc_starts: bool,
+    /// The follow interval ([`VEHICLE_FOLLOW_ENV`]), in ms; 0: none is sent.
+    /// [`Self::follow_interval`] says whether it applies.
+    pub vehicle_follow_ms: u16,
+    /// The wait for the wheel ([`WHEEL_PAUSE_ENV`]), in ms; 0: there is none.
+    pub wheel_pause_ms: u16,
     /// Test levers, all off by default.
     pub dev: DevLevers,
+}
+
+/// The crews bots form in a 2.12 world ([`BOT_CREWS_ENV`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BotCrews {
+    /// Bots man bunker turrets.
+    pub turrets: bool,
+    /// Bots crew captured Escorts and drive them along prepared roads
+    /// (`bot_vehicles`).
+    pub escorts: bool,
+    /// Bots drive the APC of their squad to where it fights, in Interdiction and
+    /// Domination.
+    pub apcs: bool,
+}
+impl BotCrews {
+    /// Parses [`BOT_CREWS_ENV`] (unset or blank: no crews).
+    pub fn parse(value: Option<&str>) -> Result<Self, &'static str> {
+        let mut crews = Self::default();
+        let Some(list) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            return Ok(crews);
+        };
+        for name in list.split(',') {
+            match name.trim() {
+                "turrets" => crews.turrets = true,
+                "escorts" => crews.escorts = true,
+                "apcs" => crews.apcs = true,
+                "rockets" => return Err("v212_bot_crews_not_built"),
+                _ => return Err("unknown_v212_bot_crews"),
+            }
+        }
+        Ok(crews)
+    }
+    /// The crews switched on, for records.
+    pub fn describe(self) -> Vec<&'static str> {
+        [
+            (self.turrets, "turrets"),
+            (self.escorts, "escorts"),
+            (self.apcs, "apcs"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect()
+    }
+    /// Whether bots drive vehicles and fire their guns.
+    pub fn vehicles(self) -> bool {
+        self.escorts || self.apcs
+    }
 }
 
 /// A teammate damage scale: finite and within 0..=1, so never NaN, which
@@ -652,6 +740,11 @@ impl Default for LiveConfig {
             weapon_scavenge: WeaponScavenge::Off,
             turret_wreck_wire: crate::structures::WreckWire::Operational,
             esc_held_state: EscHeldState::Deactivated,
+            bot_crews: BotCrews::default(),
+            bot_crew_starts: true,
+            bot_apc_starts: true,
+            vehicle_follow_ms: DEFAULT_VEHICLE_FOLLOW_MS,
+            wheel_pause_ms: DEFAULT_WHEEL_PAUSE_MS,
             dev: DevLevers::default(),
         }
     }
@@ -695,6 +788,8 @@ impl LiveConfig {
             .with_ground_create_fields(
                 var(super::live_vehicles::GROUND_CREATE_FIELDS_ENV).as_deref(),
             )?
+            .with_vehicle_follow(var(VEHICLE_FOLLOW_ENV).as_deref())?
+            .with_wheel_pause(var(WHEEL_PAUSE_ENV).as_deref())?
             .with_ground_rotation(var(super::live_vehicles::GROUND_ROTATION_ENV).as_deref())?
             .with_dev_levers(
                 var(DEV_ACQ_CAPTURE_SECONDS_ENV).as_deref(),
@@ -717,7 +812,44 @@ impl LiveConfig {
             .with_weapon_scavenge(var(WEAPON_SCAVENGE_ENV).as_deref())?
             .with_turret_wreck_wire(var(TURRET_WRECK_WIRE_ENV).as_deref())?
             .with_objective_field_overrides(var(OBJECTIVE_FIELD_OVERRIDE_ENV).as_deref())?
-            .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())
+            .with_state_actor_extra(var(STATEACTOR_EXTRA_ENV).as_deref())?
+            .with_bot_crews(var(BOT_CREWS_ENV).as_deref())?
+            .with_bot_crew_starts(var(BOT_CREW_STARTS_ENV).as_deref())?
+            .with_bot_apc_starts(var(BOT_APC_STARTS_ENV).as_deref())
+    }
+    /// Selects the crews bots form ([`BotCrews::parse`]). Call it after
+    /// [`Self::with_vehicles`]: turret crews need the `emplacement` and
+    /// `turret` families, or no client could show or take the gun, and drivers
+    /// need the `ground` family.
+    pub fn with_bot_crews(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        let crews = BotCrews::parse(value)?;
+        let sent = self.indices.vehicles();
+        if crews.turrets && !(sent.emplacements() && sent.turrets()) {
+            return Err("v212_bot_crews_require_emplacement_and_turret");
+        }
+        if crews.vehicles() && !sent.ground() {
+            return Err("v212_bot_crews_require_ground");
+        }
+        self.bot_crews = crews;
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_BOT_CREW_STARTS`: unset or `1` on, `0` off.
+    pub fn with_bot_crew_starts(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.bot_crew_starts = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_bot_crew_starts"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_BOT_APC_STARTS`: unset or `1` on, `0` off.
+    pub fn with_bot_apc_starts(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.bot_apc_starts = match value.unwrap_or("").trim() {
+            "" | "1" => true,
+            "0" => false,
+            _ => return Err("invalid_v212_bot_apc_starts"),
+        };
+        Ok(self)
     }
     pub fn with_objective_field_overrides(
         mut self,
@@ -830,6 +962,47 @@ impl LiveConfig {
             .indices
             .with_vehicles(self.indices.vehicles().with_ground_create_fields(value)?);
         Ok(self)
+    }
+    /// `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` ([`VEHICLE_FOLLOW_ENV`]).
+    pub fn with_vehicle_follow(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.vehicle_follow_ms = match value.unwrap_or("").trim() {
+            "" => DEFAULT_VEHICLE_FOLLOW_MS,
+            ms if ms.bytes().all(|b| b.is_ascii_digit()) => {
+                ms.parse().map_err(|_| "invalid_v212_vehicle_follow")?
+            }
+            _ => return Err("invalid_v212_vehicle_follow"),
+        };
+        Ok(self)
+    }
+    /// `MAG_GAMEPLAY_WHEEL_PAUSE_MS` ([`WHEEL_PAUSE_ENV`]).
+    pub fn with_wheel_pause(mut self, value: Option<&str>) -> Result<Self, &'static str> {
+        self.wheel_pause_ms = match value.unwrap_or("").trim() {
+            "" => DEFAULT_WHEEL_PAUSE_MS,
+            ms if ms.bytes().all(|b| b.is_ascii_digit()) => ms
+                .parse()
+                .ok()
+                .filter(|ms| *ms <= MAXIMUM_WHEEL_PAUSE_MS)
+                .ok_or("invalid_wheel_pause")?,
+            _ => return Err("invalid_wheel_pause"),
+        };
+        Ok(self)
+    }
+    /// The follow interval a client gets for the ground vehicle its player is
+    /// aboard; `None` when none is sent, as without bots that drive. The
+    /// creation aid's own interval
+    /// ([`super::live_vehicles::GROUND_CREATE_FIELDS_ENV`]) holds for everyone
+    /// instead, and the bisecting aids can leave out what it needs.
+    pub fn follow_interval(&self) -> Option<u16> {
+        const GROUND: u8 = 1;
+        const UPDATE_RATE: u8 = 2;
+        let vehicles = self.indices.vehicles();
+        let sent = self.bot_crews.vehicles()
+            && vehicles.ground()
+            && !vehicles.creates_with_follow_interval()
+            && self.snapshot_types & (1 << GROUND) != 0
+            && self.fields.allowed(GROUND) & (1 << UPDATE_RATE) != 0
+            && !self.drop_messages.contains(&OBJECT_UPDATE);
+        (sent && self.vehicle_follow_ms != 0).then_some(self.vehicle_follow_ms)
     }
     /// `0` leaves the GroundVehicle rotation out of server-sent updates, a
     /// test aid.
@@ -1129,6 +1302,8 @@ pub struct Outbound {
     pub notes: Vec<&'static str>,
     /// The deferred object types' part of an update, sent after EnterGame.
     pub deferred: Vec<Vec<u8>>,
+    /// What an update tells its recipient about seats and ground vehicles.
+    pub news: Vec<live_objects::News>,
 }
 
 /// v1.0 retail wire numbers of the DME-level messages.
@@ -1198,7 +1373,7 @@ impl Dialect {
             map: &self.config.indices,
             fields: &live_objects::ALL_FIELDS,
             object: None,
-            seats: None,
+            news: None,
         }
     }
 
@@ -1365,13 +1540,29 @@ impl Dialect {
                     Vec::new()
                 },
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
             Err(reason) => Outbound {
                 messages: Vec::new(),
                 notes: vec![reason],
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
         }
+    }
+    /// The update that sets the follow interval of these ground vehicles, for
+    /// the recipient of engine update `v1` alone ([`super::follow`]). The caller
+    /// numbers it.
+    pub(crate) fn follow_update(
+        &self,
+        v1: &[u8],
+        changes: &[super::follow::Change],
+    ) -> Result<Vec<u8>, &'static str> {
+        super::live_vehicles::follow_update(v1, changes)
+    }
+    /// Whether ground vehicles wait for EnterGame ([`DEFER_TYPES_ENV`]).
+    pub(crate) fn defers_ground(&self) -> bool {
+        self.config.defer_types & (1 << 1) != 0
     }
     /// One engine (v1.0) message → its 2.12 messages.
     pub fn outbound(&self, bytes: &[u8]) -> Outbound {
@@ -1402,6 +1593,7 @@ impl Dialect {
                 messages: Vec::new(),
                 notes: vec![reason],
                 deferred: Vec::new(),
+                news: Vec::new(),
             },
         }
     }
@@ -1411,7 +1603,7 @@ impl Dialect {
     /// at object boundaries into several updates (`v212_update_split`) instead
     /// of being dropped. The caller gives each part its own sequence
     /// ([`SequenceMap`]).
-    fn bounded_update(&self, bytes: &[u8]) -> (Vec<Vec<u8>>, Vec<&'static str>) {
+    fn bounded_update(&self, bytes: &[u8]) -> Outbound {
         let done = live_objects::to_v212_with(
             bytes,
             self.config.squad_entries,
@@ -1423,20 +1615,26 @@ impl Dialect {
             && let Some([first, second]) =
                 live_objects::split_v1(bytes, self.config.squad_entries, &self.config.indices)
         {
-            let (mut messages, mut notes) = self.bounded_update(&first);
-            let (more, more_notes) = self.bounded_update(&second);
-            messages.extend(more);
-            notes.extend(more_notes);
-            notes.push("v212_update_split");
-            notes.sort_unstable();
-            notes.dedup();
-            return (messages, notes);
+            let mut done = self.bounded_update(&first);
+            let more = self.bounded_update(&second);
+            done.messages.extend(more.messages);
+            done.news.extend(more.news);
+            done.notes.extend(more.notes);
+            done.notes.push("v212_update_split");
+            done.notes.sort_unstable();
+            done.notes.dedup();
+            return done;
         }
         let mut messages: Vec<Vec<u8>> = done.ahead.into_iter().collect();
         if !done.bytes.is_empty() {
             messages.push(done.bytes);
         }
-        (messages, done.notes)
+        Outbound {
+            messages,
+            notes: done.notes,
+            deferred: Vec::new(),
+            news: done.news,
+        }
     }
 
     fn try_outbound(&self, bytes: &[u8]) -> Result<Outbound, &'static str> {
@@ -1451,6 +1649,7 @@ impl Dialect {
             messages: vec![bytes],
             notes: Vec::new(),
             deferred: Vec::new(),
+            news: Vec::new(),
         };
         match wire {
             V1_GAME_INFO => return self.game_info(bytes),
@@ -1479,6 +1678,8 @@ impl Dialect {
                     };
                     let mut notes = keep(now.notes);
                     notes.extend(keep(later.notes));
+                    let mut news = now.news;
+                    news.extend(later.news);
                     return Ok(Outbound {
                         // An update of deferred types alone waits whole.
                         messages: if carried & !deferred == 0 {
@@ -1488,14 +1689,10 @@ impl Dialect {
                         },
                         notes,
                         deferred: later.ahead.into_iter().chain([later.bytes]).collect(),
+                        news,
                     });
                 }
-                let (messages, notes) = self.bounded_update(bytes);
-                return Ok(Outbound {
-                    messages,
-                    notes,
-                    deferred: Vec::new(),
-                });
+                return Ok(self.bounded_update(bytes));
             }
             CORRECTION_ACK => {
                 return self
@@ -1524,6 +1721,7 @@ impl Dialect {
                         messages: vec![out],
                         notes: vec!["v212_stat_without_212_id"],
                         deferred: Vec::new(),
+                        news: Vec::new(),
                     });
                 }
             }
@@ -1596,6 +1794,7 @@ impl Dialect {
             messages,
             notes: Vec::new(),
             deferred: Vec::new(),
+            news: Vec::new(),
         })
     }
 

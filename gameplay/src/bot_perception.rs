@@ -527,6 +527,10 @@ pub(crate) struct World {
     last_summary: Option<Duration>,
 }
 impl World {
+    /// Whether bot `id` stands to react to a threat now.
+    pub(crate) fn holds(&self, id: u16) -> bool {
+        self.minds.get(&id).is_some_and(Mind::held)
+    }
     pub(crate) fn held_ids(&self) -> BTreeSet<u16> {
         self.minds
             .iter()
@@ -550,6 +554,11 @@ impl World {
             mind.calm(now, ms);
         }
     }
+    /// Bot `id` stands to react to a threat from `now` on.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&mut self, id: u16, now: Duration) {
+        self.minds.entry(id).or_default().hold_since = Some(now);
+    }
     #[cfg(test)]
     pub(crate) fn stats_rays(&self) -> u64 {
         self.stats.sight_rays
@@ -568,6 +577,10 @@ impl World {
             return;
         }
         self.pending.push(sound);
+    }
+    #[cfg(test)]
+    pub(crate) fn pending(&self) -> &[Sound] {
+        &self.pending
     }
     fn clear(&mut self) {
         self.minds.clear();
@@ -988,8 +1001,13 @@ impl<W: Write> Engine<W> {
                 continue;
             };
             // Under its parachute a bot neither looks out nor is seen where
-            // its body will land (bot_parachute).
-            if bot.health == 0 || matches!(r.phase, BotPhase::Dead) || bot.descent.is_some() {
+            // its body will land (bot_parachute). In a seat it is out of the
+            // fight on foot, like a mounted player.
+            if bot.health == 0
+                || matches!(r.phase, BotPhase::Dead)
+                || bot.descent.is_some()
+                || bot.seated()
+            {
                 continue;
             }
             live.insert(id);

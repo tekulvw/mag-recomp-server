@@ -203,6 +203,25 @@ fn indexed_hospital_grants_never_reuse_versions_across_rebuild() {
 }
 
 #[test]
+fn the_last_turret_grants_are_kept_for_players() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    let actor = engine.active.as_ref().unwrap();
+    let mut turret = engine.bunker_world.as_ref().unwrap().hospital_turrets[&5].clone();
+    turret.version = 199;
+    let (last, definition) = turret.mount_bot(9, 1).unwrap();
+    assert_eq!(definition.version, 200);
+    assert_eq!(
+        last.mount_bot(9, 1).unwrap_err(),
+        "hospital_turret_bot_grants_exhausted"
+    );
+    assert_eq!(last.mount(actor).unwrap().1.version, 201);
+    let mut fresh = last;
+    fresh.reset();
+    assert_eq!(fresh.mount_bot(9, 1).unwrap().1.version, 3);
+}
+
+#[test]
 fn indexed_hospital_turrets_isolate_owners_and_late_join_snapshots() {
     let mut engine = fixture();
     enable_synthetic_hospital_turrets(&mut engine);

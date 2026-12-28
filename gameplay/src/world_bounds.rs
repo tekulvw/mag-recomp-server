@@ -17,7 +17,7 @@
 //! - Living humans on foot or under a parachute, at the last position their
 //!   own client reported. A position the server chose (a spawn, a vehicle
 //!   exit, a correction) is never judged; the client's next report is.
-//! - Living bots, at their simulated position.
+//! - Living bots that are not in a seat, at their simulated position.
 //!
 //! Who is not: anyone in a seat (vehicle, helicopter insertion or bunker),
 //! because the vehicle places them and they can always get out, after which
@@ -218,7 +218,10 @@ impl<W: Write> Engine<W> {
             let Some(runtime) = bot.target.runtime else {
                 continue;
             };
-            if bot.health == 0 || matches!(runtime.phase, development_target::BotPhase::Dead) {
+            if bot.health == 0
+                || bot.seated()
+                || matches!(runtime.phase, development_target::BotPhase::Dead)
+            {
                 continue;
             }
             let position = runtime.physical_position();

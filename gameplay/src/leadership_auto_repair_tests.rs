@@ -623,3 +623,25 @@ fn qualified_escort_gunner_auto_repairs_before_primary_initialization() {
         .unwrap();
     assert_eq!(hp(&engine), 449);
 }
+
+#[test]
+fn a_bot_in_the_same_seat_ends_the_occupants_repair_association() {
+    use crate::{
+        character_seats::tests::{add_bot, sit},
+        ground_seats::PassengerSeat,
+        seated_death::SeatIdentity,
+    };
+    let mut e = fixture();
+    let seat = e.active.as_ref().unwrap().ground_seat.unwrap();
+    let associated =
+        |e: &Engine<Vec<u8>>| e.current_passive_ground_association(e.active.as_ref().unwrap());
+    let bot = add_bot(&mut e, 0, 1);
+    let beside = PassengerSeat {
+        seat: seat.seat + 1,
+        ..seat
+    };
+    sit(&mut e, bot, SeatIdentity::Ground(beside));
+    assert!(associated(&e).is_some());
+    sit(&mut e, bot, SeatIdentity::Ground(seat));
+    assert!(associated(&e).is_none());
+}

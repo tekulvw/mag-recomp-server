@@ -435,12 +435,17 @@ to one of them:
 | `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | on with `turret` | By default, the Turrets an update creates go out in an update of their own, ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). That update has the same header and only the Turret list: active, owner 0x105, `turret_owner`, inventory. `0` restores the single update. The 2.12 client decodes an update's lists in ascending type order. An emplacement (14) created in the same update as its Turret (21) therefore names a Turret that does not exist yet, and the seat's turret kit is never attached. Live (2026-11-30), only the separate order gave the gunner its tracers, heat bar and hits, and gave other clients the turret's rotation, fire and kills. |
 | `MAG_GAMEPLAY_V212_GROUND_ONLY` | unset | Test aid: `<v1 index>` (0-31) sends that one ground vehicle and its Turrets and drops every other (`v212_ground_filtered`), to bisect a client hang on the ground list. The vehicle keeps its index, so its seats, handles, driver reports and Turret slots need no remap. A life whose spawn would seat it in another vehicle starts on foot (`spawn_fallback` reason `v212_ground_vehicle_not_sent`). |
 | `MAG_GAMEPLAY_V212_GROUND_THROTTLE` | `1` | Fallback: `0` strips the GroundVehicle throttle (2.12 f19, v1.0 28) in both directions (`v212_ground_throttle_stripped`). The width is one constant, `GROUND_THROTTLE_BITS` in `live_vehicles.rs` (10, client-confirmed); stripping cannot fix a wrong width in client reports, only the constant can. |
-| `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` | unset | Test aid: `f<n>=<value>,...` (decimal or `0x` hex) fills 2.12 GroundVehicle fields the engine leaves out of a creation: f2 (update rate), f6–f9 (turret_N), f11–f15 (team, spawn point, overheat, scramble, rocket lock), each within its width. For example `f2=0,f7=0xffff,f13=0,f14=0,f15=0`. A field the engine sends keeps its value; updates that are no creation get nothing. Recorded as `v212_ground_create_fields`. |
+| `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` | unset | Test aid: `f<n>=<value>,...` (decimal or `0x` hex) fills 2.12 GroundVehicle fields the engine leaves out of a creation: f2 (update rate), f6–f9 (turret_N), f11–f15 (team, spawn point, overheat, scramble, rocket lock), each within its width. For example `f2=0,f7=0xffff,f13=0,f14=0,f15=0`. A field the engine sends keeps its value; updates that are no creation get nothing. With f2, no `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` is sent. Recorded as `v212_ground_create_fields`. |
+| `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` | `150` | How long, in ms, the client of a player aboard a ground vehicle takes to follow each position the server sends of it (GroundVehicle f2, update rate). It gets the value in an update of its own right behind the one that seats its player, in any seat, and 0 (the client's own default, 50 ms) behind the one that ends it. Only that client gets it: a longer interval shows the vehicle further behind (at 9 m/s about 2.6 m instead of 1.5 m, calculated), and the server judges rockets, and whom a bot's vehicle runs over, by where the vehicle really is. Why: the vehicle rolls on for about 0.28 s after its last position instead of about 0.17 s (calculated), so that it is still moving on that screen when the pause of `MAG_GAMEPLAY_WHEEL_PAUSE_MS` is over. The interval does not decide whether the vehicle stands still for a new driver: 6 of the lab's 13 standstills happened at 150 ms. That the client applies a new value to a vehicle it already has is supported by the lab's data (about 90 % sure, **not certain**). `0` sends none; any other whole number up to 65535 is used; anything else refuses startup (`invalid_v212_vehicle_follow`). Sent only with `escorts` or `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS`: without them no bot drives, and every packet is as it was before. Not sent either when `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` names f2, which then holds for everyone. Helicopters and v1.0 have none. Recorded with these crews as `v212_vehicle_follow_ms`. |
+| `MAG_GAMEPLAY_WHEEL_PAUSE_MS` | `100` | How long, in ms, a player aboard a ground vehicle waits for the wheel when a bot drives it at 1 m/s or faster. From the request on, that player's client is sent no position or rotation of this vehicle; the bot drives on, and everyone else sees it. The wheel is given on the first world tick (every 50 ms) after the pause. Why: of 39 lab takeovers at 9 m/s, the vehicle stood still on the new driver's screen in 13 of the 18 in which the client's first report as driver came at most 278 ms after the last position it was sent, and in none of the 21 in which it came after 288 ms or more. The likely reason is that a client that takes in the last position together with the wheel puts the vehicle, now its own, right onto that position. That the pause cures it is **not confirmed** in the lab yet. The wheel is given at once if the vehicle becomes slower than 1 m/s or the bot is gone, and not at all if the player leaves the seat or dies ([more](bot-crews.md#how-a-bot-drives)). `0` turns it off; at most `500`; anything else refuses startup (`invalid_wheel_pause`). Recorded with `escorts` or `apcs` as `wheel_pause_ms`; each pause is a `wheel_pause` record. |
 | `MAG_GAMEPLAY_V212_GROUND_ROTATION` | `1` | Test aid: `0` leaves the rotation (2.12 f17, 44 bits as v1.0's field 26) out of every server-sent GroundVehicle (`v212_ground_rotation_stripped`), to A/B the rotation codec. |
 | `MAG_GAMEPLAY_V212_DEFER_DELAY_MS` | `0` | Test aid: the `MAG_GAMEPLAY_V212_DEFER_TYPES` object types wait this many ms after EnterGame (0–120000) instead of going out once the client entered; later ones then go straight out. With `ground` (and `turret`), the GroundVehicle creates reach the client after its vehicle packs, requested at create time, are resident. Recorded as `v212_defer_delay_ms`. |
 | `MAG_GAMEPLAY_V212_VEHICLE_WAVE_DEADLINES` | `1` | The next vehicle wave of a team goes out as the GameState vehicle spawn deadline (v1.0 and 2.12 field 6 + 2 × team), once per recipient and change (`team_vehicle_wave_deadlines_published`). The 2.12 client keeps one deadline per team in every mode and looks it up by the team of the vehicle: a destroyed vehicle waiting for its wave starts its respawn effect shortly before that time. Nothing found in the client makes a first spawn wait for it. Each player gets both teams' deadlines in Acquisition and Domination; Domination sends them only while the `ground` family is on. v1.0 never sent it. `0` turns it off. |
 | `MAG_GAMEPLAY_V212_ORDER_HOLD_MS` | `0` (off) | `<ms>` (0–60000): a squad's next automatic (bot-led) order waits this long after the objective its current order names closes (completed or destroyed). The 2.12 client drops that objective's completion banner, XP toast and marker change when the squad's order changes in the same update; 4000 lets them show. Human leaders' own orders are unaffected. Recorded as `v212_order_hold_ms`. |
 | `MAG_GAMEPLAY_V212_TEAM_DAMAGE_SCALE` | unset (mode default) | A finite scale in 0–1 for the damage a character takes from a teammate (never self-damage or enemy damage) when the world has no character-damage rules file (`docs/character-damage-rules.md`); a loaded rules file's `friendly_fire_multiplier` wins. Unset or empty keeps the mode's authored default: 0.5 in Escalation and Interdiction (`docs/escalation-gameplay.md`, `docs/interdiction-gameplay.md`), 1 elsewhere. Any other value refuses startup (`invalid_v212_team_damage_scale`). Recorded as `v212_team_damage_scale` (null when unset). |
+| `MAG_GAMEPLAY_V212_BOT_CREWS` | unset (none) | `,`-separated crews bots form. `turrets`: in Domination and Acquisition, one bot of the bunker's own side walks to each working bunker turret and mans it, and gives it up to players ([bot-crews.md](bot-crews.md)). At the start of a match one for each turret starts there (`MAG_GAMEPLAY_V212_BOT_CREW_STARTS`). The bot fires it at enemies on foot. `escorts`: in Acquisition, bots crew the Escorts their side has captured and drive them along prepared roads to their delivery ([bot-crews.md](bot-crews.md#bots-crew-the-escorts-they-capture)). The bot at an Escort's gun fires it at enemies on foot. Bots walk right up to a vehicle before they are seated in it **(not confirmed)**. `apcs`: in Interdiction, the bots of a squad drive the APC they spawn at along prepared roads to the squad's post, and one fires its gun ([bot-crews.md](bot-crews.md#bots-drive-their-squads-apc)). In Domination the attackers' bots do the same, to the bunker line and then to an open objective ([bot-crews.md](bot-crews.md#in-domination)). It is accepted in every mode. `escorts` and `apcs` need `--vehicle-collision-rules` (`v212_bot_escorts_need_vehicle_collision_rules`, `v212_bot_apcs_need_vehicle_collision_rules`). Unset or empty, bots form no crews. Four more refusals stop startup: `rockets` (`v212_bot_crews_not_built`); any other name, including an empty one between commas (`unknown_v212_bot_crews`); `turrets` without both `emplacement` and `turret` in `MAG_GAMEPLAY_V212_VEHICLES`, because a client that is sent no turret could never show or take the gun (`v212_bot_crews_require_emplacement_and_turret`); and `escorts` or `apcs` without `ground` there (`v212_bot_crews_require_ground`). Recorded as `v212_bot_crews`, for example `["turrets","escorts"]`, only when set. With `escorts`, `match_configured` of an Acquisition match also has `v212_bot_escorts`: `on`, with the Escorts no prepared road takes to a delivery in `vehicles_without_route`, or `no_routes` when the profile has no `vehicle_routes`. Beside `on`, `vehicle_guns_unusable` names the Escorts, and the APCs with a gunner's seat, whose gun the loaded data cannot fire, with a `reason`, if there are any. With `apcs`, it has `v212_bot_apcs`: `on`, with the posts each APC has no prepared road to in `apcs_without_route` (`vehicle_index` and `objectives`) and unusable guns in `vehicle_guns_unusable`; `no_routes`; or `not_in_this_mode` outside Interdiction and Domination. In Domination `apcs_without_route` is a list of the APCs without any prepared road, and `apcs_without_bunker_route` of those without one to the bunker line. |
+| `MAG_GAMEPLAY_V212_BOT_CREW_STARTS` | `1` | With `turrets` in `MAG_GAMEPLAY_V212_BOT_CREWS`, one bot for each bunker turret starts the match on foot beside it ([bot-crews.md](bot-crews.md#bots-that-start-the-match-at-their-gun)), and the first bots of both sides come in only once the match has started and its bunkers stand. `0` turns only that off, for measurements: bots then walk there. Any other value refuses startup (`invalid_v212_bot_crew_starts`), also without turret crews. Recorded with turret crews only, as `v212_bot_crew_starts`. |
+| `MAG_GAMEPLAY_V212_BOT_APC_STARTS` | `1` | With `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS`, in Interdiction and Domination, the first bots of a squad without a player start the match on foot beside the squad's APC if that can drive off at once ([bot-crews.md](bot-crews.md#bots-that-start-the-match-at-their-apc)). Of a squad with players one does, and stays there to drive them ([bot-crews.md](bot-crews.md#one-stays-by-the-apc-of-a-squad-with-players)). The first bots of both sides then come in only once the match has started **(not confirmed)**. `0` turns only that off, for measurements: all start at their normal start points, and fetch the APC if the ride is worth the walk. Any other value refuses startup (`invalid_v212_bot_apc_starts`), also without APC crews. Recorded with APC crews only, as `v212_bot_apc_starts`. |
 | `MAG_GAMEPLAY_V212_KILL_BOX` | `1` | A living character on foot below -300 m, or outside the 0-2048 m world square, dies by its own hand (see [Leaving the world](#leaving-the-world)). `0` turns it off; any other value refuses startup (`invalid_v212_kill_box`). Recorded as `v212_kill_box`. |
 | `MAG_GAMEPLAY_V212_MAP_BORDER` | `1` | On maps whose profile has a `map_border`, a living player on foot outside its own team's border dies by its own hand (see [Crossing the map border](#crossing-the-map-border)). `all` judges bots too, `0` turns it off; any other value refuses startup (`invalid_v212_map_border`). Recorded as `v212_map_border`: `humans`, `humans_and_bots`, `off`, or `no_data` when the selected map has no border file. |
 | `MAG_GAMEPLAY_V212_WEAPON_SCAVENGE` | `0` (off) | Players take the primary weapon of a dead enemy (see [Taking a dead character's weapon](#taking-a-dead-characters-weapon)). `prompt` only tells the other clients when a character is finally dead, so that they offer its weapon, and records their requests; `swap` also exchanges the weapons. Unset, empty or `0` is off; any other value refuses startup (`invalid_v212_weapon_scavenge`). Recorded as `v212_weapon_scavenge` (`off`, `prompt` or `swap`). |
@@ -755,7 +760,7 @@ and the position.
 | Character | Judged? |
 |---|---|
 | Human on foot or under a parachute | Yes, at the last position its own client reported. There is no upper height limit, so a parachute drop is never too high. |
-| Bot, also while climbing or under its parachute | Yes, at its simulated position. |
+| Bot outside a seat, also while climbing or under its parachute | Yes, at its simulated position. |
 | Anyone in a vehicle, helicopter insertion or bunker seat | No. The vehicle places its occupants. They can always get out, and are then on foot. |
 | Downed | No. The client's position is not followed while downed; the life ends by bleed-out, give-up or a finishing hit. |
 | Dead, waiting to spawn, loading or on the deploy screen | No. |
@@ -1047,7 +1052,7 @@ new id to try again.
 | `yaw_deg` | Optional facing in degrees from +z (north) towards +x (west): 0 north, 90 west, 180 south, 270 east. Sent as the packed yaw `yaw_deg / 360 * 1024` (spawn points use the same convention), or as a vehicle rotation about +y. Without it, a vehicle keeps its rotation. |
 | `snap_to_ground` | Optional. Casts straight down from 2 m above `y` and puts the feet 0.25 m (a vehicle 0.5 m) above the first collision-world surface. To land on the highest surface at x,z, give a high `y`. |
 | `vehicle` | Optional. `{"mode":"driven"}`: the ground vehicle the target drives (an optional `index` must match it). `{"mode":"empty","index":N}`: ground vehicle N, which nobody may sit in; takes no target. |
-| `bot` | Optional. `{"index":N,"hold_seconds":S}` holds bot N; `{"index":N,"release":true}` ends its hold. Takes no `player`, `reservation_prefix` or `vehicle`. |
+| `bot` | Optional. `{"index":N,"hold_seconds":S}` holds bot N; `{"index":N,"gun":H}` puts it at the gun of bunker H ([Putting a bot at a bunker gun](#putting-a-bot-at-a-bunker-gun)); `{"index":N,"release":true}` ends either. Takes no `player`, `reservation_prefix` or `vehicle`. |
 | `in_front_of_player` | Optional, bots only, instead of `position`: `{"player":P,"distance_m":D}` (D from 0.5 to 50). |
 
 Examples:
@@ -1161,8 +1166,9 @@ Refusal reasons:
   `invalid_distance`, `in_front_of_player_needs_bot`, `position_required` (a
   request that is not for a bot);
 - bot: `bot_not_found`, `bot_not_alive` (dead or downed), `bot_mounted` (on a
-  ladder), `bot_parachuting`, `bot_busy` with `busy_with` (`resupply`,
-  `passage`, `objective_operator`, `traffic_yield`), `bot_not_held` (a release);
+  ladder or in a seat), `bot_parachuting`, `bot_busy` with `busy_with`
+  (`resupply`, `passage`, `objective_operator`, `traffic_yield`),
+  `bot_not_held` (a release of a bot that is neither held nor in a bunker seat);
 - player: `player_not_found`, `player_position_unknown`,
   `player_yaw_unknown`;
 - position: as above, and `position_blocked`.
@@ -1174,6 +1180,123 @@ it does at a respawn. None of the three is confirmed on a 2.12 client. If the
 driver's client ignores the pose, its next reports are refused as
 `ground_vehicle_owner_pose_out_of_range`. To bring the server back to the
 client, request the record's `from` position.
+
+##### Putting a bot at a bunker gun
+
+With `MAG_GAMEPLAY_V212_BOT_CREWS=turrets`, a bot request with `gun` seats one
+bot at a bunker's gun, so a lab client can try taking it from a bot. This is a
+lab tool: production sets neither the placement file nor such a request.
+
+```json
+{"id":"gun-001","bot":{"index":205,"gun":5}}
+{"id":"gun-002","bot":{"index":205,"release":true}}
+```
+
+`gun-001` puts bot 205 at the gun of bunker 5 (a hospital's family-13 index,
+`bunker_index` in records). The bot goes there from wherever it is on foot: how
+far it is and how it would walk there are the only things not checked. From a
+passenger seat of the same bunker it moves to the gun. From then on it is an
+ordinary gunner. It leaves the gun to players and goes back to it as
+[bot-crews.md](bot-crews.md) describes, starting with the next check of the crews,
+normally in the same world tick. A player already within 5 m makes it give way at
+once, for 10 s. With a player aboard it gives way at once and stays off the gun
+until they leave, so ask for a gunner while the bunker is empty.
+
+`gun-002` takes the bot out of the bunker, from the gun or from a passenger seat,
+and leaves the gun without a bot. In Domination and Acquisition another bot, or the
+same one, is sent to it after 10 s. If there is no place to stand beside the
+bunker, the bot is taken out of the match until its side's next wave
+(`exit.outcome` `removed` in its `bot_seat` record).
+
+`gun` takes no `hold_seconds`: the bot stays until it is released, gives the gun
+up to a player who keeps it, dies, or gives the post up as any gunner does: a bot
+whose squad is following its player leader's order is sent back to that order at the
+next check. A bot that was walking to that gun, or a walk of the requested bot to
+another gun, ends with the request. A held bot must be released before it can
+be sent to a gun, and a bot in a seat cannot be held.
+
+The `dev_placement` record comes first, with `action` `gun` or `release`,
+`object_index`, `bunker_index` and `from_seat` (`null` from on foot), and for a
+gun request the bot's `generation`. An applied request is followed by a
+`bot_seat` record with `reason` `dev_placement`. Refusal reasons:
+
+- request: `gun_takes_no_hold` (with `hold_seconds`), `gun_takes_no_position`
+  (with `position`, `in_front_of_player`, `yaw_deg` or `snap_to_ground`),
+  `release_takes_nothing_else` (`release` with `gun`), and
+  `bot_takes_no_other_target` as above;
+- setting: `bot_crews_off` (`MAG_GAMEPLAY_V212_BOT_CREWS` does not name
+  `turrets`);
+- bot: `bot_not_found`, `bot_not_alive`, `bot_parachuting`, `bot_mounted` (on a
+  ladder, or in a seat of another bunker), `bot_busy` with `busy_with` as above
+  or `dev_hold` (held by this file), `bot_already_at_gun`;
+- gun: `bot_gun_not_found` (no such bunker, or it has no gun),
+  `bot_gun_not_operational` (the turret is wrecked or the bunker destroyed),
+  `bot_gun_side_mismatch` (the other side's bunker), `bot_gun_taken` (a player or
+  another bot is at it, or its own bot is only making way for a player),
+  `bot_gun_bunker_full`;
+- a release of a bot in a bunker seat: `bot_not_alive` (dead or downed) and
+  `bot_seat_exit_unavailable` (the server knows no position to put it at);
+- turret: `hospital_turret_bot_grants_exhausted` (bots have taken this turret so
+  often in this match that the rest is kept for players) and
+  `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
+  sent its new owner; try again).
+
+One 2.12 client on one map has confirmed that it frees the gun when the bot leaves
+it. That client showed no figure or name at the gun from outside. See
+[bot-crews.md](bot-crews.md) for what else has been seen in the game.
+
+##### Having a bot drive a vehicle
+
+With `escorts` or `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS`, a `drive` request has a bot drive a
+vehicle down one of the prepared roads of the match profile's `vehicle_routes`. This
+is a lab tool, as `gun` is.
+
+A server from before `vehicle_routes` refuses to start with match profiles that have
+them. So update the server first and then the data; to go back, take the data back
+first and then the server.
+
+```json
+{"id":"drive-001","drive":{"vehicle":4,"route":"NAME","bot":205,"open_road":true}}
+{"id":"drive-002","drive":{"vehicle":4,"stop":true}}
+```
+
+- `vehicle` is the ground vehicle's index. An Escort can be driven once its capture is
+  complete.
+- `route` is the name of a road of that vehicle. Without it, the vehicle takes its main
+  road.
+- `bot` is put at the wheel from wherever it is on foot. Without it, the bot already at
+  the wheel drives, or else the nearest one of the vehicle's team that is free.
+- `open_road` destroys the gates on the road that still stand, as
+  `MAG_SIM_COMPLETE_STRUCTURALS` does. Without it the vehicle sets off and waits at the
+  first gate until somebody destroys it.
+- `stop` ends the drive and lets the bots aboard out. The vehicle stays where it is.
+
+[bot-crews.md](bot-crews.md#a-bot-drives-an-escort-to-its-delivery) says how the bot
+drives. Once a player has taken the wheel the request is spent: to have a bot drive on
+from there, send another with a new `id`.
+
+The `dev_placement` record has `action` (`drive` or `stop`), `drive` (the request),
+`route`, `object_index` (the driver) and, with `open_road`, `opens`, the objectives
+whose gates it destroys. If several drives are asked for at once, one starts in each
+world tick. Refusal reasons:
+
+- request: `drive_takes_nothing_else` (with a target, `vehicle`, `bot`, `position`,
+  `in_front_of_player`, `yaw_deg` or `snap_to_ground` beside `drive`) and
+  `stop_takes_nothing_else`;
+- setting: `bot_crews_off` (`MAG_GAMEPLAY_V212_BOT_CREWS` names neither `escorts` nor `apcs`);
+- vehicle: `vehicle_not_found`, `vehicle_not_operational`, `vehicle_already_driven`,
+  `vehicle_not_driven` (a `stop` for a vehicle without a bot),
+  `vehicle_not_sent_to_clients`, `vehicle_without_wheel`, `vehicle_has_a_driver` (a
+  player) and `vehicle_full`;
+- road: `no_vehicle_routes`, `route_not_found`, `vehicle_without_route`,
+  `route_of_another_vehicle`, and the reasons the drive itself cannot begin, such as
+  `vehicle_joins_route_too_late` (the vehicle stands beside the last part of the road
+  and could not get onto it before its end);
+- bot: `bot_not_found`, `bot_not_alive`, `bot_mounted`, `bot_busy` with `busy_with`,
+  `bot_vehicle_side_mismatch` and `no_free_bot`;
+- `open_road`: `acquisition_structural_unavailable` and
+  `acquisition_structural_entry_unbound` (a gate the profile has no structure for);
+- `match_ended`.
 
 #### Players whose own client never moves them
 

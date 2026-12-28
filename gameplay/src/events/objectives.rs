@@ -172,6 +172,7 @@ impl<W: Write> Engine<W> {
             ground.reset();
         }
         self.bot_registry.director = Default::default();
+        self.clear_seated_bots();
         for bot in self.bot_registry.bots.values_mut() {
             bot.task = Default::default();
         }
@@ -352,7 +353,7 @@ impl<W: Write> Engine<W> {
         // Bot character IDs occupy real world slots, without reservation/account aliases.
         for (&id, bot) in &self.bot_registry.bots {
             let r = bot.target.runtime.unwrap();
-            if bot.health > 0 {
+            if bot.health > 0 && !bot.seated() {
                 actors.entry(id).or_insert(ObjectiveActor {
                     player: id,
                     team: bot.target.squad.team(),
