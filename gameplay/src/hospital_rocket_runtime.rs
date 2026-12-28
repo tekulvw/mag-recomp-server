@@ -523,12 +523,14 @@ impl<W: Write> Engine<W> {
                         radius,
                         associated_character,
                     };
-                    scene.query(sweep, &mut budget).map(|contact| {
-                        contact.map(|obstacle| Contact {
-                            fraction: obstacle.fraction,
-                            obstacle,
+                    scene
+                        .query_from_hospital(flight.hospital, sweep, &mut budget)
+                        .map(|contact| {
+                            contact.map(|obstacle| Contact {
+                                fraction: obstacle.fraction,
+                                obstacle,
+                            })
                         })
-                    })
                 })
             })
             .collect())

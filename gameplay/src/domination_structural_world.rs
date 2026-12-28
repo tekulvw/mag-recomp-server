@@ -2815,6 +2815,17 @@ impl SequenceCollisionState {
     }
 
     pub(crate) fn synthetic_projectile_hospital(&mut self, index: u16, x: f64, digest: String) {
+        self.synthetic_projectile_hospital_at(index, Pose::at([x, 0., 0.]), digest);
+    }
+
+    /// Place hospital `index`'s operational body at `pose`: one 4 m face in
+    /// its local x = 0 plane.
+    pub(crate) fn synthetic_projectile_hospital_at(
+        &mut self,
+        index: u16,
+        pose: Pose,
+        digest: String,
+    ) {
         let payload = json!({
             "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
             "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
@@ -2836,7 +2847,7 @@ impl SequenceCollisionState {
                     packfile_sha256: digest,
                     part_ids: vec!["hospital-face".to_owned()],
                 })),
-                pose: Pose::at([x, 0., 0.]),
+                pose,
                 mesh,
             },
         );
