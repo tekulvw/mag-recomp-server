@@ -566,14 +566,13 @@ impl<W: Write> Engine<W> {
                 } else {
                     world.interact_with_demolition_modifier(request, actor, now, modifier)
                 };
-                if outcome.accepted {
+                if outcome.accepted
+                    && let Some(delta) = world.commit_pending_native_interaction(index, now, actor)
+                {
                     if let Some(active) = &self.active {
                         world.attribute_operation(index, active);
                     }
-                    if let Some(delta) = world.commit_pending_native_interaction(index, now, actor)
-                    {
-                        changed.insert(index, delta);
-                    }
+                    changed.insert(index, delta);
                 }
                 let reply = protocol::ObjectiveInteraction {
                     target_object_id: request.target_object_id,

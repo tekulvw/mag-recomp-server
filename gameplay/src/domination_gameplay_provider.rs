@@ -622,6 +622,7 @@ impl<W: Write> Provider<'_, W> {
             let result = (|| {
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
+                        allocation: update.attacker_allocation,
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
                     },
                     damage_id,
@@ -1335,6 +1336,7 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         let result = (|| {
             let work = self.engine.collect_domination_blast(
                 BlastSource::Structural {
+                    allocation: entry.blast_allocation,
                     objective_id: 0x0c80_0000 | u32::from(index),
                 },
                 0x0380_0000 | u32::from(entry.delta.state_actor.actor_index),
@@ -2142,7 +2144,20 @@ impl<W: Write> Engine<W> {
                 };
                 let outcome = runtime
                     .stage_interaction_with_timing(frame, request, actor, timings, provider)?;
-                let (candidate, provider) = outcome.candidate.detach_effects();
+                let (mut candidate, provider) = outcome.candidate.detach_effects();
+                // Only a fresh human arm can bind the charge. A duplicate START
+                // or a defuser must never replace the planter's admission.
+                if request.kind == crate::protocol::ObjectiveInteractionKind::Activate
+                    && candidate
+                        .deltas
+                        .iter()
+                        .any(|delta| delta.state_actor.state == ObjectiveState::Activating)
+                    && let Some(active) = provider.engine.active.as_ref()
+                {
+                    candidate
+                        .world
+                        .attribute_operation(request.target_object_id as u16, active);
+                }
                 let Provider {
                     state: next_state,
                     bunkers,

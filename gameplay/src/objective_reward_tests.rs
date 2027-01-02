@@ -668,6 +668,7 @@ fn activated_entry(e: &Engine<Vec<u8>>) -> objective_control::NativeEntry {
         previous: replication::ObjectiveState::Activating,
         delta,
         actor_generation: Some(999),
+        blast_allocation: None,
         reward_actor: Some(delta.state_actor.actor_index),
         active_trigger_index: Some(1),
         bot_plant: None,

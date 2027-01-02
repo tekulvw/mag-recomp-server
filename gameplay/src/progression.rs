@@ -171,6 +171,7 @@ pub struct RewardEvent {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RewardRecipient {
+    pub allocation_sequence: u64,
     pub match_id: String,
     pub reservation_id: String,
     pub world_id: u32,
@@ -192,6 +193,7 @@ impl RewardRecipient {
     pub(crate) fn from_active(active: &Active) -> Option<Self> {
         let character = &active.reservation.character;
         Some(Self {
+            allocation_sequence: active.allocation_sequence,
             match_id: active.reward_match_id.clone(),
             reservation_id: active.reservation.id.clone(),
             world_id: active.reservation.world,

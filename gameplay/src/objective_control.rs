@@ -171,7 +171,13 @@ enum NativePending {
         bot_plant: Option<BotPlantSource>,
     },
     Script(ObjectiveState),
-    Precision(Option<crate::structure_damage::Source>),
+    Precision(PrecisionStrike),
+}
+
+#[derive(Clone, Copy)]
+struct PrecisionStrike {
+    source: Option<crate::structure_damage::Source>,
+    allocation: Option<u64>,
 }
 
 #[derive(Clone, Copy)]
@@ -186,6 +192,8 @@ pub struct NativeEntry {
     pub previous: ObjectiveState,
     pub delta: ObjectiveControlDelta,
     pub actor_generation: Option<u32>,
+    /// Original human admission for vehicle damage, independent of life generation.
+    pub(crate) blast_allocation: Option<u64>,
     /// Qualified native stat-callback actor, independent of the wire actor.
     pub reward_actor: Option<u16>,
     pub active_trigger_index: Option<u8>,
@@ -213,7 +221,7 @@ pub struct ObjectiveWorld {
     progression_started: bool,
     delayed_deadline: Option<Duration>,
     native_entries: Vec<NativeEntry>,
-    acquisition_precision: BTreeMap<u16, Option<crate::structure_damage::Source>>,
+    acquisition_precision: BTreeMap<u16, PrecisionStrike>,
     native_tick_time: Option<Duration>,
     native_elapsed_ms: u32,
 }
@@ -396,6 +404,7 @@ impl ObjectiveWorld {
                     previous: old,
                     delta: object.state,
                     actor_generation: None,
+                    blast_allocation: None,
                     reward_actor: script_reward_actor(object, class, old, next, target),
                     active_trigger_index,
                     bot_plant: None,
@@ -413,6 +422,14 @@ impl ObjectiveWorld {
             None
         } else {
             object.fuse.as_ref().map(|fuse| fuse.trigger_index)
+        };
+        let blast_allocation = match mode.pending {
+            Some(NativePending::Precision(strike)) => strike.allocation,
+            _ => object.fuse.as_ref().and_then(|fuse| {
+                fuse.recipient
+                    .as_ref()
+                    .map(|recipient| recipient.allocation_sequence)
+            }),
         };
         let prior_bot_fuse = object.fuse.as_ref().and_then(|fuse| fuse.bot_plant);
         let generation = tick_native(
@@ -455,6 +472,7 @@ impl ObjectiveWorld {
                 previous: previous.state_actor.state,
                 delta: object.state,
                 actor_generation: generation,
+                blast_allocation,
                 reward_actor,
                 active_trigger_index,
                 bot_plant: if precision {
@@ -610,6 +628,7 @@ impl ObjectiveWorld {
             source,
             reward_actor,
             source.map(|actor| actor.player),
+            None,
         )
     }
 
@@ -619,7 +638,9 @@ impl ObjectiveWorld {
         source: Option<crate::structure_damage::Source>,
         reward_actor: Option<PrecisionRewardActor>,
         raw_slot: Option<u16>,
+        allocation: Option<u64>,
     ) -> Result<bool, &'static str> {
+        let strike = PrecisionStrike { source, allocation };
         let Some(object) = self.objects.get_mut(&index) else {
             return Ok(false);
         };
@@ -628,12 +649,12 @@ impl ObjectiveWorld {
         }
         match object.native.as_mut() {
             Some(mode) if mode.class == NativeClass::Structural => {
-                mode.pending = Some(NativePending::Precision(source));
+                mode.pending = Some(NativePending::Precision(strike));
                 mode.active_trigger_index = None;
             }
             Some(_) => return Ok(false),
             None => {
-                self.acquisition_precision.insert(index, source);
+                self.acquisition_precision.insert(index, strike);
             }
         }
         match reward_actor {
@@ -683,7 +704,9 @@ impl ObjectiveWorld {
         now: Duration,
         mut prepare: impl FnMut(NativeEntry, &mut Self) -> Result<(), &'static str>,
     ) -> Result<Option<ObjectiveControlDelta>, &'static str> {
-        let Some(source) = self.acquisition_precision.remove(&index) else {
+        let Some(PrecisionStrike { source, allocation }) =
+            self.acquisition_precision.remove(&index)
+        else {
             return Ok(None);
         };
         let mut published = None;
@@ -698,6 +721,7 @@ impl ObjectiveWorld {
                 previous,
                 delta: object.state,
                 actor_generation: source.map(|actor| actor.generation),
+                blast_allocation: allocation,
                 reward_actor: precision_completion_actor(object, previous),
                 active_trigger_index: None,
                 bot_plant: None,
@@ -755,6 +779,7 @@ impl ObjectiveWorld {
             previous,
             delta: object.state,
             actor_generation: None,
+            blast_allocation: None,
             reward_actor: None,
             active_trigger_index: None,
             bot_plant: None,
@@ -842,6 +867,7 @@ impl ObjectiveWorld {
             previous,
             delta,
             actor_generation: Some(actor.generation),
+            blast_allocation: None,
             reward_actor: None,
             active_trigger_index: Some(trigger),
             bot_plant: None,
@@ -2079,11 +2105,12 @@ fn tick_native(
     let previous = object.state.state_actor.state;
     match mode.pending.take() {
         Some(NativePending::Script(_)) => unreachable!("script handled before ordinary tick"),
-        Some(NativePending::Precision(source)) => {
+        Some(NativePending::Precision(strike)) => {
+            let source = strike.source;
             if let Some(next) = advance_precision(object, source, now) {
                 enter_structural(object, mode, previous);
                 if next != ObjectiveState::Completed {
-                    mode.pending = Some(NativePending::Precision(source));
+                    mode.pending = Some(NativePending::Precision(strike));
                 }
                 return source.map(|a| a.generation);
             }
@@ -2946,7 +2973,7 @@ pub(crate) mod trigger_box_tests {
 
         assert!(
             world
-                .stage_precision_strike_with_caller(11, None, None, Some(strike.player))
+                .stage_precision_strike_with_caller(11, None, None, Some(strike.player), None)
                 .unwrap()
         );
         assert_eq!(world.script_actor(11), Some(strike.player));

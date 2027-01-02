@@ -97,7 +97,16 @@ impl<W: Write> Engine<W> {
                     PrecisionRewardActor::Attacker(source_player)
                 }
             });
-        world.stage_precision_strike_with_caller(index, source, reward_actor, Some(source_player))
+        let allocation = source.and_then(|actor| {
+            self.vehicle_attacker_allocation(0x0380_0000 | u32::from(actor.player))
+        });
+        world.stage_precision_strike_with_caller(
+            index,
+            source,
+            reward_actor,
+            Some(source_player),
+            allocation,
+        )
     }
 }
 

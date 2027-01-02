@@ -899,3 +899,91 @@ fn bot_plant_self_damage_requires_the_exact_allocation_and_life() {
         );
     }
 }
+
+#[test]
+fn vehicle_xp_acquisition_charge_keeps_the_planters_allocation() {
+    use crate::acquisition_ground_runtime as ground;
+    use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::ground_firearm_fixture;
+
+    for (identified, handover) in [(true, false), (true, true), (false, true)] {
+        let mut engine = connected_tests::fixture_with_structural_team(1000., 0., 0., 0);
+        let actor = engine.active.as_mut().unwrap();
+        actor.squad_catalog = Arc::new(
+            engine
+                .spawn_catalog
+                .as_ref()
+                .unwrap()
+                .for_squad(16)
+                .unwrap(),
+        );
+        actor.reservation.character.account_id = identified.then(|| "synthetic-planter".into());
+        actor.reservation.character.character_id = Some(77);
+        actor
+            .reservation
+            .character
+            .vehicle_destroyed_rewards_enabled = Some(true);
+        let allocation = actor.allocation_sequence;
+        start_arm(&mut engine);
+
+        // Bring the captured Escort and its active forward spawn into the blast.
+        let donor = ground_firearm_fixture(0., true);
+        engine.ground_runtime = donor.ground_runtime;
+        engine.collision_world = Some(static_scene());
+        let runtime = engine.acquisition_gameplay.as_mut().unwrap();
+        let captured = donor.acquisition_gameplay.unwrap();
+        runtime.state = captured.state;
+        Arc::get_mut(&mut runtime.setup).unwrap().ground_damage =
+            captured.setup.ground_damage.clone();
+        let ground = engine.ground_runtime.as_mut().unwrap();
+        let key = ground.get(4).unwrap().key;
+        let mut pose = ground.get(4).unwrap().pose;
+        pose.position = CharacterPosition {
+            x: 24.,
+            y: 4.,
+            z: 10.,
+        };
+        ground.force_pose(key, pose).unwrap();
+        ground
+            .configure(
+                key,
+                ground::Capabilities {
+                    destruction: Some(ground::Destruction {
+                        damage: 0.,
+                        full_radius: 0.,
+                        half_radius: 0.,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let actor = engine.active.as_mut().unwrap();
+        actor.tracking.server_position(
+            CharacterPosition {
+                x: 50.,
+                y: 3.,
+                z: 40.,
+            },
+            crate::player_tracking::PositionOrigin::ServerSpawn,
+            111,
+        );
+        if handover {
+            actor.allocation_sequence += 1;
+            actor.reservation.character.character_id = Some(88);
+            actor.reservation.character.account_id = Some("synthetic-replacement".into());
+        }
+        actor.ground_vehicle_batch = engine.ground_vehicles.as_ref().unwrap().batch_count();
+        tick(&mut engine, 130).unwrap();
+        let escort = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+        assert!(escort.is_dead());
+        assert_eq!(escort.attacker_allocation, identified.then_some(allocation));
+        tick(&mut engine, 140).unwrap();
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|r| r.kind.statistic() == Some(18))
+                .count(),
+            usize::from(!handover)
+        );
+    }
+}

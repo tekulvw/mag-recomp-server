@@ -392,6 +392,7 @@ struct Bunker {
     profile: StructureProfile,
     health: BunkerHealth,
     damage: VehicleDamage,
+    attacker_allocation: Option<u64>,
     exit: Option<vehicle_exit::BunkerExitPolicy>,
     hospital: Option<HospitalAccess>,
     vehicle_state: VehicleState,
@@ -412,6 +413,7 @@ impl Bunker {
         &mut self,
         amount: f32,
         attacker: u32,
+        allocation: u64,
         location_and_type: u8,
         user_data: u32,
         now: Duration,
@@ -421,6 +423,7 @@ impl Bunker {
         }
         self.health.damage(amount)?;
         self.last_health_update = now;
+        self.attacker_allocation = Some(allocation);
         self.damage = VehicleDamage {
             last_location_and_type: location_and_type,
             health_quarter_points: self.health.wire_health(),
@@ -455,6 +458,7 @@ pub(crate) struct HospitalBlastDose {
     pub(crate) radial_scale: f32,
     pub(crate) source_team: u8,
     pub(crate) attacker: u32,
+    pub(crate) allocation: u64,
     pub(crate) location: u8,
     pub(crate) user_data: u32,
 }
@@ -466,6 +470,7 @@ pub(crate) struct HospitalBlastHit {
 }
 
 struct HospitalDamageState {
+    attacker_allocation: Option<u64>,
     health: BunkerHealth,
     damage: VehicleDamage,
     last_health_update: Duration,
@@ -480,6 +485,7 @@ impl HospitalDamagePatch {
                 .expect("prepared hospital damage target");
             bunker.health = state.health;
             bunker.damage = state.damage;
+            bunker.attacker_allocation = state.attacker_allocation;
             bunker.last_health_update = state.last_health_update;
         }
     }
@@ -507,6 +513,15 @@ fn invalid(e: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, e.to_string())
 }
 impl BunkerWorld {
+    #[cfg(test)]
+    pub(crate) fn set_synthetic_hospital_decay(&mut self, index: u16, rate: f32) {
+        self.bunkers
+            .get_mut(&index)
+            .unwrap()
+            .profile
+            .critical_loss_percent_per_second = rate;
+    }
+
     #[cfg(test)]
     pub(crate) fn set_synthetic_hospital_transform(
         &mut self,
@@ -637,6 +652,7 @@ impl BunkerWorld {
                     exit: None,
                     hospital: None,
                     vehicle_state: VehicleState::Operational,
+                    attacker_allocation: None,
                     turret_destruction_started: false,
                 },
             );
@@ -732,6 +748,7 @@ impl BunkerWorld {
                         direct_damage,
                     }),
                     vehicle_state: VehicleState::Operational,
+                    attacker_allocation: None,
                     turret_destruction_started: false,
                 },
             );
@@ -794,6 +811,7 @@ impl BunkerWorld {
         index: u16,
         amount: f32,
         attacker: u32,
+        allocation: u64,
         request: &bullet_hit::NetMessageHit,
         now: Duration,
     ) -> Result<Option<HospitalUpdate>, &'static str> {
@@ -812,11 +830,13 @@ impl BunkerWorld {
             .apply_vehicle_damage(
                 amount,
                 attacker,
+                allocation,
                 0x10 | request.hit_location,
                 request.client_data,
                 now,
             )?
             .map(|damage| HospitalUpdate {
+                attacker_allocation: bunker.attacker_allocation,
                 object_index: index,
                 state: None,
                 damage: Some(damage),
@@ -883,6 +903,7 @@ impl BunkerWorld {
             .apply_vehicle_damage(
                 amount_hp,
                 dose.attacker,
+                dose.allocation,
                 0xa0 | dose.location,
                 dose.user_data,
                 now,
@@ -908,6 +929,7 @@ impl BunkerWorld {
                 Ok((
                     *index,
                     HospitalDamageState {
+                        attacker_allocation: bunker.attacker_allocation,
                         health: bunker.health,
                         damage: bunker.damage,
                         last_health_update: bunker.last_health_update,
@@ -946,12 +968,17 @@ impl BunkerWorld {
                 bunker.damage.conditions = bunker.health.conditions();
             }
             if bunker.health.destroyed {
-                deaths.push((bunker.spawn, bunker.damage.last_attacker));
+                deaths.push((
+                    bunker.spawn,
+                    bunker.damage.last_attacker,
+                    bunker.attacker_allocation,
+                ));
             } else if previous.health_quarter_points != bunker.damage.health_quarter_points
                 || previous.conditions != bunker.damage.conditions
             {
                 changes.push((
                     HospitalUpdate {
+                        attacker_allocation: bunker.attacker_allocation,
                         object_index: index,
                         state: None,
                         damage: Some(bunker.damage),
@@ -963,8 +990,10 @@ impl BunkerWorld {
                 ));
             }
         }
-        for (spawn, attacker) in deaths {
-            changes.push((self.apply_hospital_cycle(spawn, false, attacker)?, attacker));
+        for (spawn, attacker, allocation) in deaths {
+            let mut update = self.apply_hospital_cycle(spawn, false, attacker)?;
+            update.attacker_allocation = allocation;
+            changes.push((update, attacker));
         }
         Ok(changes)
     }
@@ -1027,12 +1056,14 @@ impl BunkerWorld {
                 bunker.health = BunkerHealth::for_profile(&bunker.profile, &self.catalog)?;
                 bunker.damage.last_location_and_type = 0;
                 bunker.damage.last_attacker = u32::MAX;
+                bunker.attacker_allocation = None;
             }
         } else {
             if state_changed {
                 bunker.health.damage(bunker.health.hp())?;
             }
             bunker.damage.last_attacker = damage_attribution;
+            bunker.attacker_allocation = None;
             bunker.turret_destruction_started = true;
         }
         bunker.vehicle_state = state;
@@ -1044,6 +1075,7 @@ impl BunkerWorld {
         bunker.damage.health_quarter_points = bunker.health.wire_health();
         bunker.damage.conditions = bunker.health.conditions();
         Ok(HospitalUpdate {
+            attacker_allocation: None,
             object_index,
             state: state_changed.then_some(state),
             damage: (!enabled || state_changed).then_some(bunker.damage),
@@ -1092,6 +1124,7 @@ impl BunkerWorld {
             b.damage.health_quarter_points = b.health.wire_health();
             b.damage.conditions = 0;
             b.damage.last_attacker = u32::MAX;
+            b.attacker_allocation = None;
             b.damage.last_source_object = u32::MAX;
             b.damage.last_user_data = 0;
         }
@@ -1146,6 +1179,7 @@ impl BunkerWorld {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct HospitalUpdate {
+    pub(crate) attacker_allocation: Option<u64>,
     object_index: u16,
     state: Option<VehicleState>,
     damage: Option<VehicleDamage>,
@@ -1433,7 +1467,14 @@ impl<W: Write> Engine<W> {
             )?;
             let mut candidate = current.clone();
             let packet = candidate
-                .apply_domination_hospital_bullet(index, amount, attacker, request, now)?
+                .apply_domination_hospital_bullet(
+                    index,
+                    amount,
+                    attacker,
+                    active.allocation_sequence,
+                    request,
+                    now,
+                )?
                 .map(|update| update.encode(1, now.as_millis() as u32, self.wire_profile))
                 .transpose()?
                 .flatten();
@@ -2021,7 +2062,7 @@ mod domination_placement_tests {
         let attacker = 0x0380_0007;
         let at_hit = Duration::from_secs(1);
         let update = world
-            .apply_domination_hospital_bullet(11, 190.0, attacker, &request, at_hit)
+            .apply_domination_hospital_bullet(11, 190.0, attacker, 42, &request, at_hit)
             .unwrap()
             .unwrap();
         assert!(update.state.is_none() && !update.kills_occupants());
@@ -2033,7 +2074,7 @@ mod domination_placement_tests {
         );
         assert!(
             world
-                .apply_domination_hospital_bullet(11, 1.0, attacker, &request, at_hit)
+                .apply_domination_hospital_bullet(11, 1.0, attacker, 42, &request, at_hit)
                 .is_err()
         );
         let decay = world
@@ -2045,6 +2086,7 @@ mod domination_placement_tests {
             .advance_domination_hospital_damage(Duration::from_secs(3))
             .unwrap();
         assert_eq!(death[0].1, attacker);
+        assert_eq!(death[0].0.attacker_allocation, Some(42));
         assert_eq!(death[0].0.state, Some(VehicleState::Destroyed));
         assert_eq!(death[0].0.damage.unwrap().last_attacker, attacker);
         assert!(death[0].0.kills_occupants() && death[0].0.destroys_turret());

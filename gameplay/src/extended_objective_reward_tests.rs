@@ -47,6 +47,7 @@ fn entry(e: &Engine<Vec<u8>>, old: State, new: State) -> NativeEntry {
         previous: old,
         delta,
         actor_generation: Some(1),
+        blast_allocation: None,
         reward_actor: Some(player),
         active_trigger_index: Some(1),
         bot_plant: None,

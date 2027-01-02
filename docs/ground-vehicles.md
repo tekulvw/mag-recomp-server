@@ -51,6 +51,9 @@ settings](frago-kill-bonuses.md) control the extra points independently.
 
 The death callback credits the last damaging human still holding the same
 character allocation on the opposing team. Critical decay preserves that hit.
+Planted charges and burning Domination hospital turrets carry the original
+attacker's allocation through the explosion. If that allocation is unknown
+or has retired, nobody earns vehicle XP or stat 18 from the blast.
 The callback compares the shooter and vehicle positions against the squad's
 current orders. Friendly losses, fixed guns and additional hits on a wreck
 earn no vehicle XP. A new vehicle life can earn a new award at the same index.
@@ -58,8 +61,12 @@ earn no vehicle XP. A new vehicle life can earn a new award at the same index.
 Find `vehicle_destroyed_reward` in the recorded update and match its nested
 `reward.reward_id` to `progression_committed`. Only the acknowledgement
 applies the match XP, bonus points and enemy vehicle count (stat 18).
-Older lobby binaries may reject stored `enemy_vehicle_destroyed` receipts.
-Keep a compatible store snapshot for rollback.
+
+**Rollback warning.** An older lobby that does not recognize
+`enemy_vehicle_destroyed` rejects the entire JSON character store if it
+contains even one such receipt. Keep a compatible snapshot before enabling
+the award. Disabling new awards leaves existing receipts in the file.
+PostgreSQL reads receipts by reward ID, so other rewards remain unaffected.
 
 The [APC passenger insertion path](apc-insertion.md) adds explicit player-point
 bindings, per-vehicle passenger occupancy, mounted respawn, snapshots and qualified
