@@ -104,6 +104,21 @@ These addresses refer to the 2.12 ELF identified above.
   this cap from available ammunition. Use the initial count per item as
   the active limit and replace the oldest untriggered charge on a valid
   placement after refill or fresh spawn.
+* The separate allocation path checks for a count above 255 at
+  0x67c12c–0x67c134. When full it calls 0x3f9d44 through 0xb889a4
+  at 0x67c6fc, then rejoins type-4 allocation at 0x67c138. The queue
+  and handle suggest a world limit of 256 with oldest-first eviction.
+  Protecting already triggered and exploding mines is server policy.
+* The type-4 branch at 0x68f230 gets damage channel 9 and calls
+  0x6742b4 at 0x68f308. It accumulates damage, latches the threshold
+  once and passes shooter and mine IDs to a callback at 0x674350.
+  MagGameServer slot 22 at 0x73eb68 resolves the shooter. Its path
+  through 0x7649b8 passes counter 70 and increment 1 to 0x7615f8.
+  This suggests separate destruction credit. The path shows no team
+  comparison, but does not establish whether the client submits friendly
+  hits or who receives blast kill credit. Our decision is to reject
+  shots by the planter's teammates, allow the planter and enemies to
+  shoot the mine, and retain the planter as the blast source.
 * The 0x0239 dispatch at 0x665034 calls 0x688258. It checks passive type
   3 through 0x6e1a70 before looking up the target. The SimMine removal
   method at 0x67b9c0 receives zero delay. No owner exception or ammo
@@ -138,15 +153,27 @@ visibility, armor and friendly-fire rules. These are replacement decisions.
 
 The server requires a visible supported point within reach, uses a one-second
 placement interval and checks proximity every 300 ms. Check vehicle crossings
-and sight lines at the closest point between samples. Damage still uses
-current vehicle geometry. A reported release within 2.5 m may be above
-standing shoulder height. Require the supported position to be within reach
+and sight lines at the closest point between samples. For that vehicle
+ID and generation alone, translate its collision roots to the trigger
+point for overlap, falloff, cover and damage location, even if processing
+is deferred. Use current orientation and current cover. Other vehicles
+take the ordinary blast at their current positions. A reported release
+within 2.5 m may be above standing shoulder height. Require the supported position to be within reach
 and within 1.5 m vertically. Return the authenticated free projectile slot
 on either acceptance or denial. A visible interaction within 2.5 m is
 immediate. Each qualifying impact contributes damage even within the same
 tick. The hit message has no proven shot nonce. A shot can detonate a
-charge during arming. Each world has 256 slots. Rotate through at most
-32 visibility rays per proximity sample and process up to four pending explosions per tick.
+charge during arming. At 256 occupied slots, reuse the per-item retirement
+if due, otherwise retire the world's oldest untriggered mine. A recipient
+that knew the old mine gets inactive before the new placement at its index.
+Deny with `mine_pool_full` only if no slot can be retired.
+
+Placement, proximity, shooting and interaction rays check the static map
+and the current placed structures used by shots, including closed gates
+when the mode provides them. Each ray shares 50,000 work units across
+both checks. Failed queries block visibility. Rotate through at most
+32 visibility rays per proximity sample and process up to four pending
+explosions per tick.
 Queue at most eight mine updates per recipient per tick within the bot
 snapshot quarter-queue budget, after the shared drain gate opens. A slow
 recipient can miss a transient exploded state. Damage commits independently
@@ -163,6 +190,8 @@ in Acquisition, Domination or Interdiction.
 Look for `deployable` records with action, request and denial, then
 `deployable_trigger` for proximity and `deployable_blast` for credited effects.
 `deployable_retire` tracks expired blasts, stale owners and rounds.
+A successful replacement records `deployable.result.replaced`. A teammate's
+shot reports `mine_friendly_hit` without adding damage.
 Look for `mine_items` on a `human_static_resupply_tick` pulse. Investigate any
 `deployable_failed` reason before relying on damage.
 Check both equipment slots, predicted projectile cleanup, facing, late join,

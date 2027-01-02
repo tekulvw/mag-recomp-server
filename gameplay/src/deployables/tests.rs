@@ -151,7 +151,7 @@ fn late_join_and_disarm_replay_native_objects() {
     let id = victim(&e).allocation_sequence;
     e.deployables.as_mut().unwrap().recipients.remove(&id);
     e.tick_deployables(ms(1300), 1).unwrap();
-    assert_eq!(state(&e).recipients[&id].known[&0], (ms(1000), false));
+    assert_eq!(state(&e).recipients[&id].known[&0], (1, false));
     let creation = victim(&e).pending_shared.back().unwrap().clone();
     detector(&mut e);
     dispatch(&mut e, &[2, 0x39, 0, 0], 1400).unwrap();
@@ -272,8 +272,7 @@ fn lethal_mine_credits_its_planter_once() {
     assert_eq!(kills[0].player_id, 1);
 }
 
-#[test]
-fn shots_need_an_equipped_firearm_and_accumulate_authored_damage() {
+fn shooting_fixture() -> (World, Vec<u8>) {
     use crate::human_kill_reward_tests::{
         combat_fixture_documents, finish_combat_fixture, native_hit, synthetic_blast_rules,
     };
@@ -284,7 +283,44 @@ fn shots_need_an_equipped_firearm_and_accumulate_authored_damage() {
         ItemCatalog::from_value_for_application(raw, synthetic_blast_rules(), 20231).unwrap(),
         &metadata,
     );
-    let mut hit = native_hit(0x0480_0000, 1);
+    (e, native_hit(0x0480_0000, 1))
+}
+
+#[test]
+fn shots_by_another_friendly_cannot_damage_the_mine() {
+    let (mut e, mut hit) = shooting_fixture();
+    hit[17..21].copy_from_slice(&4f32.to_be_bytes());
+    hit[25..29].copy_from_slice(&100f32.to_be_bytes());
+    let peer = victim(&e);
+    let mut m = state(&e).live[&0].clone();
+    m.source.allocation_sequence = peer.allocation_sequence;
+    m.source.reservation = peer.reservation.id.clone();
+    m.source.player = peer.reservation.player;
+    m.source.team = peer.team();
+    m.source.character_id = peer.reservation.character.character_id;
+    m.source.match_id = peer.reward_match_id.clone();
+    m.spawn_index = peer.spawn_inventory_index;
+    let original = e.active.as_ref().unwrap().squad_catalog.clone();
+    same_team(&mut e);
+    e.deployables.as_mut().unwrap().live.insert(0, m);
+    dispatch(&mut e, &hit, 1500).unwrap();
+    assert_eq!(state(&e).live[&0].damage, 0.);
+    assert!(logs(&e).contains("mine_friendly_hit"));
+    e.active.as_mut().unwrap().squad_catalog = original;
+    dispatch(&mut e, &hit, 1600).unwrap();
+    assert_eq!(state(&e).live[&0].damage, 6.);
+    dispatch(&mut e, &hit, 1601).unwrap();
+    e.tick_deployables(ms(1700), 1).unwrap();
+    assert_eq!(
+        state(&e).live[&0].source.player,
+        victim(&e).reservation.player
+    );
+    assert!(logs(&e).contains("deployable_blast"));
+}
+
+#[test]
+fn shots_need_an_equipped_firearm_and_accumulate_authored_damage() {
+    let (mut e, mut hit) = shooting_fixture();
     dispatch(&mut e, &hit, 1300).unwrap();
     assert_eq!(state(&e).live[&0].damage, 0.);
     hit[17..21].copy_from_slice(&4f32.to_be_bytes()); // muzzle above the synthetic floor
@@ -657,13 +693,19 @@ fn exploded_index_and_visual_survive_two_seconds() {
 #[test]
 fn vehicle_sweeps_across_three_metre_trigger() {
     use crate::domination_structural_world::acquisition_frag_ground_damage::domination_tests;
-    for speed in [20., 25., 40.] {
-        let mut e = domination_tests::fixture(0, 1, true);
-        e.match_started = true;
+    let mut e = domination_tests::fixture(0, 1, true);
+    e.match_started = true;
+    let starting_ground = e.ground_runtime.clone();
+    for (speed, offset) in [(20., 3.), (25., 3.75)]
+        .into_iter()
+        .chain((0..12).map(|i| (40., i as f32)))
+    {
+        e.ground_runtime = starting_ground.clone();
+        e.writer.clear();
         let v = e.ground_runtime.as_ref().unwrap().get(0).unwrap();
         let (key, mut pose) = (v.key, v.pose);
         let mut origin = point(pose.position);
-        origin[2] += speed * 0.15;
+        origin[2] += offset;
         origin[0] += 0.5;
         seed(&mut e, Kind::Vehicle, origin);
         e.deployables
@@ -674,19 +716,46 @@ fn vehicle_sweeps_across_three_metre_trigger() {
             .unwrap()
             .rule
             .radius = 3.;
+        let ground = e.ground_runtime.as_mut().unwrap();
+        let other = ground.get(1).unwrap();
+        let mut alongside = pose;
+        alongside.position.x += 4.;
+        ground.force_pose(other.key, alongside).unwrap();
         e.tick_deployables(ms(1000), 1).unwrap();
+        alongside.position.z += speed * 0.3 + 10.;
+        let ground = e.ground_runtime.as_mut().unwrap();
+        ground
+            .force_pose(ground.get(1).unwrap().key, alongside)
+            .unwrap();
         pose.position.z += speed * 0.3;
         e.ground_runtime
             .as_mut()
             .unwrap()
             .force_pose(key, pose)
             .unwrap();
-        e.tick_deployables(ms(1300), 1).unwrap();
+        // Also exercise contact retention across a deferred blast.
+        if offset == 0. {
+            e.tick_mines(ms(1300), 1, 0).unwrap();
+            assert!(state(&e).live[&0].fired);
+            assert!(state(&e).live[&0].exploded.is_none());
+        }
+        e.tick_deployables(ms(1301), 1).unwrap();
+        let ground = e.ground_runtime.as_ref().unwrap();
+        assert_eq!(ground.get(1).unwrap().health_quarter_points, 600);
+        let vehicle = ground.get(0).unwrap();
+        assert_eq!(vehicle.pose, pose);
         assert!(
-            logs(&e).contains("deployable_blast"),
-            "{speed} m/s {}",
+            vehicle.health_quarter_points < 600,
+            "{speed} m/s offset {offset} {}",
             logs(&e)
         );
+        let blast: Value = logs(&e)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|r| r["op"] == "deployable_blast")
+            .unwrap();
+        let expected = crate::armor::native_radial_scale(0.5, 4., 8.).unwrap();
+        assert_eq!(blast["ground"][0]["radial_scale"], json!(expected));
     }
 }
 
@@ -757,4 +826,226 @@ fn family_five_creation_keeps_its_compressed_position() {
             .bytes,
         raw
     );
+}
+
+#[test]
+fn world_limit_reuses_oldest_untriggered_after_sending_inactive() {
+    let mut e = planted(5, None);
+    let peer = victim(&e).allocation_sequence;
+    let s = e.deployables.as_mut().unwrap();
+    let template = s.live[&0].clone();
+    s.last_serial = u64::from(CAP);
+    for i in 0..CAP {
+        let mut m = template.clone();
+        m.source.projectile_id |= u32::from(i);
+        m.serial = u64::from(CAP - i);
+        m.fired = i >= CAP - 2;
+        m.exploded = (i == CAP - 1).then_some(ms(1800));
+        s.recipients
+            .get_mut(&peer)
+            .unwrap()
+            .known
+            .insert(i, (m.serial, m.exploded.is_some()));
+        s.live.insert(i, m);
+    }
+    e.active.as_mut().unwrap().pending_shared.clear();
+    e.peers.values_mut().next().unwrap().pending_shared.clear();
+    fire(&mut e, 4, 100., 2100);
+    let reused = CAP - 3;
+    assert_eq!(state(&e).live.len(), 256);
+    assert_eq!(state(&e).live[&reused].rule.kind, Kind::Personnel);
+    assert!(state(&e).live[&(CAP - 2)].fired);
+    assert_eq!(state(&e).live[&(CAP - 1)].exploded, Some(ms(1800)));
+    e.tick_deployables(ms(2100), 1).unwrap();
+    let packets = &victim(&e).pending_shared;
+    // A previously triggered mine can queue character damage before the
+    // replica pass. The two updates for the reused slot must stay ordered.
+    let inactive = tick::inactive(reused, ms(2100), e.wire_profile).unwrap();
+    let removal = packets.iter().position(|p| p == &inactive).unwrap();
+    assert_eq!(
+        packets[removal + 1],
+        state(&e).live[&reused]
+            .packet(0, ms(2100), e.wire_profile)
+            .unwrap()
+    );
+}
+
+#[test]
+fn full_pool_of_pending_blasts_refuses_without_spending() {
+    let mut e = planted(5, None);
+    let s = e.deployables.as_mut().unwrap();
+    let template = s.live[&0].clone();
+    for i in 0..CAP {
+        let mut m = template.clone();
+        m.source.projectile_id |= u32::from(i);
+        m.fired = true;
+        s.live.insert(i, m);
+    }
+    e.active.as_mut().unwrap().pending_shared.clear();
+    fire(&mut e, 4, 100., 2100);
+    assert!(logs(&e).contains("mine_pool_full"));
+    assert_eq!(state(&e).spent.values().sum::<u8>(), 1);
+}
+
+fn gate(e: &mut World, z: f64) {
+    use crate::domination_structural_world::acquisition_frag_ground_damage::domination_tests;
+    let d = e.domination_gameplay.get_or_insert_with(|| {
+        domination_tests::fixture(0, 1, true)
+            .domination_gameplay
+            .unwrap()
+    });
+    d.state.filter_rows[collision::PROJECTILE_QUERY_LAYER] = (1 << 9) | 1;
+    let mesh = collision::CollisionWorld::from_bytes(&serde_json::to_vec(&json!({
+        "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
+        "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+            "provenance":["synthetic"],"unknowns":[]},
+        "instances":[{"id":"structure","vertices_xyz":[[-3.,-3.,0.],[3.,-3.,0.],[0.,3.,0.]],"triangles":[[0,1,2]]}]
+    })).unwrap(), Default::default()).unwrap();
+    d.state.collisions.synthetic_structure_mesh(
+        3,
+        crate::dynamic_collision::Pose::at([100., 3., z]),
+        mesh,
+        Some(9),
+    );
+}
+
+#[test]
+fn closed_gate_blocks_placement_until_removed() {
+    let mut e = world(None);
+    gate(&mut e, 99.5);
+    fire(&mut e, 4, 100., 1000);
+    assert!(logs(&e).contains("mine_placement_obstructed"));
+    e.domination_gameplay
+        .as_mut()
+        .unwrap()
+        .state
+        .collisions
+        .synthetic_remove_structure(3);
+    e.active.as_mut().unwrap().pending_shared.clear();
+    fire(&mut e, 4, 100., 1100);
+    assert_eq!(state(&e).live.len(), 1);
+}
+
+#[test]
+fn closed_gate_blocks_proximity_until_removed() {
+    let mut e = planted(4, None);
+    gate(&mut e, 101.);
+    place_victim(&mut e, [100., 3., 102.]);
+    e.tick_deployables(ms(1300), 1).unwrap();
+    assert!(!logs(&e).contains("deployable_trigger"));
+    e.domination_gameplay
+        .as_mut()
+        .unwrap()
+        .state
+        .collisions
+        .synthetic_remove_structure(3);
+    place_victim(&mut e, [100., 3., 101.5]);
+    e.tick_deployables(ms(1600), 1).unwrap();
+    assert!(logs(&e).contains("deployable_trigger"));
+}
+
+#[test]
+#[ignore = "release timing on a synthetic full roster"]
+fn measure_full_world_mines() {
+    use crate::domination_structural_world::acquisition_frag_ground_damage::domination_tests;
+    use std::time::Instant;
+    let trials = if cfg!(debug_assertions) { 2 } else { 31 };
+    for blasts in [0, 1, 10] {
+        let mut timings = Vec::new();
+        for _ in 0..trials {
+            let roster = crate::world_capacity_tests::full_domination_roster();
+            let mut e = domination_tests::fixture(0, 1, true);
+            e.active = roster.active;
+            e.peers = roster.peers;
+            e.bot_registry = roster.bot_registry;
+            e.match_started = true;
+            let mut base = world(None);
+            e.item_catalog = base.item_catalog;
+            e.character_damage_rules = base.character_damage_rules;
+            e.v212 = base.v212;
+            let equipped = base.active.take().unwrap();
+            let team = e.active.as_ref().unwrap().team();
+            let mut enemies = Vec::new();
+            for a in e.active.iter_mut().chain(e.peers.values_mut()) {
+                crate::spawn_progression::ready(a);
+                a.ground_vehicle_batch = e.ground_vehicles.as_ref().unwrap().batch_count();
+                a.current_inventory_handle = equipped.current_inventory_handle;
+                a.spawned_loadout = equipped.spawned_loadout.clone();
+                let mut feet = [150., 3., 150.];
+                if a.team() != team && enemies.len() < 10 {
+                    feet = [100. + 20. * enemies.len() as f32, 3., 102.];
+                    enemies.push(a.reservation.id.clone());
+                }
+                place(a, feet);
+            }
+            assert_eq!(enemies.len(), 10);
+            assert_eq!(e.bot_combat_snapshots().len(), 224);
+            if blasts == 0 {
+                gate(&mut e, 101.);
+            }
+            e.domination_gameplay.as_mut().unwrap().state.filter_rows[6] |= 1 << 21;
+            seed(&mut e, Kind::Personnel, [100., 3.08, 100.]);
+            let s = e.deployables.as_mut().unwrap();
+            let mine = s.live[&0].clone();
+            for i in 0..CAP {
+                let mut m = mine.clone();
+                m.source.projectile_id |= u32::from(i);
+                m.serial = u64::from(i) + 1;
+                if blasts > 0 {
+                    m.origin[0] += 20. * f32::from(i % 16);
+                    m.origin[2] += 20. * f32::from(i / 16);
+                }
+                s.live.insert(i, m);
+            }
+            // Finish initial replication before measuring the armed sample.
+            for _ in 0..32 {
+                e.tick_deployables(ms(1000), 1).unwrap();
+                for a in e.active.iter_mut().chain(e.peers.values_mut()) {
+                    a.pending_shared.clear();
+                }
+            }
+            assert!(state(&e).pending.is_empty());
+            if blasts == 0 {
+                place(e.peers.get_mut(&enemies[0]).unwrap(), [100., 3., 101.5]);
+            } else {
+                for m in e
+                    .deployables
+                    .as_mut()
+                    .unwrap()
+                    .live
+                    .values_mut()
+                    .take(blasts)
+                {
+                    m.fired = true;
+                }
+            }
+            e.writer.clear();
+            let start = Instant::now();
+            let messages = e.tick_mines(ms(1300), 1, 10).unwrap();
+            timings.push(start.elapsed().as_micros());
+            std::hint::black_box(messages);
+            assert_eq!(
+                logs(&e).matches("deployable_blast").count(),
+                blasts,
+                "{}",
+                logs(&e)
+            );
+            assert_eq!(
+                enemies
+                    .iter()
+                    .filter(|id| e.peers[*id].last_damage.health_quarter_points < 400)
+                    .count(),
+                blasts
+            );
+            if blasts == 0 {
+                assert_eq!(state(&e).scan_start, 32);
+            }
+        }
+        timings.sort_unstable();
+        eprintln!(
+            "blasts={blasts} samples={trials} median={}us p95={}us",
+            timings[trials / 2],
+            timings[trials * 95 / 100]
+        );
+    }
 }

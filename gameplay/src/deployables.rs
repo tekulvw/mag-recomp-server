@@ -1,6 +1,7 @@
 //! Opt-in protocol 1793 stationary explosives. See docs/deployable-explosives.md.
 use crate::{
     Active, CharacterLife, Engine, OutboundMessage, acquisition_character_effects as character,
+    acquisition_volume_damage::TargetKey,
     collision,
     domination_structural_world::{CharacterBlastShape, OnFootBlastPose},
     hospital_rocket_runtime::LaunchSource,
@@ -194,6 +195,8 @@ struct Mine {
     rotation: [f32; 4],
     forward: Point,
     placed: Duration,
+    serial: u64,
+    vehicle_trigger: Option<(TargetKey, Point)>,
     damage: f32,
     fired: bool,
     exploded: Option<Duration>,
@@ -268,6 +271,8 @@ pub(crate) struct State {
     catalog: Catalog,
     live: BTreeMap<u16, Mine>,
     cursor: u16,
+    // Distinguish placements even within one clock tick and across slot reuse.
+    last_serial: u64,
     scan_start: u16,
     // Allocation, life and item. A spent charge stays spent after detonation.
     spent: BTreeMap<(u64, u32, u16), u8>,
@@ -282,7 +287,7 @@ pub(crate) struct State {
 
 #[derive(Default)]
 struct Replica {
-    known: BTreeMap<u16, (Duration, bool)>,
+    known: BTreeMap<u16, (u64, bool)>,
 }
 
 impl<W: Write> Engine<W> {
@@ -298,15 +303,27 @@ impl<W: Write> Engine<W> {
             return Ok(true);
         }
         let world = self.collision_world.as_ref().ok_or("mine_world_required")?;
+        let mut work = 50_000;
+        let (from, to) = (from.map(f64::from), to.map(f64::from));
         let hit = world
             .raycast_row_bounded(
-                from.map(f64::from),
-                to.map(f64::from),
+                from,
+                to,
                 world.query_row(collision::BLAST_QUERY_LAYER),
-                &mut 50000,
+                &mut work,
             )
             .map_err(|_| "mine_visibility_query_failed")?;
-        Ok(hit.nearest.is_none_or(|h| h.fraction >= 0.995))
+        if hit.nearest.is_some_and(|h| h.fraction < 0.995) {
+            return Ok(false);
+        }
+        // Borrow the live structure set and projectile filter used for shots.
+        // Static terrain and placed structures share one ray budget.
+        if let Some(structures) = self.bot_sight_structures() {
+            return structures
+                .blocks(from, to, &mut work)
+                .map(|blocked| !blocked);
+        }
+        Ok(true)
     }
 }
 

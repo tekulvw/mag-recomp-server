@@ -198,15 +198,28 @@ impl<'a> GroundBlastPlan<'a> {
             }) else {
                 continue;
             };
-            let creation = engine
+            let mut creation = engine
                 .current_ground_vehicle_in(index, self.staged)
                 .ok_or("unknown_ground_vehicle")?;
+            // Only the triggering incarnation is evaluated at the swept
+            // contact. Keep the authoritative runtime and all other roots live.
+            let mut root_pose = body.pose;
+            if dose.projectile_id >> 24 == 4
+                && let Some(contact) = engine.mine_trigger_position(dose.projectile_id, key)
+            {
+                let current = vehicle_pose(&creation).translation;
+                creation.position = contact;
+                let trigger = vehicle_pose(&creation).translation;
+                for i in 0..3 {
+                    root_pose.translation[i] += trigger[i] - current[i];
+                }
+            }
             if !self.rules.accepts_root(&creation, &body.root)?
                 || !geometry::penetrates(
                     &sphere,
                     Pose::at(dose.origin),
                     &body.shape,
-                    body.pose,
+                    root_pose,
                     self.collision.limits(),
                     &mut self.overlap_budget,
                 )?

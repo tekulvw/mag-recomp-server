@@ -2,6 +2,7 @@ use super::*;
 
 struct Target {
     id: u32,
+    generation: u32,
     vehicle: bool,
     team: u8,
     position: Point,
@@ -75,6 +76,16 @@ impl<W: Write> Engine<W> {
             })
     }
 
+    pub(crate) fn mine_trigger_position(
+        &self,
+        id: u32,
+        vehicle: TargetKey,
+    ) -> Option<CharacterPosition> {
+        let mine = self.deployables.as_ref()?.live.get(&(id as u16))?;
+        let (key, [x, y, z]) = mine.vehicle_trigger?;
+        (mine.source.projectile_id == id && key == vehicle).then_some(CharacterPosition { x, y, z })
+    }
+
     pub(crate) fn mine_ground_in_cone(&self, id: u32, offset: Point) -> bool {
         self.deployables
             .as_ref()
@@ -96,6 +107,7 @@ impl<W: Write> Engine<W> {
             positions.insert(key, position);
             targets.push(Target {
                 id: key.0,
+                generation: key.1,
                 vehicle,
                 team,
                 position,
@@ -156,6 +168,15 @@ impl<W: Write> Engine<W> {
         &mut self,
         now: Duration,
         wall: u64,
+    ) -> Result<Vec<OutboundMessage>> {
+        self.tick_mines(now, wall, 4)
+    }
+
+    pub(super) fn tick_mines(
+        &mut self,
+        now: Duration,
+        wall: u64,
+        blast_limit: usize,
     ) -> Result<Vec<OutboundMessage>> {
         let state = self.deployables.as_ref().unwrap();
         if state.live.is_empty()
@@ -265,7 +286,17 @@ impl<W: Write> Engine<W> {
                 }
                 if self.mine_visible(m.origin, anchor).unwrap_or(false) {
                     triggers.push(json!({"index":m.index(),"target":t.id,"position":position,"speed":t.speed}));
-                    due.push(m.clone());
+                    let mut triggered = m.clone();
+                    if t.vehicle {
+                        triggered.vehicle_trigger = Some((
+                            TargetKey {
+                                id: u64::from(t.id),
+                                generation: t.generation,
+                            },
+                            position,
+                        ));
+                    }
+                    due.push(triggered);
                     break;
                 }
             }
@@ -276,16 +307,18 @@ impl<W: Write> Engine<W> {
         self.deployables.as_mut().unwrap().scan_start = next;
         // Keep triggered mines latched while processing at most four blasts per tick.
         for m in &due {
-            self.deployables
+            let live = self
+                .deployables
                 .as_mut()
                 .unwrap()
                 .live
                 .get_mut(&m.index())
-                .unwrap()
-                .fired = true
+                .unwrap();
+            live.fired = true;
+            live.vehicle_trigger = m.vehicle_trigger;
         }
         let mut messages = Vec::new();
-        for m in due.into_iter().take(4) {
+        for m in due.into_iter().take(blast_limit) {
             if !self
                 .active
                 .iter()
@@ -341,7 +374,7 @@ impl<W: Write> Engine<W> {
             let known = &mut state.recipients.entry(id).or_default().known;
             let gone = known
                 .iter()
-                .filter(|(i, (placed, _))| state.live.get(i).is_none_or(|m| m.placed != *placed))
+                .filter(|(i, (serial, _))| state.live.get(i).is_none_or(|m| m.serial != *serial))
                 .map(|(&i, _)| i)
                 .take(room + 1)
                 .collect::<Vec<_>>();
@@ -352,7 +385,7 @@ impl<W: Write> Engine<W> {
                 room -= 1;
             }
             for (&i, m) in &state.live {
-                let snapshot = (m.placed, m.exploded.is_some());
+                let snapshot = (m.serial, m.exploded.is_some());
                 if m.source.world == a.reservation.world && known.get(&i) != Some(&snapshot) {
                     if room == 0 {
                         more = true;

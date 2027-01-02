@@ -150,6 +150,7 @@ impl<W: Write> Engine<W> {
                 state.dirty = true;
                 let key = (allocation, m.source.life_generation, m.source.item);
                 *state.spent.entry(key).or_default() += 1;
+                state.last_serial = m.serial;
                 state.cursor = (m.index() + 1) % CAP;
                 state.live.insert(m.index(), *m);
             }
@@ -208,20 +209,26 @@ impl<W: Write> Engine<W> {
         }
         // The active limit spans lives and refills. A triggered blast is
         // committed and must finish, even if the owner places another mine.
-        let owned = state
+        let eligible = state
             .live
             .values()
-            .filter(|m| m.current(a, self.round_number) && m.source.item == item && !m.fired);
+            .filter(|m| m.source.world == a.reservation.world && !m.fired && m.exploded.is_none());
+        let owned = eligible
+            .clone()
+            .filter(|m| m.current(a, self.round_number) && m.source.item == item);
+        let free = (0..CAP)
+            .map(|i| (i + state.cursor) % CAP)
+            .find(|i| !state.live.contains_key(i));
+        // Reuse a required per-item retirement before evicting another player's mine.
         let retired = if owned.clone().count() >= usize::from(rule.count) {
-            owned.min_by_key(|m| m.placed).map(Mine::index)
+            owned.min_by_key(|m| m.serial)
+        } else if free.is_none() {
+            eligible.min_by_key(|m| m.serial)
         } else {
             None
-        };
-        let index = (0..CAP)
-            .map(|i| (i + state.cursor) % CAP)
-            .find(|i| !state.live.contains_key(i))
-            .or(retired)
-            .ok_or("mine_pool_full")?;
+        }
+        .map(Mine::index);
+        let index = free.or(retired).ok_or("mine_pool_full")?;
         let feet = point(a.tracking.sample.ok_or("mine_pose_required")?.position);
         let mut origin = req.position;
         if length(delta(feet, origin)) > 2.5 || origin[1] < feet[1] - 1.5 {
@@ -280,6 +287,8 @@ impl<W: Write> Engine<W> {
             forward: dir.map(|x| x / magnitude),
             rotation: req.rotation_xyzw,
             placed: now,
+            serial: state.last_serial + 1,
+            vehicle_trigger: None,
             damage: 0.,
             fired: false,
             exploded: None,
@@ -325,6 +334,9 @@ impl<W: Write> Engine<W> {
             )) > 2.5
         {
             return Err("mine_invalid_hit");
+        }
+        if m.source.team == a.team() && !m.current(a, self.round_number) {
+            return Err("mine_friendly_hit");
         }
         let equipped = if a.primary_equipped {
             a.observed_primary
