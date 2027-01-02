@@ -665,9 +665,8 @@ impl<W: Write> Provider<'_, W> {
                 std::mem::replace(&mut self.engine.ground_runtime, self.ground.clone());
             let previous_bunkers = self.engine.bunker_world.replace(bunkers.clone());
             let result = (|| {
-                // On 2.12 the destroy blast is the completing player's, like
-                // the occupant kills (`occupant_attacker`); otherwise the
-                // objective's.
+                // The blast and occupant deaths share the same credit,
+                // including an unowned destruction on 1793.
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
@@ -1313,18 +1312,9 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
             )?;
-            // 2.12: the occupants of a hospital destroyed by its objective are
-            // killed by the player who completed it (kill feed and credit),
-            // not by the objective, which credits each victim with itself.
-            let occupant_attacker = match completer {
-                Some(player)
-                    if request.hook == VehicleHook::OnFspDeactivate
-                        && self.engine.v212.is_some() =>
-                {
-                    0x0380_0000 | u32::from(player)
-                }
-                _ => damage_id,
-            };
+            let occupant_attacker = self
+                .engine
+                .hospital_destruction_attacker(damage_id, completer);
             self.stage_hospital_update_with(update, occupant_attacker)?;
         }
         Ok(())
@@ -1412,7 +1402,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 BlastSource::Structural {
                     objective_id: 0x0c80_0000 | u32::from(index),
                 },
-                0x0380_0000 | u32::from(entry.delta.state_actor.actor_index),
+                if self.engine.v212.is_some() && entry.delta.state_actor.actor_index == u16::MAX {
+                    u32::MAX
+                } else {
+                    0x0380_0000 | u32::from(entry.delta.state_actor.actor_index)
+                },
                 blast,
                 BlastCollision {
                     filter_rows: &self.state.filter_rows,

@@ -82,8 +82,18 @@ as a suicide. An ownerless blast cannot revive a retired claim on another
 vehicle. A fresh hit with an attacker can establish new ownership.
 Repair, healing and revive credit treat a retired attacker as unresolved.
 
-These decisions follow the 2.12 damage model's critical flag transition,
-the ground and helicopter vehicle callbacks, and the enemy vehicle stat in
+An armed charge still detonates after its planter leaves. On 1793 the worker
+retires the planter at departure and again before assigning the slot. This
+also clears delayed script callers and objective rewards. An Acquisition or
+Domination blast can still destroy a vehicle and kill its occupants and
+bystanders. Sabotage completes the objective without a structural damage
+callback. Death or respawn within the original reservation keeps credit.
+Command strikes and their gas pulses check the invoker's allocation as well
+as the reservation. An unresolved Precision Strike cannot recover a caller
+from a reused slot.
+
+The timing and amount follow the 2.12 damage model's critical flag
+transition, the ground and helicopter callbacks, and the enemy vehicle stat in
 the 2.12 character stats and experience tables. The worker observes that
 transition on its simulation update. Its combat FRAGO check uses the
 attacker and hull positions against the current assignment when those

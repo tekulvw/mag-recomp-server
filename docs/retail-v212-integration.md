@@ -598,10 +598,10 @@ turret_owner stays 0xffff until someone mounts.
 The hospital itself is destroyed only by completing its objective (the v1.0
 objective cycle). That kills every occupant, withdraws its spawn points and
 swaps in the hulk. On 2.12, the occupants it kills and its destroy blast are
-credited to the player who completed the objective (the objective's actor),
-not to the objective itself. The objective's restore brings the hospital back,
-wrecked turret included. `0` restores v1.0 behaviour: damage destroys the hospital as the
-objective does. `match_configured` records the setting as
+credited to the player who completed the objective. If the planter has left
+or the source is unknown, both effects have no attacker. Restoring the
+objective brings the hospital back, wrecked turret included. With `0`, damage
+destroys the hospital as the objective does in v1.0. `match_configured` records the setting as
 `v212_hospital_turret_wreck`.
 
 #### Hospital (bunker) boarding
@@ -941,7 +941,9 @@ completes an Arrival.
 On 2.12, when an Acquisition field hospital's objective completes and its
 forward spawn destroys the hospital, its occupants are killed by the player
 who completed the objective (`0x0380_0000 | actor`), as in Domination. An
-actorless completion, or a v1.0 world, keeps the objective as their attacker.
+actorless 2.12 completion leaves the deaths uncredited (`u32::MAX`), including
+when another player takes the planter's slot. A v1.0 world keeps the objective
+as the attacker.
 Acquisition binds no destroy blast for hospitals. The `hospital_occupant_damage`
 record carries `last_attacker`.
 

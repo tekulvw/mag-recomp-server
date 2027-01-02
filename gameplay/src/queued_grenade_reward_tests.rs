@@ -2853,3 +2853,15 @@ fn human_assist_xp_freezes_context_from_the_accepted_victim_pose() {
         .tagged_object = u32::MAX;
     assert_eq!(engine.pending_rewards[&reward.reward_id], reward);
 }
+
+#[test]
+fn handover_queued_frag_cannot_credit_a_new_thrower_allocation() {
+    let (mut engine, target) = fixture();
+    queue_ordinary_frag(&mut engine, target);
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.active.as_mut().unwrap().allocation_sequence += 1;
+    update(&mut engine, 1000).unwrap();
+    assert_eq!(engine.bot_registry.bots[&target].health, 400);
+    assert!(engine.active.as_ref().unwrap().grenade_damage.is_empty());
+    assert!(engine.pending_reward_batch().is_empty());
+}

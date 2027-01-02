@@ -236,6 +236,10 @@ mod tests {
         );
         for wrong in [
             LaunchSource {
+                allocation_sequence: source.allocation_sequence + 1,
+                ..source.clone()
+            },
+            LaunchSource {
                 round: source.round + 1,
                 ..source.clone()
             },

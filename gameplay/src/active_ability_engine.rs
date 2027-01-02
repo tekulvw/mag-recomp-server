@@ -208,6 +208,7 @@ struct Unit {
 struct Running {
     effect: Effect,
     invoker: u16,
+    allocation: u64,
     world: u32,
     reservation: String,
     platoon: u16,
@@ -635,6 +636,7 @@ impl<W: Write> Engine<W> {
             Running {
                 effect,
                 invoker: actor.reservation.player,
+                allocation: actor.allocation_sequence,
                 world: actor.reservation.world,
                 reservation: actor.reservation.id.clone(),
                 platoon,
@@ -735,6 +737,7 @@ impl<W: Write> Engine<W> {
             Running {
                 effect: Effect::new(ability, side, now_ms, true, position, rules)?,
                 invoker: player,
+                allocation: actor.allocation_sequence,
                 world,
                 reservation,
                 platoon,
@@ -767,6 +770,7 @@ impl<W: Write> Engine<W> {
         let actor = self.active.iter().chain(self.peers.values()).find(|a| {
             a.reservation.player == running.invoker
                 && a.reservation.id == running.reservation
+                && (self.v212.is_none() || a.allocation_sequence == running.allocation)
                 && a.reservation.world == running.world
         });
         let Some(actor) = actor else {
@@ -1387,7 +1391,7 @@ impl<W: Write> Engine<W> {
                     runtime.gas.register(
                         volume,
                         crate::active_ability_gas_world::GasSource {
-                            allocation: None,
+                            allocation: self.v212.is_some().then_some(running.allocation),
                             attacker,
                             world: running.world,
                             team: u8::from(running.platoon >= 4),

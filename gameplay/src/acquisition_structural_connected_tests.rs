@@ -1075,3 +1075,41 @@ fn packets_in_flight_across_a_match_restart_keep_the_session() {
         "acquisition_gameplay_not_started"
     );
 }
+
+/// Put the second trigger's blast by the occupied Escort and arm it as player 1.
+pub(crate) fn arm_near_escort(engine: &mut crate::Engine<Vec<u8>>) {
+    let donor = fixture_with_structural_team(900., 0., 0., 0);
+    engine.objective_world = donor.objective_world;
+    engine.objective_catalog = donor.objective_catalog;
+    let mut setup = donor
+        .acquisition_gameplay
+        .unwrap()
+        .setup
+        .structural
+        .clone()
+        .unwrap();
+    Arc::get_mut(&mut setup.bindings)
+        .unwrap()
+        .rows
+        .get_mut(&INDEX)
+        .unwrap()
+        .trigger_positions[1] = [1000., 3., 1000.];
+    let runtime = engine.acquisition_gameplay.as_mut().unwrap();
+    acquisition_gameplay_engine::test_support::install_structural_fixture(runtime, setup);
+    Arc::get_mut(&mut runtime.setup).unwrap().filter_rows[6] |= 1 << 22;
+    let actor = engine.active.as_mut().unwrap();
+    let tracking = actor.tracking.clone();
+    actor.tracking.server_position(
+        CharacterPosition {
+            x: 20.,
+            y: 3.,
+            z: 10.,
+        },
+        crate::player_tracking::PositionOrigin::ServerSpawn,
+        3400,
+    );
+    interact(engine, Kind::Activate, 1, 3480).unwrap();
+    tick(engine, 3490);
+    assert_eq!(row(engine).state_actor.state, ObjectiveState::Activated);
+    engine.active.as_mut().unwrap().tracking = tracking;
+}

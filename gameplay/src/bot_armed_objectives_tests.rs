@@ -1177,3 +1177,37 @@ fn bot_led_squads_tag_their_lane_objective_and_move_it_on_completion() {
     assert_eq!(tag(&e, 0), 0x0c80_0000 | u32::from(PLANTED));
     assert_eq!(records(&e, "bot_squad_orders").len(), 2);
 }
+
+#[test]
+fn handover_sabotage_detonates_without_naming_the_replacement() {
+    let mut e = engine(&SLOTS, true);
+    e.v212 = crate::dev_placement::tests::v212();
+    let actor = crate::objective_control::ObjectiveActor {
+        player: 1000,
+        team: 0,
+        generation: 1,
+        position: replication::CharacterPosition {
+            x: PLANTED_AT[0],
+            y: 0.,
+            z: PLANTED_AT[2],
+        },
+    };
+    let request = protocol::ObjectiveInteraction {
+        target_object_id: 0x0c80_0000 | u32::from(PLANTED),
+        kind: protocol::ObjectiveInteractionKind::Activate,
+        actor_index: actor.player,
+        trigger_index: 0,
+    };
+    let world = e.objective_world.as_mut().unwrap();
+    assert!(world.interact(request, actor, Duration::ZERO).accepted);
+    let actors = BTreeMap::from([(actor.player, actor)]);
+    world.tick(Duration::from_millis(100), &actors);
+    assert_eq!(world.state(PLANTED), Some(ObjectiveState::Activated));
+    e.retire_damage_attacker(actor.player);
+    let world = e.objective_world.as_mut().unwrap();
+    let changes = world.tick(Duration::from_secs(31), &actors);
+    let completion = changes.iter().find(|d| d.object_index == PLANTED).unwrap();
+    assert_eq!(completion.state_actor.state, ObjectiveState::Completed);
+    assert_eq!(completion.state_actor.actor_index, u16::MAX);
+    assert!(!world.has_native_entries());
+}

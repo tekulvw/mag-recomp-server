@@ -581,6 +581,45 @@ impl ObjectiveWorld {
         Ok(())
     }
 
+    /// A 1793 slot is leaving or being reassigned. Preserve deadlines, trigger
+    /// placement and objective transitions, but discard every later use of
+    /// that slot as a demolition source. Bot plants retain their own identity.
+    pub(crate) fn retire_demolition_actor(&mut self, player: u16) {
+        for object in self.objects.values_mut() {
+            // Scripts can propagate the caller of an earlier objective.
+            if object.current_actor == Some(player) {
+                object.current_actor = None;
+            }
+            if object.reward_attacker == Some(player) {
+                object.reward_attacker = None;
+            }
+            if object.reward_defender == Some(player) {
+                object.reward_defender = None;
+            }
+            if object.demolition.is_some() {
+                for op in object.operation.iter_mut().chain(&mut object.fuse) {
+                    if op.player == player && op.bot_plant.is_none() {
+                        op.player = u16::MAX;
+                        op.recipient = None;
+                    }
+                }
+            }
+            if let Some(NativePending::Precision(source)) = object
+                .native
+                .as_mut()
+                .and_then(|mode| mode.pending.as_mut())
+                && source.is_some_and(|s| s.player == player)
+            {
+                *source = None;
+            }
+        }
+        for source in self.acquisition_precision.values_mut() {
+            if source.is_some_and(|s| s.player == player) {
+                *source = None;
+            }
+        }
+    }
+
     pub(crate) fn script_actor(&self, index: u16) -> Option<u16> {
         self.objects.get(&index)?.current_actor
     }

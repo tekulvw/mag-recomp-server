@@ -73,6 +73,29 @@ fn destruction_fixture_by(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
 }
 
 fn before_destruction_update(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
+    let mut engine = occupied_escort(wall);
+    let key = engine.ground_runtime.as_ref().unwrap().get(4).unwrap().key;
+    if let Some(team) = planter {
+        let source = crate::objective_control::BotPlantSource {
+            player: 1,
+            allocation: 23,
+            life: 1,
+            team,
+            world: 1,
+            round: engine.round_number,
+        };
+        let runtime = engine.ground_runtime.as_mut().unwrap();
+        runtime
+            .apply_blast_with_bot_origin(key, 135., u32::MAX, Some(source))
+            .unwrap();
+    } else {
+        ground_hit(&mut engine, 3300).unwrap();
+    }
+
+    engine
+}
+
+fn occupied_escort(wall: bool) -> Engine<Vec<u8>> {
     let mut engine =
         ground_firearm_fixture(135., false).with_collision_world(destruction_scene(wall));
     let sha = engine
@@ -138,23 +161,6 @@ fn before_destruction_update(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>>
         player_tracking::PositionOrigin::ServerExit,
         3300,
     );
-    if let Some(team) = planter {
-        let source = crate::objective_control::BotPlantSource {
-            player: 1,
-            allocation: 23,
-            life: 1,
-            team,
-            world: 1,
-            round: engine.round_number,
-        };
-        let runtime = engine.ground_runtime.as_mut().unwrap();
-        runtime
-            .apply_blast_with_bot_origin(key, 135., u32::MAX, Some(source))
-            .unwrap();
-    } else {
-        ground_hit(&mut engine, 3300).unwrap();
-    }
-
     engine
 }
 
@@ -685,6 +691,15 @@ fn until_over(
 
 #[test]
 fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
+    mortar_barrage(false);
+}
+
+#[test]
+fn handover_mortar_barrage_cannot_pay_for_the_hull_or_crew() {
+    mortar_barrage(true);
+}
+
+fn mortar_barrage(reused: bool) {
     use crate::{
         active_abilities::Ability, active_ability_effects::EffectRules,
         bot_ground_seats::tests::Sight,
@@ -694,6 +709,7 @@ fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
             (rules.damage, rules.inner_radius, rules.outer_radius) = (900., 6., 9.);
         }
     });
+    enable_vehicle_rewards(&mut engine);
     let caller = engine.active.as_ref().unwrap().reservation.player;
     engine.active.as_mut().unwrap().tracking.server_position(
         replication::CharacterPosition {
@@ -708,6 +724,9 @@ fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
     engine
         .arm_command_for_test(caller, Ability::MortarBarrage, [1000., 2., 1000.], at)
         .unwrap();
+    if reused {
+        engine.active.as_mut().unwrap().allocation_sequence += 1;
+    }
     let ended = until_over(&mut engine, Ability::MortarBarrage, 3400);
     for now in (ended + 50..ended + 10_000).step_by(50) {
         let now = Duration::from_millis(now);
@@ -718,7 +737,26 @@ fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
     let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
     assert_eq!(vehicle.state, 4);
     assert!(!vehicle.turret.as_ref().unwrap().has_grant());
-    let attacker = 0x0380_0000 | u32::from(caller);
+    let actor = engine.active.as_ref().unwrap();
+    let rewards = engine.pending_reward_batch();
+    assert_eq!(
+        rewards
+            .iter()
+            .filter(|r| r.kind == progression::RewardKind::EnemyVehicleDestroyed)
+            .count(),
+        usize::from(!reused)
+    );
+    if reused {
+        assert!(rewards.is_empty());
+        for stat in [10, 14, 18] {
+            assert!(!actor.reward_statistics.contains_key(&stat));
+        }
+    }
+    let attacker = if reused {
+        u32::MAX
+    } else {
+        0x0380_0000 | u32::from(caller)
+    };
     for bot in crew {
         let bot = &engine.bot_registry.bots[&bot];
         assert_eq!((bot.health, bot.seat), (0, None));
@@ -1006,22 +1044,13 @@ fn vehicle_destroyed_xp_ack_publishes_one_native_stat_and_match_xp() {
     assert_eq!(actor.match_experience, 40);
 }
 
-fn check_burnout(replacement_team: Option<u8>) {
-    let mut engine = before_destruction_update(false, None);
-    enable_vehicle_rewards(&mut engine);
-    engine
-        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
-        .unwrap();
-    let original = engine.pending_reward_batch();
-    assert_eq!(original.len(), 1);
-    assert_eq!(
-        original[0].kind,
-        progression::RewardKind::EnemyVehicleDestroyed
-    );
-
+fn add_bystander_and_replace_shooter(
+    engine: &mut Engine<Vec<u8>>,
+    replacement_team: Option<u8>,
+) -> String {
     // A separate, wounded bystander is inside the radius. The driver dies
     // through the seat callback even when the radius excludes their seat.
-    let id = crate::manual_ground_repair_domination_tests::add_peer(&mut engine, 2, 0, 1);
+    let id = crate::manual_ground_repair_domination_tests::add_peer(engine, 2, 0, 1);
     let nearby = engine.peers.get_mut(&id).unwrap();
     let shooter = engine.active.as_ref().unwrap();
     nearby.tracking = shooter.tracking.clone();
@@ -1059,11 +1088,34 @@ fn check_burnout(replacement_team: Option<u8>) {
         newcomer.claimed = old.claimed;
         assert_eq!(newcomer.team(), team);
     }
+    id
+}
+
+fn check_burnout(replacement_team: Option<u8>) {
+    let mut engine = before_destruction_update(false, None);
+    enable_vehicle_rewards(&mut engine);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    let original = engine.pending_reward_batch();
+    assert_eq!(original.len(), 1);
+    assert_eq!(
+        original[0].kind,
+        progression::RewardKind::EnemyVehicleDestroyed
+    );
+
+    let id = add_bystander_and_replace_shooter(&mut engine, replacement_team);
     engine
         .tick_acquisition_objectives(Duration::from_millis(7300), 4)
         .unwrap();
+    assert_crew_and_bystander(&engine, &id, replacement_team.is_some());
+    if replacement_team.is_some() {
+        assert_eq!(engine.pending_reward_batch(), original);
+    }
+}
+
+fn assert_crew_and_bystander(engine: &Engine<Vec<u8>>, id: &str, retired: bool) {
     let actor = engine.active.as_ref().unwrap();
-    let retired = replacement_team.is_some();
     let expected = if retired { u32::MAX } else { 0x0380_0001 };
     assert_eq!(
         actor.reward_statistics.get(&10).copied().unwrap_or(0),
@@ -1071,11 +1123,12 @@ fn check_burnout(replacement_team: Option<u8>) {
     );
     assert_eq!(actor.reward_statistics.get(&14), None);
     for victim in [
-        &engine.peers[&id],
+        &engine.peers[id],
         &engine.peers["synthetic-reservation-0000"],
     ] {
         assert!(!victim.life.is_alive());
         assert_eq!(victim.last_damage.last_attacker, expected);
+        assert_eq!(victim.reward_statistics.get(&12), Some(&1));
         assert_eq!(victim.reward_statistics.get(&13), None);
         assert!(
             victim
@@ -1088,9 +1141,7 @@ fn check_burnout(replacement_team: Option<u8>) {
                 ))
         );
     }
-    if retired {
-        assert_eq!(engine.pending_reward_batch(), original);
-    } else {
+    if !retired {
         assert_eq!(
             engine
                 .pending_reward_batch()
@@ -1141,4 +1192,42 @@ fn vehicle_burnout_cannot_restore_a_retired_attacker_on_another_vehicle() {
     ground.apply_explosion_damage(key, 1., 0x0380_0001).unwrap();
     assert!(!ground.get(5).unwrap().attacker_retired);
     assert_eq!(ground.get(5).unwrap().last_attacker, 0x0380_0001);
+}
+
+#[test]
+fn handover_charge_destroys_escort_without_transferring_hull_or_either_kill() {
+    for replacement in [None, Some(0), Some(1)] {
+        let mut engine = occupied_escort(false);
+        enable_vehicle_rewards(&mut engine);
+        crate::acquisition_structural::connected_tests::arm_near_escort(&mut engine);
+        let id = add_bystander_and_replace_shooter(&mut engine, replacement);
+        for ms in [3530, 3580, 7300] {
+            engine
+                .tick_acquisition_objectives(Duration::from_millis(ms), 4)
+                .unwrap();
+        }
+        let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+        assert_eq!(vehicle.state, 4);
+        assert_eq!(
+            vehicle.last_attacker,
+            if replacement.is_some() {
+                u32::MAX
+            } else {
+                0x0380_0001
+            }
+        );
+        assert_crew_and_bystander(&engine, &id, replacement.is_some());
+        let rewards = engine.pending_reward_batch();
+        if replacement.is_some() {
+            assert!(rewards.is_empty());
+        } else {
+            assert_eq!(
+                rewards
+                    .iter()
+                    .filter(|r| r.kind == progression::RewardKind::EnemyVehicleDestroyed)
+                    .count(),
+                1
+            );
+        }
+    }
 }

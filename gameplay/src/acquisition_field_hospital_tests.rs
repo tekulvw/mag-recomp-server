@@ -500,9 +500,29 @@ mod bound_emplacements {
         assert!(restored.seat_position(0).is_some());
     }
 
+    #[test]
+    fn handover_ownerless_hospital_death_is_not_a_suicide() {
+        let (mut engine, mut native) = occupant_fixture();
+        engine.v212 = crate::dev_placement::tests::v212();
+        let (candidate, _, _) = stage_by(
+            &mut engine,
+            &native,
+            &mut None,
+            &[request(101, 1, VehicleHook::OnFspDeactivate)],
+            None,
+        );
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+        let victim = engine.active.as_ref().unwrap();
+        assert!(!victim.life.is_alive());
+        assert_eq!(victim.reward_statistics.get(&13), None);
+        assert_eq!(victim.last_damage.last_attacker, u32::MAX);
+    }
+
     /// SYNTHETIC: on 2.12 the occupants of a hospital its objective destroys
     /// are killed by the player who completed the objective; without an
-    /// actor, or on v1.0, by the objective as before.
+    /// actor they have no killer. On v1.0 the objective remains the source.
     #[test]
     fn a_v212_retired_field_hospital_credits_its_occupant_kills_to_the_completer() {
         let attacker = |v212: bool, completer: Option<u16>| {
@@ -530,12 +550,12 @@ mod bound_emplacements {
             rows[0]
         };
         assert_eq!(attacker(true, Some(3)), 0x0380_0003);
-        assert_eq!(attacker(true, None), 0x0c80_0007);
+        assert_eq!(attacker(true, None), u64::from(u32::MAX));
         assert_eq!(attacker(false, Some(3)), 0x0c80_0007);
     }
 
     /// SYNTHETIC: a hospital's occupant kills belong to whoever armed its
-    /// demolition. A fuse completion has no wire actor, so the armer comes
+    /// demolition. A bot fuse completion has no wire actor, so the armer comes
     /// from the native reward actor (a human) or the bot plant (a bot whose
     /// allocation is unchanged); a stale bot plant falls back to the wire.
     #[test]

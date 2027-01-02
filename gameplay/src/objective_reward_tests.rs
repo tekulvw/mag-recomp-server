@@ -838,3 +838,47 @@ fn precision_cascade_does_not_invent_plant_xp_from_its_wire_actor() {
 
 #[path = "domination_hold_exit_tests.rs"]
 mod domination_hold_exits;
+
+#[test]
+fn handover_domination_charge_completes_without_the_departed_planter() {
+    let mut engine = fixture();
+    engine.v212 = crate::dev_placement::tests::v212();
+    let setup = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    std::sync::Arc::make_mut(&mut setup.root_poses)
+        .insert(0, crate::dynamic_collision::Pose::at([1., 2., 1.]));
+    std::sync::Arc::make_mut(&mut setup.trigger_positions).insert((0, 0), [1., 2., 1.]);
+    let actor = engine.active.as_mut().unwrap();
+    actor.tracking.server_position(
+        replication::CharacterPosition {
+            x: 1.,
+            y: 2.,
+            z: 1.,
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        0,
+    );
+    let player = actor.reservation.player;
+    interact(
+        &mut engine,
+        0,
+        protocol::ObjectiveInteractionKind::Activate,
+        100,
+    )
+    .unwrap();
+    tick(&mut engine, 110).unwrap();
+    assert_eq!(
+        engine.objective_world.as_ref().unwrap().state(0),
+        Some(replication::ObjectiveState::Activated)
+    );
+    engine.retire_damage_attacker(player);
+    tick(&mut engine, 140).unwrap();
+    let world = engine.objective_world.as_ref().unwrap();
+    let row = world.snapshot(1, 140).objectives[0];
+    assert_eq!(
+        row.state_actor.state,
+        replication::ObjectiveState::Completed
+    );
+    assert_eq!(row.state_actor.actor_index, u16::MAX);
+    assert_eq!(world.script_actor(0), None);
+    assert!(!engine.spawn_catalog.as_ref().unwrap().point_active(2));
+}

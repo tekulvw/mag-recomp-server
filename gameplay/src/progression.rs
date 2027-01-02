@@ -512,6 +512,8 @@ impl<W: Write> Engine<W> {
         }
     }
     pub(crate) fn remember_round_participant(&mut self, actor: &Active) {
+        // Release and expiry can precede the next allocation by many ticks.
+        self.retire_damage_attacker(actor.reservation.player);
         if self.match_profiles.is_some()
             && self
                 .released_reservations

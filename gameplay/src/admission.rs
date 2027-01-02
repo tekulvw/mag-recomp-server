@@ -222,6 +222,12 @@ impl<W: Write> Engine<W> {
             return;
         }
         self.retire_vehicle_attacker(player);
+        if let Some(world) = &mut self.objective_world {
+            world.retire_demolition_actor(player);
+        }
+        if let Some(gameplay) = &mut self.acquisition_gameplay {
+            gameplay.retire_structural_caller(player);
+        }
         let attacker = 0x0380_0000 | u32::from(player);
         // Heal and revive credit consult the patient's remembered attacker.
         for patient in self.active.iter_mut().chain(self.peers.values_mut()) {

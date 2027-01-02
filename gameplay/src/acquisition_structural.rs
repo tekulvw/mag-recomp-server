@@ -784,6 +784,15 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
+    /// A passive spawn earlier in simulation order consumes its caller next tick.
+    pub(crate) fn retire_caller(&mut self, player: u16) {
+        for (_, caller) in self.queued.values_mut() {
+            if *caller == player {
+                *caller = u16::MAX;
+            }
+        }
+    }
+
     pub(crate) fn bot_regional_bounds(
         &self,
         clv_sha256: &str,
@@ -1441,9 +1450,8 @@ impl Runtime {
 
 /// The character index a structural entry's kills belong to: the human who
 /// armed it (the native reward actor), else the bot whose plant armed it
-/// while that bot's allocation is unchanged, else the entry's wire actor. A
-/// fuse completion carries no wire actor, so before this a bot-armed hospital
-/// credited each occupant with killing itself.
+/// while that bot's allocation is unchanged, else the entry's wire actor.
+/// Bot fuses and retired human fuses have no wire actor.
 fn demolition_character<W: Write>(entry: &NativeEntry, engine: &crate::Engine<W>) -> Option<u16> {
     let human = entry.reward_actor.filter(|actor| *actor != u16::MAX);
     let bot = entry.bot_plant.and_then(|plant| {
@@ -1511,12 +1519,9 @@ impl<W: Write> Frame<'_, W> {
         let damage_id = 0x0c80_0000 | u32::from(objective);
         let update = hospitals.apply_hospital_cycle(spawn, operational, damage_id)?;
         if update.kills_occupants() {
-            let occupant_attacker = match completer {
-                Some(player) if !operational && self.engine.v212.is_some() => {
-                    0x0380_0000 | u32::from(player)
-                }
-                _ => damage_id,
-            };
+            let occupant_attacker = self
+                .engine
+                .hospital_destruction_attacker(damage_id, completer);
             let previous = self.engine.bunker_world.replace(hospitals.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),

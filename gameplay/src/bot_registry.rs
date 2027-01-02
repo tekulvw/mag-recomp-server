@@ -2075,6 +2075,7 @@ impl<W: Write> Engine<W> {
             self.release_bot_seat(index, now)?;
         }
         if self.bot_registry.bots.remove(&index).is_some() {
+            self.retire_damage_attacker(index);
             self.bot_registry.reservations.remove(&index);
             // A queue entry must not outlive its bot: the next admission pass
             // reads the owner's approach lane from the registry.
