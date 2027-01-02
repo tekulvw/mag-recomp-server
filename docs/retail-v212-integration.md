@@ -340,6 +340,12 @@ TotalAwardedCash (13), EnemyVehicleAssists (23) and EnemyTurretAssists (26) and
 appended IDs from 127, so v1.0 IDs 3-6 move up by 1, 7-9 by 2, 0x0A-0x12 by 4,
 0x13-0x14 by 5 and 0x15-0x78 by 6 (Deaths 0x0C becomes 0x10). v1.0 IDs above
 0x78 have no 2.12 number and are dropped (noted `v212_stat_without_212_id`).
+These are key indices: the position in the client's table of stat names
+(`mage_g.elf` file offset `0x15fcd4c`). The server stores and compares keys.
+The message carries the registered number instead. It is the key plus 42 for the
+weapon kills (71–87), the key minus 17 for 88–129 and the key itself elsewhere.
+The registration at `0x7305f4` and the number to name switch at `0x72fd30` agree
+on all 138 numbers.
 The trailing bit selects how the client applies the values: clear updates the
 scoreboard row (TotalExperience, BattleExperience, kills, assists, deaths,
 streak); set stores every ID into the local player's full stat sheet, which

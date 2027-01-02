@@ -776,6 +776,51 @@ fn stat_ids_follow_the_212_table() {
 }
 
 #[test]
+fn stat_sheets_carry_the_registered_212_numbers() {
+    let numbers: std::collections::BTreeSet<_> = (0..=137).map(stat_wire_number).collect();
+    assert_eq!(numbers, (0..=137).collect());
+    for (key, number) in [
+        (70, 70),
+        (71, 113),
+        (87, 129),
+        (88, 71),
+        (104, 87),
+        (129, 112),
+        (130, 130),
+        (137, 137),
+    ] {
+        assert_eq!(stat_wire_number(key), number, "{key}");
+    }
+
+    // Rifle kills 2, seconds played 300, first place 1, supply line strikes 4
+    // and Escalation objectives 5 by their engine IDs, in the order written.
+    let d = dialect();
+    let retail = WireProfileCatalog::embedded().profile(20231).unwrap();
+    let stats = protocol::StatUpdate {
+        character_index: 2,
+        stats: [(65, 2), (82, 300), (98, 1), (120, 4), (132, 5)]
+            .map(|(stat, value)| protocol::StatValue { stat, value })
+            .to_vec(),
+    }
+    .encode_with_profile(retail)
+    .unwrap();
+    for wire in [
+        &d.outbound(&stats).messages[0],
+        &d.final_sheet(&stats).messages[0],
+    ] {
+        let sheet = first_match::CharacterStats::decode(d.opt_in, wire).unwrap();
+        assert_eq!(
+            sheet
+                .stats
+                .iter()
+                .map(|s| (s.stat, s.value))
+                .collect::<Vec<_>>(),
+            [(113, 2), (71, 300), (87, 1), (109, 4), (132, 5)]
+        );
+    }
+}
+
+#[test]
 fn state_actor_extra_members_are_configurable() {
     assert_eq!(LiveConfig::default().indices.state_extra(), None);
     let config = LiveConfig::default()
