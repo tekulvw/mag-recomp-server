@@ -59,6 +59,25 @@ in a 1793 catalog. Each eligible human receives a single-unit receipt without
 a FRAGO modifier. No separate spotting or support assist was identified
 in the 2.12 award table.
 
+## Rollout and rollback
+
+1. Upgrade every lobby that reads the JSON character store to this
+   forward-compatible reader first. Keep a backup from before the upgrade.
+2. Upgrade workers and validate the mode inputs. Only then enable schema 2
+   with `--firearm-assist-rules` and the matching 1793 lobby catalog.
+3. To roll a worker back, remove **both** `--firearm-assist-rules` and its
+   path in the same change. Older workers refuse schema 2.
+
+**Do not roll a JSON store back behind this lobby version.** A single vehicle
+or turret receipt can make older readers reject the entire store. Turning
+off the worker option leaves existing receipts in place. This reader preserves
+future kinds with a valid account, character and match identity verbatim,
+reserves their IDs and logs each kind once per store instance. Their match
+rows stay out of compaction, so monitor ledger capacity. Upgrade the reader
+before importing those rows into PostgreSQL. Known receipts still undergo
+full validation. PostgreSQL gameplay reads are scoped to the character and
+requested receipt ID, so an unrelated kind does not block character reads.
+
 ## Character accounting
 
 Each current victim allocation/life has five contributor entries. An admitted

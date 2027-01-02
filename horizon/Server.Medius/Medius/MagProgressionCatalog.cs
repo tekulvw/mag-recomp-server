@@ -324,7 +324,7 @@ namespace Server.Medius
                 // its catalog has no authored XP entry. Settle it without credit
                 // so delivery retries do not leave the gameplay outbox pending.
                 // This absence policy supplies no tuning value for the event.
-                if (kind is VehicleAssist or TurretAssist || !OptionalActionAwardKeys.ContainsKey(kind)) return false;
+                if (!OptionalActionAwardKeys.ContainsKey(kind)) return false;
                 reward = 0;
             }
             // Native Increment shares fractional XP carry across these award kinds.

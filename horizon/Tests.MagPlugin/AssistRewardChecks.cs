@@ -117,4 +117,60 @@ internal static partial class LeadershipProgressionChecks
         }
         finally { settings.MagProtocolVersion = previous; }
     });
+
+    public static void FutureAssistReceipt() => WithDirectory(directory =>
+    {
+        string path = Path.Combine(directory, "characters.json");
+        var store = AssistStore(path, Load(directory, Catalog()));
+        Create(store, "alpha", "Alpha");
+        var seed = store.ApplyRewardForAccount("alpha", 1, "first", "match", "enemy_killed", 1);
+        var document = JsonNode.Parse(File.ReadAllText(path))!;
+        var first = document["rewardReceipts"]!["first"]!;
+        first["units"] = 2;
+        File.WriteAllText(path, document.ToJsonString());
+        try { store.ReadAll(); throw new Exception("Known kind with invalid units admitted"); }
+        catch (InvalidDataException) { }
+
+        const string opaque = """{ "kind":"future_assist", "characterId":1, "account":"alpha","matchKey":"match","units":-1,"snapshot":{"future":1.20e2,"note":"\u0041"} }""";
+        File.WriteAllText(path, document.ToJsonString().Replace(first.ToJsonString(), opaque));
+        var warnings = new List<string>();
+        store.LedgerMaintenance = warnings.Add;
+        Check(store.ReadAll().Single().Experience == seed.Experience, "Future receipt blocked character read");
+        Check(store.ApplyRewardForAccount("alpha", 1, "first", "match", "enemy_killed", 1).Reason == "reward-receipt-mismatch",
+            "Reused future receipt id");
+        Check(store.ApplyRewardForAccount("alpha", 1, "first", "match", "future_assist", 1).Reason == "invalid-progression-reward",
+            "Unknown wire reward accepted");
+        var next = store.ApplyRewardForAccount("alpha", 1, "second", "match", "enemy_killed", 1);
+        Check(next.Experience == seed.Experience * 2 && File.ReadAllText(path).Contains(opaque), "Future receipt lost or rewritten");
+        Check(store.ReadAll().Single().Experience == next.Experience && warnings.Count == 1, "Expected one future kind warning");
+    });
+
+    public static void PostgresFutureAssistReceipt() => WithDirectory(directory => WithPostgres("future assist receipt", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.ProgressionCatalog = Load(directory, Catalog());
+        Create(store, "alpha", "Alpha");
+        store.ApplyRewardForAccount("alpha", 1, "first", "match", "enemy_killed", 1);
+        Sql(connection, "UPDATE mag.reward_receipts SET kind='future_assist' WHERE reward_id='first'");
+        Check(store.ReadAll().Single().Experience == 7, "Unknown kind blocked PostgreSQL read");
+        Check(store.ApplyRewardForAccount("alpha", 1, "first", "match", "enemy_killed", 1).Reason == "reward-receipt-mismatch",
+            "Reused future PostgreSQL receipt id");
+        Check(store.ApplyRewardForAccount("alpha", 1, "next", "match", "enemy_killed", 1).Experience == 14, "Unrelated award failed");
+    }));
+
+    public static void UnpricedAssistReceipts() => WithDirectory(directory =>
+    {
+        var catalog = FragoActionCatalog("1", null);
+        catalog["protocol_version"] = 1793;
+        var store = AssistStore(Path.Combine(directory, "characters.json"), Load(directory, catalog));
+        Create(store, "alpha", "Alpha");
+        store.ApplyRewardForAccount("alpha", 1, "seed", "match", "teammate_healed", 1);
+        foreach (string kind in new[] { "enemy_vehicle_assist", "enemy_turret_assist" })
+        {
+            var result = store.ApplyRewardForAccount("alpha", 1, kind, "match", kind, 1);
+            Check(result.Reason == "reward-committed" && result.ExperienceAwarded == 0 && result.MatchFraction == 0.625f,
+                $"Missing price blocked {kind} or changed carry");
+            Check(store.ApplyRewardForAccount("alpha", 1, kind, "match", kind, 1).Duplicate, "Missing zero XP receipt");
+        }
+    });
 }

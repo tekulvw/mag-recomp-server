@@ -284,6 +284,7 @@ namespace Server.Medius
     {
         private sealed class RewardReceipt
         {
+            [JsonIgnore] public string OpaqueJson { get; init; }
             [JsonExtensionData] public Dictionary<string, JsonElement> ExtensionData { get; set; }
             [JsonRequired] public string Account { get; set; }
             [JsonRequired] public uint CharacterId { get; set; }
@@ -293,6 +294,34 @@ namespace Server.Medius
             [JsonRequired] public ProgressionRewardOutcome Snapshot { get; set; }
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public GameplayLeadershipResult Leadership { get; set; }
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public bool? Frago { get; set; }
+        }
+        // Read the stable identity of a future kind without interpreting its payload.
+        // Every known kind accepts a single unit. Classify independently of the
+        // stored units so malformed known receipts still fail normal validation.
+        private sealed class ReceiptConverter : JsonConverter<RewardReceipt>
+        {
+            public override RewardReceipt Read(ref Utf8JsonReader reader, Type type, JsonSerializerOptions options)
+            {
+                using var document = JsonDocument.ParseValue(ref reader);
+                var row = document.RootElement;
+                if (row.ValueKind != JsonValueKind.Object || row.EnumerateObject().Count(p => p.NameEquals("kind")) != 1 ||
+                    !row.TryGetProperty("kind", out var value) || value.ValueKind != JsonValueKind.String ||
+                    !ValidRewardKey(value.GetString())) throw new JsonException("Invalid reward kind.");
+                string kind = value.GetString();
+                if (ValidKindUnits(kind, 1)) return row.Deserialize<RewardReceipt>(KnownReceiptOptions);
+                if (!row.TryGetProperty("account", out var account) || account.ValueKind != JsonValueKind.String ||
+                    !row.TryGetProperty("characterId", out var id) || id.ValueKind != JsonValueKind.Number || !id.TryGetUInt32(out uint characterId) ||
+                    !row.TryGetProperty("matchKey", out var match) || match.ValueKind != JsonValueKind.String)
+                    throw new JsonException("Invalid reward identity.");
+                return new RewardReceipt { Kind = kind, Account = account.GetString(), CharacterId = characterId,
+                    MatchKey = match.GetString(), OpaqueJson = row.GetRawText() };
+            }
+
+            public override void Write(Utf8JsonWriter writer, RewardReceipt receipt, JsonSerializerOptions options)
+            {
+                if (receipt.OpaqueJson != null) writer.WriteRawValue(receipt.OpaqueJson);
+                else JsonSerializer.Serialize(writer, receipt, KnownReceiptOptions);
+            }
         }
         private sealed class MatchRewardProgress
         {
@@ -329,8 +358,11 @@ namespace Server.Medius
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             public List<StoredVoiceSanction> VoiceSanctions { get; set; }
         }
-        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
+        private static readonly JsonSerializerOptions KnownReceiptOptions = new JsonSerializerOptions
         { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
+        private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions(KnownReceiptOptions)
+        { Converters = { new ReceiptConverter() } };
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _reportedKinds = new(StringComparer.Ordinal);
         public const int MaximumStoreBytes = 1048576; // 128 accounts with five complete inventories each.
         // Settled reward history is bounded: once a commit would leave the store above the trigger, whole
         // finalized and abandoned match rows are evicted (least recently rewarded first) until it is back at the target.
@@ -716,7 +748,7 @@ namespace Server.Medius
             return context != null && matchPoints <= int.MaxValue && matchPoints <= outcome.LeadershipPoints &&
                 (context.Role != 0 || matchPoints == 0);
         }
-        private static void ValidateRewardLedger(Document document)
+        private void ValidateRewardLedger(Document document)
         {
             if (document.SchemaVersion < 3)
             {
@@ -740,6 +772,16 @@ namespace Server.Medius
             foreach (var entry in document.RewardReceipts)
             {
                 var receipt = entry.Value; var snapshot = receipt?.Snapshot;
+                if (receipt?.OpaqueJson != null)
+                {
+                    if (!ValidRewardKey(entry.Key) || !ValidRewardKey(receipt.MatchKey) ||
+                        !document.MatchRewardProgress.TryGetValue(MatchProgressKey(receipt.Account, receipt.CharacterId, receipt.MatchKey), out var owner) ||
+                        owner.Account != receipt.Account || owner.CharacterId != receipt.CharacterId || owner.MatchKey != receipt.MatchKey)
+                        throw new InvalidDataException("Malformed future reward identity.");
+                    if (_reportedKinds.TryAdd(receipt.Kind, 0))
+                        (LedgerMaintenance ?? Console.Error.WriteLine)($"Preserving unknown reward receipt kind {receipt.Kind} without replay.");
+                    continue;
+                }
                 if (!ValidRewardKey(entry.Key) || receipt == null || !ValidRewardKey(receipt.MatchKey) ||
                     !ValidKindUnits(receipt.Kind, receipt.Units) || snapshot == null || snapshot.Result != MagNetResult.Success ||
                     !ValidLeadershipContext(receipt.Kind, receipt.Leadership) || !ValidLeadershipSnapshot(receipt.Leadership, snapshot.Leadership) ||
@@ -1131,7 +1173,9 @@ namespace Server.Medius
                 .GroupBy(e => MatchProgressKey(e.Value.Account, e.Value.CharacterId, e.Value.MatchKey), StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.Select(e => e.Key).ToList(), StringComparer.Ordinal);
             // Stable: rows rewarded in the same second keep their row order, which also records recency.
-            var settled = document.MatchRewardProgress.Where(e => e.Key != touchedProgress && IsCompactable(e.Value, expiredBefore))
+            // Evicting a future receipt would free its id for a second award.
+            var settled = document.MatchRewardProgress.Where(e => e.Key != touchedProgress && IsCompactable(e.Value, expiredBefore)
+                    && (!receiptsByRow.TryGetValue(e.Key, out var ids) || ids.All(id => document.RewardReceipts[id].OpaqueJson == null)))
                 .OrderBy(e => e.Value.LastRewardAt).Select(e => e.Key).ToList();
             int retainedFrom = Math.Max(0, settled.Count - RetainedFinalizedMatchRows), next = 0, abandoned = 0;
             long Evict(string row)
