@@ -103,7 +103,7 @@ impl OwnerDynamics {
     }
 
     pub(crate) fn decode_list(bits: &mut BitReader<'_>) -> Result<Vec<Self>, &'static str> {
-        Ok(decode_owner_list(bits, false)?
+        Ok(decode_owner_list(bits, false, false)?
             .into_iter()
             .map(|report| report.dynamics)
             .collect())
@@ -174,12 +174,13 @@ pub(crate) struct OwnerUpdate {
 pub(crate) fn decode_owner_updates(
     bits: &mut BitReader<'_>,
 ) -> Result<Vec<OwnerUpdate>, &'static str> {
-    decode_owner_list(bits, true)
+    decode_owner_list(bits, true, false)
 }
 
-fn decode_owner_list(
+pub(crate) fn decode_owner_list(
     bits: &mut BitReader<'_>,
     allow_turret: bool,
+    ports: bool,
 ) -> Result<Vec<OwnerUpdate>, &'static str> {
     if bits.profile.application_id() != 20231 {
         return Err("unsupported_client_object_type");
@@ -188,6 +189,9 @@ fn decode_owner_list(
     let mut seen = 0;
     while bits.read(1)? != 0 {
         let index = bits.read(16)? as u16;
+        if index >= 32 && !ports {
+            return Err("ground_vehicle_owner_index_out_of_range");
+        }
         claim_owner_index(index, &mut seen)?;
         let mut turret = Fields::default();
         if allow_turret {
@@ -199,16 +203,17 @@ fn decode_owner_list(
         } else if bits.read(VEHICLE_FIELDS)? != 0 {
             return Err("unsupported_client_ground_vehicle_field");
         }
-        reports.push(OwnerUpdate {
-            dynamics: OwnerDynamics::read_fields(index, bits)?,
-            turret,
-        });
+        let dynamics = OwnerDynamics::read_fields(index, bits)?;
+        if index >= 32 && dynamics.has_changes() {
+            return Err("unsupported_client_ground_vehicle_field");
+        }
+        reports.push(OwnerUpdate { dynamics, turret });
     }
     Ok(reports)
 }
 
-fn claim_owner_index(index: u16, seen: &mut u32) -> Result<(), &'static str> {
-    let id = 1u32
+fn claim_owner_index(index: u16, seen: &mut u128) -> Result<(), &'static str> {
+    let id = 1u128
         .checked_shl(index.into())
         .ok_or("ground_vehicle_owner_index_out_of_range")?;
     if *seen & id != 0 {
@@ -232,6 +237,11 @@ impl TurretUpdate {
     pub(crate) fn write_row(self, bits: &mut BitWriter) -> Result<(), &'static str> {
         if bits.profile.application_id() != 20231 {
             return Err("unsupported_ground_turret_wire_profile");
+        }
+        // Private port rows cannot carry vehicle ownership, even during a
+        // direct change between the wheel and a port.
+        if self.index >= 32 && (self.driver_owner.is_some() || self.index % 32 >= 16) {
+            return Err("ground_vehicle_owner_index_out_of_range");
         }
         claim_owner_index(self.index, &mut 0)?;
         bits.write(1, 1)?;
@@ -269,6 +279,16 @@ impl TurretUpdate {
         rows: &[Self],
         profile: WireProfile,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
+        Self::encode_gun_rows(sequence, timestamp_ms, rows, profile, 0)
+    }
+
+    pub(crate) fn encode_gun_rows(
+        sequence: u32,
+        timestamp_ms: u32,
+        rows: &[Self],
+        profile: WireProfile,
+        port_mask: u16,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
         if profile.application_id() != 20231 {
             return Err("unsupported_ground_turret_wire_profile");
         }
@@ -289,6 +309,11 @@ impl TurretUpdate {
         .encode(&mut bits)?;
         let mut seen = 0;
         for row in rows {
+            if row.index >= 32
+                && (rows.len() != 1 || u32::from(port_mask) & (1 << (row.index % 32)) == 0)
+            {
+                return Err("ground_vehicle_owner_index_out_of_range");
+            }
             claim_owner_index(row.index, &mut seen)?;
             row.write_row(&mut bits)?;
         }
@@ -424,8 +449,8 @@ const INSERTION_SCOPE: &str = "native_interdiction_vehicle_source_points";
 /// from its own sources instead (`None` below), and its APC seats
 /// from the 2.12 authored properties (stryker, mrav and btr_80 alike, see
 /// `project-retail-v212-ground-sources.py`): seats 2..=4 are
-/// gunports the worker does not admit, passengers sit in 5..=15 and the worker
-/// capacity is 11 (16 authored MaxOccupancy, capped at the passenger seats).
+/// optional gunports and passengers sit in 5..=15. The catalog caps occupancy
+/// at 11 until the gunport rules qualify all 16 places for the seat planner.
 /// A 2.12 catalog may also crew its motor-pool trucks (all or none): driver 0,
 /// roof gun 1, passengers 2..=9 and four occupants in all, as fennek_hmg,
 /// panhard_vbr_hmg and m1114_hmmwv_hmg author it.
@@ -435,7 +460,7 @@ struct Shape {
     /// [APC crews, Escort crews].
     acquisition_crew: Option<[usize; 2]>,
     apc_passenger_seats: (u8, u8),
-    /// Seats the client offers as gunports, which the worker does not serve.
+    /// Seats the client offers as gunports, even without gunport rules.
     apc_gunports: Option<(u8, u8)>,
     apc_maximum_occupancy: u8,
     /// First and last passenger seat and capacity of a crewed motor-pool truck.
@@ -605,6 +630,16 @@ impl Catalog {
 
     pub(crate) fn turret_policy(&self, index: u16) -> Option<crate::ground_turrets::Policy> {
         self.turret_policies.get(&index).copied()
+    }
+
+    pub(crate) fn seat_gun(&self, index: u16, seat: u32) -> Option<crate::ground_turrets::Policy> {
+        self.turret_policy(crate::ground_turrets::gun_key(index, seat)?)
+    }
+
+    pub fn gunport_mask(&self) -> u16 {
+        self.turret_policies
+            .range(32..48)
+            .fold(0, |mask, (&key, _)| mask | (1 << (key - 32)))
     }
 
     pub(crate) fn set_turret_policies(
@@ -1189,7 +1224,7 @@ impl Catalog {
     }
 
     pub(crate) fn seat_occupant_visible(&self, vehicle_index: u16, seat: u8) -> Option<bool> {
-        if seat == 1 && self.turret_policy(vehicle_index).is_some() {
+        if self.seat_gun(vehicle_index, seat.into()).is_some() {
             return Some(false);
         }
         self.seat_visibility
@@ -1253,9 +1288,10 @@ impl Catalog {
     /// seats 2..=4 are ordinary passenger seats.
     pub(crate) fn is_unserved_gunport(&self, index: u16, seat: u32) -> bool {
         let shape = Shape::of(self.v212);
-        shape
-            .apc_gunports
-            .is_some_and(|(first, last)| (first.into()..=last.into()).contains(&seat))
+        self.seat_gun(index, seat).is_none()
+            && shape
+                .apc_gunports
+                .is_some_and(|(first, last)| (first.into()..=last.into()).contains(&seat))
             && self
                 .vehicle(index)
                 .is_some_and(|vehicle| shape.apc_passengers(vehicle))
@@ -1344,8 +1380,11 @@ impl Catalog {
             .find(|binding| binding.spawn_point_index == point)
             .and_then(|binding| self.vehicle(binding.vehicle_index))
     }
+    fn batch_size(&self) -> usize {
+        if self.gunport_mask() != 0 { 8 } else { 16 }
+    }
     pub(crate) fn batch_count(&self) -> usize {
-        self.vehicles.len().div_ceil(16)
+        self.vehicles.len().div_ceil(self.batch_size())
     }
     #[cfg(test)]
     pub(crate) fn batch(
@@ -1355,11 +1394,17 @@ impl Catalog {
         timestamp: u32,
     ) -> Result<Vec<u8>, &'static str> {
         let first = index
-            .checked_mul(16)
+            .checked_mul(self.batch_size())
             .ok_or("invalid_ground_vehicle_batch")?;
         let vehicles = self
             .vehicles
-            .get(first..self.vehicles.len().min(first.saturating_add(16)))
+            .get(
+                first
+                    ..self
+                        .vehicles
+                        .len()
+                        .min(first.saturating_add(self.batch_size())),
+            )
             .ok_or("invalid_ground_vehicle_batch")?;
         encode(sequence, timestamp, vehicles)
     }
@@ -1485,6 +1530,43 @@ impl<W: io::Write> crate::Engine<W> {
             self.ground_runtime.is_some() && completed_batches >= catalog.batch_count()
         })
     }
+
+    /// Keep each parent and its port clears together. With both items, aim
+    /// and heat, each port costs 140 bits. The parent with all allowed
+    /// fields costs 377 more. Eight such APCs fit in 816 bytes with header.
+    /// BitWriter rejects a whole tick if one update exceeds 1397 bytes.
+    pub(crate) fn encode_ground_lifecycle(
+        &self,
+        runtime: &crate::acquisition_ground_runtime::Runtime,
+        changes: &std::collections::BTreeMap<u16, u32>,
+        now: std::time::Duration,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let catalog = self
+            .ground_vehicles
+            .as_ref()
+            .ok_or("ground_vehicle_catalog_required")?;
+        let batch = if self.v212.is_some()
+            && catalog.gunport_mask() != 0
+            && changes.values().any(|fields| fields & (1 << 6) != 0)
+        {
+            catalog.batch_size()
+        } else {
+            changes.len()
+        };
+        let timestamp =
+            u32::try_from(now.as_millis()).map_err(|_| "acquisition_time_out_of_range")?;
+        changes
+            .iter()
+            .map(|(&index, &mask)| (index, mask))
+            .collect::<Vec<_>>()
+            .chunks(batch)
+            .map(|rows| encode_runtime_delta(catalog, runtime, rows, 2, timestamp))
+            .collect()
+    }
+
     /// Creation replay for this recipient uses current authority, while the
     /// external catalog still admits only source-qualified initial states0/2.
     pub(crate) fn current_ground_batch(
@@ -1502,11 +1584,17 @@ impl<W: io::Write> crate::Engine<W> {
             .as_ref()
             .ok_or("ground_vehicle_runtime_required")?;
         let first = index
-            .checked_mul(16)
+            .checked_mul(catalog.batch_size())
             .ok_or("invalid_ground_vehicle_batch")?;
         let resources = catalog
             .vehicles
-            .get(first..catalog.vehicles.len().min(first.saturating_add(16)))
+            .get(
+                first
+                    ..catalog
+                        .vehicles
+                        .len()
+                        .min(first.saturating_add(catalog.batch_size())),
+            )
             .ok_or("invalid_ground_vehicle_batch")?;
         let vehicles = resources
             .iter()
@@ -1526,7 +1614,15 @@ impl<W: io::Write> crate::Engine<W> {
                 self.ground_shown_owner(vehicle.index),
                 current.driver_controls,
                 self.ground_turret_snapshot(vehicle.index),
-            )
+            )?;
+            if catalog.seat_gun(vehicle.index, 2).is_some() {
+                for block in 1..=3 {
+                    self.ground_turret_snapshot(vehicle.index + 32 * block)
+                        .ok_or("missing_apc_gunport")?
+                        .write_row(bits)?;
+                }
+            }
+            Ok(())
         })?;
         if packet.len() > 1397 {
             return Err("ground_creation_packet_exceeds_budget");
@@ -1745,6 +1841,20 @@ pub fn encode(
         vehicle.encode_fields(bits)
     })
 }
+/// Preserve the original single-packet audit field for existing readers.
+pub(crate) fn audit_lifecycle(audit: &mut serde_json::Value, packets: &[Vec<u8>]) {
+    audit["ground_update"] =
+        serde_json::json!(packets.first().map(|p| crate::protocol::encode_hex(p)));
+    if packets.len() > 1 {
+        audit["ground_updates"] = serde_json::json!(
+            packets
+                .iter()
+                .map(|p| crate::protocol::encode_hex(p))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 /// Updates existing type1 objects only. No creation, active, model or source
 /// relationship fields are emitted. Change order is retained; duplicate IDs and
 /// unsupported/empty field masks reject the whole packet before publication.
@@ -1797,14 +1907,39 @@ pub(crate) fn encode_runtime_delta(
         let current = runtime
             .get(vehicle.index)
             .ok_or("ground_vehicle_runtime_required")?;
+        // A tick can revoke the guns before killing the occupants. Publish
+        // their retained reports with that same ownership change.
+        let mask = masks[&vehicle.index];
+        let release = |index| {
+            let fields = current.gun(index)?.release_fields();
+            fields.has_changes().then_some(TurretUpdate {
+                index,
+                turret_owner: Some(u16::MAX),
+                fields,
+                ..Default::default()
+            })
+        };
+        let clears_guns = mask & (1 << 6) != 0;
         vehicle.encode_masked_fields(
             bits,
             current.damage_wire(),
-            masks[&vehicle.index],
+            mask,
             SERVER_OWNER,
             Default::default(),
-            None,
-        )
+            if clears_guns {
+                release(vehicle.index)
+            } else {
+                None
+            },
+        )?;
+        if clears_guns && catalog.seat_gun(vehicle.index, 2).is_some() {
+            for block in 1..=3 {
+                if let Some(port) = release(vehicle.index + 32 * block) {
+                    port.write_row(bits)?;
+                }
+            }
+        }
+        Ok(())
     })
 }
 /// The vehicles a ground or helicopter delta names, when it carries nothing but

@@ -412,7 +412,7 @@ fn ordinary_frag_hospital_does_not_overwrite_same_event_valid_turret_aim() {
     active.mounted_bunker = Some(TARGET);
     active.mounted_seat = Some(0);
     let current = crate::hospital_turrets::Runtime::new(5, Some(6));
-    let (turret, definition) = current.mount(active).unwrap();
+    let (turret, definition) = current.mount(active, engine.v212.is_some()).unwrap();
     let fields = hospital_turret_wire::Fields {
         yaw: Some(hospital_turret_wire::Yaw::new(128).unwrap()),
         primary: Some(replication::InventoryItem {

@@ -414,20 +414,18 @@ impl<W: Write> Engine<W> {
             self.interdiction_ground = Some(runtime);
             return Ok(Vec::new());
         }
-        let packet = self.encode_ground_changes(&ground, &changes, now)?;
+        let packets = self.encode_ground_lifecycle(&ground, &changes, now)?;
         self.check_acquisition_character_effects(&characters, &native)?;
-        self.record(
-            json!({"op":"interdiction_ground_update","timestamp_ms":now.as_millis() as u64,
-            "effects":characters.audit(),"messages":characters.messages(),
-            "ground_update":packet.as_ref().map(|packet| protocol::encode_hex(packet))}),
-            wall,
-        )?;
+        let mut audit = json!({"op":"interdiction_ground_update","timestamp_ms":now.as_millis() as u64,
+            "effects":characters.audit(),"messages":characters.messages()});
+        crate::ground_vehicles::audit_lifecycle(&mut audit, &packets);
+        self.record(audit, wall)?;
         let messages = self.install_character_effects_after_record(characters, &mut native);
         self.ground_runtime = Some(ground);
         // Copied while a bot that has since died may have held its gun.
         self.revoke_stale_bot_ground_turrets();
         self.interdiction_ground = Some(runtime);
-        if let Some(packet) = packet {
+        for packet in packets {
             self.broadcast_ground_packet(packet);
         }
         Ok(messages)

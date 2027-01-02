@@ -349,7 +349,7 @@ fn a_bot_beside_the_gun_keeps_its_seat_from_the_gunner() {
         let actor = engine.active.as_ref().unwrap();
         (
             engine.ground_gunner_authority(actor, 8),
-            engine.ground_gunport_substitute(actor, 8, 2),
+            engine.ground_gunport_substitute(actor, 8, 2, std::time::Duration::from_millis(20)),
         )
     };
     let (authority, lowest) = check(&engine);

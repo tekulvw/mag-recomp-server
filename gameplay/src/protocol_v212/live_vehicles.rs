@@ -61,7 +61,9 @@
 //! **Ground vehicle (1) and helo (2).** The same 16 shared fields, then the
 //! type's own: ground position, rotation, brake, throttle and smoke screen
 //! (v1.0 25-29, the same widths in both builds); helo path time and flight
-//! state (v1.0 25, 26). Ground turret blocks use slots `32 + g` (block 0) and
+//! state (v1.0 25, 26). With APC ports the profile reserves 32..47 for
+//! roofs and assigns three more slots per APC via `Vehicles::port_slot`.
+//! Otherwise Ground turret blocks use slots `32 + g` (block 0) and
 //! `64 + g` (block 1, first eight vehicles); helos have none. The engine never
 //! writes a ground vehicle's block 1; should it, a vehicle at index 8 or above
 //! goes out without that turret (`v212_turret_without_slot`), never with a slot
@@ -71,7 +73,7 @@
 //! stay refused. GroundDrone (22) has no client pool and is never sent.
 //!
 //! A gunner's 2.12 Turret reports (yaw, pitch, items) go back to the engine as
-//! v1.0 emplacement turret fields. Their server-owned fields (active, owner,
+//! emplacement or Ground turret fields. Their server-owned fields (active, owner,
 //! `turret_owner`, inventory, u8) are stripped (`v212_turret_server_field_stripped`).
 use std::collections::BTreeMap;
 
@@ -175,6 +177,7 @@ const MAX_INVENTORY_SLOTS: u8 = 8;
 /// The vehicle-family objects a 1793 world sends.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Vehicles {
+    gunports: u16,
     emplacements: bool,
     turrets: bool,
     ground: bool,
@@ -189,6 +192,7 @@ pub struct Vehicles {
 }
 impl Vehicles {
     pub const NONE: Self = Self {
+        gunports: 0,
         emplacements: false,
         turrets: false,
         ground: false,
@@ -366,6 +370,56 @@ impl Vehicles {
         vehicles.turret_create_first = vehicles.turrets;
         Ok(vehicles)
     }
+    /// One bit per APC in the selected profile. Keep all 16 roof slots
+    /// and both slots of every emplacement intact. Interdiction has no
+    /// emplacements, so it can wrap into the first 24 slots.
+    pub fn with_gunports(mut self, mask: u16) -> Result<Self, &'static str> {
+        if mask != 0 {
+            if !self.ground
+                || !self.turrets
+                || !self.turret_create_first
+                || self.turret_inventory_slots != Some(3)
+                || self.ground_only.is_some()
+                || self.ground_create_fields[6..10].iter().any(Option::is_some)
+            {
+                return Err(
+                    "gunports_require_ground_turret_create_first_and_three_inventory_slots",
+                );
+            }
+            if self.emplacements && mask.count_ones() > 8 {
+                return Err("gunports_exceed_turret_pool");
+            }
+        }
+        self.gunports = mask;
+        Ok(self)
+    }
+
+    fn port_slot(self, index: u16, block: u16) -> Option<u16> {
+        if index >= 16 || self.gunports & (1 << index) == 0 || !(1..=3).contains(&block) {
+            return None;
+        }
+        let rank = (self.gunports & ((1 << index) - 1)).count_ones() as u16;
+        Some((48 + 3 * rank + block - 1) % 72)
+    }
+
+    fn parent(self, slot: u16) -> Option<(Parent, u16, u16)> {
+        if self.gunports == 0 {
+            return turret_parent(slot);
+        }
+        match slot {
+            32..=47 => Some((Parent::Ground, slot - 32, 0)),
+            0..=31 if self.emplacements => turret_parent(slot),
+            0..=31 | 48..=71 => {
+                let n = (slot + 24) % 72;
+                let index = (0..16u16)
+                    .filter(|i| self.gunports & (1 << i) != 0)
+                    .nth(usize::from(n / 3))?;
+                Some((Parent::Ground, index, 1 + n % 3))
+            }
+            _ => None,
+        }
+    }
+
     pub fn emplacements(self) -> bool {
         self.emplacements
     }
@@ -440,16 +494,20 @@ pub fn turret_parent(slot: u16) -> Option<(Parent, u16, u16)> {
 /// flagless form the engine's repair, collision and seat checks match (its hit
 /// check reads the type and index only). `None` for any other ID.
 pub fn turret_parent_id(id: u32) -> Option<u32> {
-    if id >> 24 != u32::from(TURRET) || id == u32::MAX || id & 0x007f_0000 != 0 {
-        return None;
-    }
-    let (parent, index, _) = turret_parent(id as u16)?;
-    Some(match parent {
-        Parent::Emplacement => 0x0d80_0000 | u32::from(index),
-        Parent::Ground => 0x0100_0000 | u32::from(index),
-    })
+    Vehicles::NONE.parent_id(id)
 }
-
+impl Vehicles {
+    pub(super) fn parent_id(self, id: u32) -> Option<u32> {
+        if id >> 24 != u32::from(TURRET) || id == u32::MAX || id & 0x007f_0000 != 0 {
+            return None;
+        }
+        let (parent, index, _) = self.parent(id as u16)?;
+        Some(match parent {
+            Parent::Emplacement => 0x0d80_0000 | u32::from(index),
+            Parent::Ground => 0x0100_0000 | u32::from(index),
+        })
+    }
+}
 /// v1.0 emplacement fields of each turret block: owner, yaw, pitch,
 /// inventory, primary, secondary.
 const BLOCK_FIELDS: [[usize; 6]; 2] = [[6, 8, 9, 10, 11, 12], [7, 13, 14, 15, 16, 17]];
@@ -574,6 +632,19 @@ impl Pending {
                 *out_mask |= 1 << TURRET;
                 let allowed = cx.fields.allowed(TURRET);
                 let mut list = BitOut::new();
+                // The engine releases the old gun first. Slot order alone
+                // would grant a lower-numbered gun before that release.
+                if self.turrets.len() == 2
+                    && cx.map.vehicles().gunports != 0
+                    && self.turrets.last_key_value().is_some_and(|(_, fields)| {
+                        fields[2]
+                            .as_ref()
+                            .is_some_and(|owner| owner.reader().read(16) == Ok(NO_OWNER))
+                    })
+                    && let Some((slot, mut release)) = self.turrets.pop_last()
+                {
+                    write_object(&mut list, slot, &mut release, allowed, notes)?;
+                }
                 for (slot, fields) in &mut self.turrets {
                     write_object(&mut list, *slot, fields, allowed, notes)?;
                 }
@@ -720,6 +791,15 @@ fn vehicle(
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let index = src.read(16)? as u16;
+    let vehicles = cx.map.vehicles();
+    // Only the engine may produce these extra sparse rows. They never
+    // become Ground objects on the client's wire.
+    let port = if kind.v1_type == GROUND && index >= 32 {
+        vehicles.port_slot(index % 32, index / 32)
+    } else {
+        None
+    };
+    let index = if port.is_some() { index % 32 } else { index };
     let mut out_index = kind.index.map_or(index, |remap| cx.index(remap, index));
     let cx = Cx {
         object: Some(index),
@@ -789,7 +869,7 @@ fn vehicle(
     } else {
         None
     };
-    let creation = v1[0].is_some();
+    let creation = v1[0].is_some() || (port.is_some() && pending.created.contains(&(32 + index)));
     if kind.v1_type == GROUND && creation && v1[3].is_some() {
         cx.note(News::GroundCreated(index));
     }
@@ -820,10 +900,10 @@ fn vehicle(
         if !turrets {
             continue;
         }
-        let Some(slot) = kind
-            .parent
-            .and_then(|parent| turret_slot(parent, index, block as u16))
-        else {
+        let Some(slot) = port.or_else(|| {
+            kind.parent
+                .and_then(|parent| turret_slot(parent, index, block as u16))
+        }) else {
             notes.push("v212_turret_without_slot");
             continue;
         };
@@ -856,6 +936,33 @@ fn vehicle(
             turret[8] = overheat.map(|byte| value(byte, 8)).transpose()?;
         }
         pending.turrets.insert(slot, turret);
+    }
+    if port.is_some() {
+        return Ok(());
+    }
+    // A lifecycle delta clears the roof owner along with the vehicle state.
+    // Clear every port in that same update, including tick-driven destruction.
+    if kind.v1_type == GROUND
+        && vehicles.gunports != 0
+        && !creation
+        && v1[5].is_some()
+        && pending
+            .turrets
+            .get(&(32 + index))
+            .and_then(|fields| fields[2].as_ref())
+            .is_some_and(|owner| owner.reader().read(16) == Ok(NO_OWNER))
+    {
+        for block in 1..=3 {
+            if let Some(slot) = vehicles.port_slot(index, block) {
+                pending.turrets.entry(slot).or_insert_with(no_fields)[2] =
+                    Some(value(NO_OWNER, 16)?);
+            }
+        }
+    }
+    if kind.v1_type == GROUND && creation && vehicles.gunports != 0 {
+        for block in 1..=3 {
+            turret_refs[block as usize] = vehicles.port_slot(index, block);
+        }
     }
     let mut fields: Vec<Option<BitOut>> = Vec::new();
     for position in 0..BASE_FIELDS + kind.tail.len() {
@@ -950,7 +1057,13 @@ fn client_turret(
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let slot = src.read(16)? as u16;
-    let (parent, index, block) = turret_parent(slot).ok_or("v212_turret_slot_without_v1")?;
+    let vehicles = cx.map.vehicles();
+    let (parent, index, block) = vehicles.parent(slot).ok_or("v212_turret_slot_without_v1")?;
+    let (index, block) = if vehicles.gunports != 0 && parent == Parent::Ground {
+        (index + block * 32, 0)
+    } else {
+        (index, block)
+    };
     let inventory_slots = cx.map.vehicles().turret_inventory_slots;
     let mut mapped = Vec::new();
     for field in 0..TURRET_FIELDS {
@@ -1036,6 +1149,9 @@ fn client_ground(
     notes: &mut Vec<&'static str>,
 ) -> Result<(), &'static str> {
     let index = src.read(16)? as u16;
+    if cx.map.vehicles().gunports != 0 && index >= 32 {
+        return Err("v212_vehicle_handle_out_of_pool");
+    }
     let mut mapped = Vec::new();
     for (field, width) in GROUND_212_WIDTHS.into_iter().enumerate() {
         if src.read(1)? == 0 {

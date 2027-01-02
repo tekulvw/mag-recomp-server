@@ -1710,6 +1710,13 @@ impl Registry {
         Ok(())
     }
 
+    pub fn gunport_masks(&self) -> impl Iterator<Item = u16> + '_ {
+        self.profiles
+            .values()
+            .filter_map(|p| p.vehicles.as_ref().map(|g| g.gunport_mask()))
+            .filter(|m| *m != 0)
+    }
+
     /// Bind optional indexed Ground gunner rules before creating a match.
     pub fn bind_ground_turrets(
         &mut self,

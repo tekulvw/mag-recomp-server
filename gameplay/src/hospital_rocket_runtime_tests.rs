@@ -94,7 +94,7 @@ pub(crate) fn equipped_fixture_for_mode(game_type: u8) -> Engine<Vec<u8>> {
     actor.mounted_bunker = Some(5);
     actor.mounted_seat = Some(0);
     let turret = hospital_turrets::Runtime::new(weapon - 1, Some(weapon));
-    let (turret, definition) = turret.mount(actor).unwrap();
+    let (turret, definition) = turret.mount(actor, false).unwrap();
     let item = replication::InventoryItem {
         inventory_update_id: definition.version,
         gear_slot: 0,

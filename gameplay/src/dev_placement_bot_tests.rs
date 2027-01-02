@@ -671,19 +671,6 @@ fn a_gun_request_is_refused_as_the_seat_itself_would_be() {
             None,
         ),
         (
-            "bots had the gun too often",
-            5,
-            |engine, _| {
-                let turret = turrets(engine).get_mut(&5).unwrap();
-                while let Ok((mut next, _)) = turret.mount_bot(1, 1) {
-                    next.revoke();
-                    *turret = next;
-                }
-            },
-            "hospital_turret_bot_grants_exhausted",
-            None,
-        ),
-        (
             "a client is too far behind",
             5,
             |engine, _| engine.active.as_mut().unwrap().replication_backlogged = true,

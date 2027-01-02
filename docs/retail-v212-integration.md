@@ -461,9 +461,15 @@ turret catalogs must stay inside the pools, and so must
 128, or `0xffff`). At send, a vehicle outside its pool is left out of the update
 (`v212_vehicle_index_out_of_pool`), and a handle or a seat naming one refuses the
 update, header only (`v212_vehicle_handle_out_of_pool`). Turret slots are
-derived from the parent's index and stay below 72; a ground vehicle's second
-turret block has slots for indices 0-7 only, so at a higher index it is not sent
-(`v212_turret_without_slot`; the engine writes no second block today). The
+derived from the parent's index and stay below 72. Without port rules a
+ground vehicle's second inline block has slots for indices 0-7 only
+(`v212_turret_without_slot` above that). With port rules the 16 ground
+vehicles keep slots 32–47. In ascending APC index order the ports use
+three consecutive slots each starting at 48, wrapping at 72 into 0–23
+only in Interdiction without emplacements. Otherwise 0–31 stay reserved
+for emplacements, including a possible second gun on each. The worker
+splits creations into batches of eight vehicles and sends the Turrets before
+the parent references. The
 numbers themselves come from `tools/extraction/v212_vehicle_slots.py`
 ([native-projectors.md](native-projectors.md)).
 
@@ -550,13 +556,14 @@ flag, in its repair, collision and seat checks. A 2.12 Repair target, the
 vehicle of a VehicleReport (collision) and the vehicle of a MountSeat or
 DisMountSeat therefore reach it in that form whether or not the client set
 the flag. A Repair or Hit aimed at a Turret goes to its parent: an
-emplacement's as its packed handle, a ground vehicle's (slots 32-71) as
+emplacement's as its packed handle, a ground vehicle's as
 `0x0100_0000 | index`. A seated character's user data (type 1, index, seat)
 passes unchanged: the Escort's 2.12 seats equal v1.0's (driver 0, gunner 1 on
 Turret `32 + index`, passengers 2-9). The APC's 2.12 seats changed (gunports 2-4,
 passengers 5-15). A row whose ground catalog comes from 2.12 data already uses
-them, so it needs no remap and can have an APC crew (driver 0, gunner 1; the
-gunports are not admitted). A row with v1.0 ground data must keep APC crew off,
+them, so it needs no remap and can have an APC crew with
+[optional gunports](ground-vehicles.md#212-apc-gunports).
+A row with v1.0 ground data must keep APC crew off,
 and its passengers sit in 2-9. APC crew has not been tried on a 2.12 client yet.
 The motor-pool trucks have the Escort's seats and room for four; see
 [motor-pool trucks](ground-vehicles.md#motor-pool-trucks-212).
@@ -1236,9 +1243,7 @@ gun request the bot's `generation`. An applied request is followed by a
   `bot_gun_bunker_full`;
 - a release of a bot in a bunker seat: `bot_not_alive` (dead or downed) and
   `bot_seat_exit_unavailable` (the server knows no position to put it at);
-- turret: `hospital_turret_bot_grants_exhausted` (bots have taken this turret so
-  often in this match that the rest is kept for players) and
-  `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
+- turret: `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
   sent its new owner; try again).
 
 One 2.12 client on one map has confirmed that it frees the gun when the bot leaves

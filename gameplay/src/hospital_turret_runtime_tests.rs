@@ -11,7 +11,7 @@ pub(crate) fn equip_synthetic_hospital_turret<W: Write>(engine: &mut Engine<W>, 
     actor.mounted_bunker = Some(index);
     actor.mounted_seat = Some(0);
     let runtime = &mut engine.bunker_world.as_mut().unwrap().hospital_turrets;
-    let (fresh, definition) = runtime[&index].mount(actor).unwrap();
+    let (fresh, definition) = runtime[&index].mount(actor, false).unwrap();
     let (equipped, _) = fresh
         .report(Fields {
             primary: Some(primary(definition.version)),
@@ -190,13 +190,13 @@ fn indexed_hospital_grants_never_reuse_versions_across_rebuild() {
     assert!(world.hospital_turrets[&5].grant.is_none());
     let actor = engine.active.as_ref().unwrap();
     for version in 4..=u8::MAX {
-        let (next, definition) = world.hospital_turrets[&5].mount(actor).unwrap();
+        let (next, definition) = world.hospital_turrets[&5].mount(actor, false).unwrap();
         assert_eq!(definition.version, version);
         assert!(next.grant.as_ref().unwrap().primary.is_none());
         world.hospital_turrets.insert(5, next);
     }
     assert_eq!(
-        world.hospital_turrets[&5].mount(actor).unwrap_err(),
+        world.hospital_turrets[&5].mount(actor, false).unwrap_err(),
         "hospital_turret_grants_exhausted"
     );
     assert_eq!(world.hospital_turrets[&5].version, u8::MAX);
@@ -209,16 +209,16 @@ fn the_last_turret_grants_are_kept_for_players() {
     let actor = engine.active.as_ref().unwrap();
     let mut turret = engine.bunker_world.as_ref().unwrap().hospital_turrets[&5].clone();
     turret.version = 199;
-    let (last, definition) = turret.mount_bot(9, 1).unwrap();
+    let (last, definition) = turret.mount_bot(9, 1, false).unwrap();
     assert_eq!(definition.version, 200);
     assert_eq!(
-        last.mount_bot(9, 1).unwrap_err(),
+        last.mount_bot(9, 1, false).unwrap_err(),
         "hospital_turret_bot_grants_exhausted"
     );
-    assert_eq!(last.mount(actor).unwrap().1.version, 201);
+    assert_eq!(last.mount(actor, false).unwrap().1.version, 201);
     let mut fresh = last;
     fresh.reset();
-    assert_eq!(fresh.mount_bot(9, 1).unwrap().1.version, 3);
+    assert_eq!(fresh.mount_bot(9, 1, false).unwrap().1.version, 3);
 }
 
 #[test]
@@ -872,4 +872,250 @@ fn a_seat_change_to_an_occupied_seat_is_refused() {
     assert!(mount_seat(&mut engine, 5, 0, 1010).unwrap().is_empty());
     assert_eq!(seat_of(&engine), (Some(5), Some(1)));
     assert!(!turret(&engine, 5).has_grant());
+}
+
+#[test]
+fn bunker_grant_version_wraps_on_1793() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), Some("3"), None)
+            .unwrap(),
+    ));
+    engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .hospital_turrets
+        .get_mut(&5)
+        .unwrap()
+        .version = 255;
+    assert!(!mount(&mut engine, 5, 1000).unwrap().is_empty());
+    assert_eq!(turret(&engine, 5).version, 1);
+}
+
+#[test]
+fn v212_gun_release_at_a_hospital_keeps_the_last_items_without_a_grant() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), Some("3"), None)
+            .unwrap(),
+    ));
+    mount(&mut engine, 5, 1000).unwrap();
+    let fields = Fields {
+        primary: Some(primary(3)),
+        secondary: Some(InventoryItem {
+            gear_slot: 1,
+            ammo_count: 2,
+            ..primary(3)
+        }),
+        yaw: Some(wire::Yaw::new(71).unwrap()),
+        pitch: Some(wire::Pitch::new(4).unwrap()),
+        overheat_info: Some(2),
+    };
+    report(&mut engine, 5, 10, fields, Transport::Udp).unwrap();
+    let exit = mount_seat(&mut engine, 5, 1, 1030).unwrap();
+    let packet = protocol::decode_hex(&exit[0].payload_hex);
+    let mut bits = replication::BitReader::with_profile(&packet, engine.wire_profile);
+    bits.position = engine.wire_profile.header_bits() + 17 + 22 + 32 + 1;
+    assert_eq!(bits.read(17), Ok(65536 + 5));
+    let mut released = Fields::default();
+    for field in 0..25 {
+        if bits.read(1).unwrap() != 0 {
+            match field {
+                1 => assert_eq!(bits.read(16), Ok(0)),
+                6 => assert_eq!(bits.read(16), Ok(65535)),
+                _ => assert!(released.read_present(field, &mut bits).unwrap()),
+            }
+        }
+    }
+    assert_eq!(released, fields);
+    assert!(!turret(&engine, 5).has_grant());
+    let join = engine
+        .hospital_turret_late_join(Duration::from_millis(1040))
+        .unwrap();
+    let rows = [5, 6].map(|index| ServerUpdate {
+        index,
+        definition: Some(turret(&engine, index).definition(false)),
+        fields: if index == 5 {
+            fields
+        } else {
+            Fields::default()
+        },
+    });
+    assert_eq!(
+        join,
+        wire::encode_updates(1, 1040, &rows, engine.wire_profile).unwrap()
+    );
+}
+
+fn v212_hospital_gunner() -> Engine<Vec<u8>> {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), Some("3"), None)
+            .unwrap(),
+    ));
+    mount(&mut engine, 5, 1000).unwrap();
+    report(
+        &mut engine,
+        5,
+        10,
+        Fields {
+            primary: Some(InventoryItem {
+                ammo_count: 3,
+                ..primary(3)
+            }),
+            secondary: Some(InventoryItem {
+                gear_slot: 1,
+                ammo_count: 1,
+                ..primary(3)
+            }),
+            ..Default::default()
+        },
+        Transport::Udp,
+    )
+    .unwrap();
+    assert!(turret(&engine, 5).has_grant());
+    engine
+}
+
+#[test]
+fn v212_gun_hospital_expiry_revokes_before_publishing_ownership() {
+    let mut engine = v212_hospital_gunner();
+    let now = IDLE_TIMEOUT + Duration::from_secs(2);
+    let mut other = fixture().active.take().unwrap();
+    other.reservation.id = "synthetic-hospital-watcher".into();
+    other.reservation.player = 1;
+    other.last_event = now;
+    engine.peers.insert(other.reservation.id.clone(), other);
+    engine
+        .expire_world_peers_with(now, 1, &Default::default())
+        .unwrap();
+    assert!(!turret(&engine, 5).has_grant());
+    let mut expected = replication::AlphaVehicleOwnership::new(0x105, u16::MAX);
+    expected.turret_fields = turret(&engine, 5).release_fields();
+    assert_eq!(expected.turret_fields.primary.unwrap().ammo_count, 3);
+    let packet = expected
+        .encode_bunker_update_with_profile(5, 1, now.as_millis() as u32, engine.wire_profile)
+        .unwrap();
+    assert!(
+        engine.peers["synthetic-hospital-watcher"]
+            .pending_shared
+            .contains(&packet)
+    );
+}
+
+#[test]
+fn v212_gun_destroyed_hospital_ownership_omits_stale_items() {
+    let mut engine = v212_hospital_gunner();
+    crate::structures::domination_bunker_seat_tests::empty_health(&mut engine, 5, u32::MAX);
+    for seat in [None, Some(1)] {
+        assert_eq!(
+            engine.bunker_ownership_after(5, 0, seat).turret_fields,
+            Fields::default()
+        );
+    }
+}
+
+#[test]
+fn v212_gun_hospital_rebuild_forgets_player_items_and_counts() {
+    for wreck in [true, false] {
+        let mut engine = v212_hospital_gunner();
+        mount_seat(&mut engine, 5, 1, 1030).unwrap();
+        assert_eq!(
+            turret(&engine, 5)
+                .release_fields()
+                .primary
+                .unwrap()
+                .ammo_count,
+            3
+        );
+        crate::structures::domination_bunker_seat_tests::empty_health(&mut engine, 5, u32::MAX);
+        let world = engine.bunker_world.as_mut().unwrap();
+        world
+            .advance_domination_hospital_damage_with(Duration::from_secs(2), wreck)
+            .unwrap();
+        assert_eq!(
+            world.hospital_turrets[&5].release_fields(),
+            Fields::default()
+        );
+        let restore = world
+            .apply_hospital_cycle_with(1, true, u32::MAX, true)
+            .unwrap();
+        let packet = restore
+            .encode(1, 2100, engine.wire_profile)
+            .unwrap()
+            .unwrap();
+        let mut bits = replication::BitReader::with_profile(&packet, engine.wire_profile);
+        bits.position = engine.wire_profile.header_bits() + 17;
+        assert_eq!(bits.read(6), Ok(1)); // state only through field 5
+        assert_eq!(bits.read(8), Ok(2));
+        assert_eq!(bits.read(5), Ok(1)); // field 10 inventory
+        assert_eq!(bits.read(8), Ok(2));
+        assert_eq!(bits.read(13), Ok(4096 + 4));
+        assert_eq!(bits.read(13), Ok(4096 + 5));
+        assert_eq!(bits.read(1), Ok(0));
+        let gun = &world.hospital_turrets[&5];
+        assert_eq!(
+            gun.definition(false),
+            InventoryDefinition {
+                version: 2,
+                items: [Some(4), Some(5), None]
+            }
+        );
+        assert_eq!(gun.observer_counts, None);
+        for (next, def) in [
+            gun.mount(engine.active.as_ref().unwrap(), true).unwrap(),
+            gun.mount_bot(8, 1, true).unwrap(),
+        ] {
+            assert_eq!(def.version, 4);
+            assert_eq!(next.grant_fields(), Fields::default());
+            assert!(next.shown().primary.is_none());
+        }
+    }
+}
+
+// Synthetic 1740 grant, seat change and ownership bytes from the parent revision.
+#[test]
+fn legacy_gun_hospital_bytes() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    let first = mount(&mut engine, 5, 1000).unwrap();
+    report(
+        &mut engine,
+        5,
+        10,
+        Fields {
+            primary: Some(primary(3)),
+            ..Default::default()
+        },
+        Transport::Udp,
+    )
+    .unwrap();
+    let exit = mount_seat(&mut engine, 5, 1, 1030).unwrap();
+    let packet = engine
+        .bunker_ownership_after(5, 0, None)
+        .encode_bunker_update_with_profile(5, 1, 1040, engine.wire_profile)
+        .unwrap();
+    assert!(engine.v212.is_none());
+    assert_eq!(
+        first[0].payload_hex,
+        "00080000000500000000000002008000003e88000043834140000008002a000010000103802401400000"
+    );
+    assert_eq!(
+        exit[0].payload_hex,
+        "00080000000600000000000002008000004068000043834140400008002a00001ffff00000"
+    );
+    assert_eq!(
+        packet,
+        protocol::decode_hex("00080000000100000000000002000000004108002a020a1ffff00000")
+    );
 }

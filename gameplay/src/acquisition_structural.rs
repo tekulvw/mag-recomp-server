@@ -1509,7 +1509,12 @@ impl<W: Write> Frame<'_, W> {
         };
         let operational = request.hook == VehicleHook::OnFspActivate;
         let damage_id = 0x0c80_0000 | u32::from(objective);
-        let update = hospitals.apply_hospital_cycle(spawn, operational, damage_id)?;
+        let update = hospitals.apply_hospital_cycle_with(
+            spawn,
+            operational,
+            damage_id,
+            self.engine.v212.is_some(),
+        )?;
         if update.kills_occupants() {
             let occupant_attacker = match completer {
                 Some(player) if !operational && self.engine.v212.is_some() => {

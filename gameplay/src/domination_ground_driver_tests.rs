@@ -1032,3 +1032,80 @@ pub(crate) mod vehicle_collision;
 
 #[path = "vehicle_follow_tests.rs"]
 mod vehicle_follow;
+
+#[test]
+fn a_destroyed_vehicle_revokes_each_gunport_and_kills_its_occupants() {
+    let mut engine = destructible_driver_engine();
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    catalog.use_v212_apc_seats();
+    catalog.set_turret_policies(crate::ground_turrets::tests::port_policies(0));
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .configure_turrets(catalog);
+    for player in 0..4u16 {
+        let now = 20 + u64::from(player) * 20;
+        if player != 0 {
+            ready_on_foot(&mut engine, player, now - 10);
+            armored_loadout(&mut engine);
+        }
+        engine.active.as_mut().unwrap().ground_vehicle_batch = 2;
+        assert!(
+            !ground_seat_event(
+                &mut engine,
+                true,
+                0x0100_0000,
+                u32::from(player) + 1,
+                player,
+                now
+            )
+            .is_empty()
+        );
+    }
+    assert_eq!(engine.active_ground_gunners().len(), 4);
+    let wire = destroy_apc(&mut engine, 130);
+    for actor in engine.active.iter().chain(engine.peers.values()) {
+        assert!(!actor.life.is_alive() && actor.ground_seat.is_none());
+    }
+    for block in 0..4 {
+        assert!(!engine.ground_turret(block * 32).unwrap().has_grant());
+    }
+    use crate::protocol_v212::{
+        live_objects::{BitIn, IndexMap, to_v212},
+        live_vehicles::Vehicles,
+    };
+    let vehicles = Vehicles::parse(Some("ground,turret"), Some("3"))
+        .unwrap()
+        .with_gunports(1)
+        .unwrap();
+    let done = to_v212(
+        &wire,
+        1,
+        u32::MAX,
+        &IndexMap::default().with_vehicles(vehicles),
+    );
+    assert!(done.notes.is_empty());
+    let mut bits = BitIn::new(&done.bytes);
+    for width in [64, 32, 23, 32, 1, 16] {
+        bits.read(width).unwrap();
+    }
+    for width in [
+        1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+    ] {
+        if bits.read(1).unwrap() == 1 {
+            if width > 64 {
+                bits.read(width - 64).unwrap();
+            }
+            bits.read(width.min(64)).unwrap();
+        }
+    }
+    assert_eq!(bits.read(1), Ok(0));
+    for slot in [32, 48, 49, 50] {
+        assert_eq!(bits.read(17), Ok(65536 + slot));
+        assert_eq!(bits.read(3), Ok(1));
+        assert_eq!(bits.read(16), Ok(65535));
+        assert_eq!(bits.read(6), Ok(0));
+    }
+    assert_eq!(bits.read(1), Ok(0));
+}

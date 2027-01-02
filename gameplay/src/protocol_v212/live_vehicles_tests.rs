@@ -1555,3 +1555,140 @@ fn the_emplacement_index_map_stays_in_the_pool_and_never_doubles_an_index() {
         ["v212_vehicle_index_taken"]
     );
 }
+
+#[test]
+fn gunport_pool_and_owner_reports_round_trip_without_aliasing_other_guns() {
+    use super::super::live_vehicles::Vehicles;
+    let both = Vehicles::parse(Some("ground,emplacement,turret"), Some("3")).unwrap();
+    assert_eq!(
+        both.with_gunports(u16::MAX),
+        Err("gunports_exceed_turret_pool")
+    );
+    assert!(
+        Vehicles::parse(Some("ground,turret"), None)
+            .unwrap()
+            .with_gunports(1)
+            .is_err()
+    );
+    for mask in [0x00ffu16, 0xff00, 0x0f00, 0x00f0, u16::MAX] {
+        let interdiction = mask == u16::MAX;
+        let vehicles = if interdiction {
+            Vehicles::parse(Some("ground,turret"), Some("3")).unwrap()
+        } else {
+            both
+        };
+        let map = IndexMap::default().with_vehicles(vehicles.with_gunports(mask).unwrap());
+        let mut slots = std::collections::BTreeSet::from_iter(32..48u16);
+        if !interdiction {
+            slots.extend(0..32);
+        }
+        let mut n = 0;
+        for index in 0..16u16 {
+            if mask & (1 << index) == 0 {
+                continue;
+            }
+            for block in 1..=3 {
+                let slot = (48 + n) % 72;
+                n += 1;
+                assert!(slots.insert(slot));
+                assert_eq!(
+                    map.vehicles().parent_id(0x1580_0000 | u32::from(slot)),
+                    Some(0x0100_0000 | u32::from(index))
+                );
+                let key = index + 32 * block;
+                let row = crate::ground_vehicles::TurretUpdate {
+                    index: key,
+                    fields: crate::hospital_turret_wire::Fields {
+                        yaw: Some(crate::hospital_turret_wire::Yaw::new(77).unwrap()),
+                        primary: Some(replication::InventoryItem {
+                            inventory_update_id: 3,
+                            gear_slot: 0,
+                            ammo_pool: 0,
+                            ammo_count: 19,
+                            reloading: false,
+                        }),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+                assert!(
+                    crate::ground_vehicles::TurretUpdate::encode_rows(7, 30, &[row], retail())
+                        .is_err()
+                );
+                let engine = crate::ground_vehicles::TurretUpdate::encode_gun_rows(
+                    7,
+                    30,
+                    &[row],
+                    retail(),
+                    mask,
+                )
+                .unwrap()
+                .remove(0);
+                let out = to_v212(&engine, 1, u32::MAX, &map);
+                assert!(out.notes.is_empty(), "{:?}", out.notes);
+                let (mut b, _, mask) = header_212(&out.bytes);
+                assert_eq!(mask, (1 << 1) | (1 << 21));
+                assert_eq!(b.read(1), Ok(0));
+                assert_eq!(b.read(17), Ok(65536 + u64::from(slot)));
+                // The same aim/item fields in the reverse direction.
+                let back = to_v1(&out.bytes, 1, &map).unwrap();
+                assert_eq!(back.bytes, engine);
+            }
+        }
+        assert_eq!(n, mask.count_ones() as u16 * 3);
+    }
+}
+
+#[test]
+fn gunport_releases_before_roof_grant_on_wire() {
+    use super::super::live_vehicles::Vehicles;
+    use crate::{
+        ground_seats::{PassengerSeat, transition_guns},
+        ground_vehicles::TurretUpdate,
+    };
+    let vehicles = Vehicles::parse(Some("ground,turret"), Some("3"))
+        .unwrap()
+        .with_gunports(1)
+        .unwrap();
+    let map = IndexMap::default().with_vehicles(vehicles);
+    let seat = PassengerSeat {
+        vehicle_index: 0,
+        seat: 1,
+    };
+    let grant = TurretUpdate {
+        index: 0,
+        turret_owner: Some(9),
+        ..Default::default()
+    };
+    let update = transition_guns(
+        20,
+        5,
+        9,
+        seat.character_state(),
+        None,
+        (
+            None,
+            Some(grant),
+            Some(TurretUpdate {
+                index: 32,
+                turret_owner: Some(u16::MAX),
+                ..Default::default()
+            }),
+        ),
+        retail(),
+    )
+    .unwrap();
+    let done = to_v212(&update, 1, u32::MAX, &map);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 1 | 1 << 3 | 1 << 21);
+    assert_eq!(b.read(17), Ok(65536));
+    assert_eq!(b.read(22), Ok(0));
+    skip(&mut b, 17 + 23 + 32 + 1);
+    for (slot, owner) in [(48, 65535), (32, 9)] {
+        assert_eq!(b.read(17), Ok(65536 + slot));
+        assert_eq!(b.read(3), Ok(1));
+        assert_eq!(b.read(16), Ok(owner));
+        assert_eq!(b.read(6), Ok(0));
+    }
+    assert_eq!(b.read(1), Ok(0));
+}

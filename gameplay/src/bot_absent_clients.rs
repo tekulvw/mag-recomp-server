@@ -220,8 +220,12 @@ impl<W: Write> Engine<W> {
             }
             let mut packets = Vec::new();
             for gun in guns {
-                let held = self.turret_at(gun).is_some_and(|turret| turret.has_grant());
-                if !held {
+                // A player may have used the gun since the missed bot change.
+                // Its current ownership row already carries the resting count.
+                let needs_refill = self.turret_at(gun).is_some_and(|turret| {
+                    !turret.has_grant() && turret.release_fields().primary.is_none()
+                });
+                if needs_refill {
                     // It may have missed that its last gunner, a bot, left it full.
                     packets.extend(self.gun_at_rest(gun, now)?);
                 }
@@ -261,11 +265,11 @@ impl<W: Write> Engine<W> {
     fn hospital_owner_now(&self, index: u16, now: Duration) -> Result<Vec<u8>, &'static str> {
         let ownership = self.bunker_ownership_after(index, u16::MAX, None);
         let granted = self
-            .bunker_world
-            .as_ref()
-            .and_then(|world| world.hospital_turrets.get(&index))
-            .filter(|_| ownership.turret_owner != u16::MAX)
-            .map(|turret| turret.definition(true));
+            .hospital_turret(index)
+            .filter(|_| {
+                ownership.turret_owner != u16::MAX || ownership.turret_fields.primary.is_some()
+            })
+            .map(|turret| turret.definition(ownership.turret_owner != u16::MAX));
         self.bunker_ownership_alone(index, ownership, granted, now)
     }
 }

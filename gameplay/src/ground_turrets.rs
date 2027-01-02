@@ -1,4 +1,4 @@
-//! Qualified turret-zero authority for physical seat one of movable Ground vehicles.
+//! Qualified authority for the mounted guns of movable Ground vehicles.
 use crate::{
     Active, Engine, Write, bullet_hit,
     character_seats::Count,
@@ -16,13 +16,41 @@ use std::{
     time::Duration,
 };
 
+/// Private Ground row keys. The low five bits are always the vehicle.
+/// Keys above 31 exist only between the engine and the 1793 transcoder.
+/// Roof guns keep their vehicle index, including on the legacy path.
+pub(crate) fn gun_key(vehicle: u16, seat: u32) -> Option<u16> {
+    if vehicle >= 32 || !(1..=4).contains(&seat) {
+        return None;
+    }
+    Some(vehicle + 32 * (seat as u16 - 1))
+}
+
+pub(crate) fn vehicle_of(key: u16) -> u16 {
+    key % 32
+}
+
+impl crate::ground_seats::PassengerSeat {
+    pub(crate) fn gun_key(self) -> Option<u16> {
+        gun_key(self.vehicle_index, self.seat.into())
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
     schema: String,
     source: Source,
     variants: Vec<Variant>,
+    #[serde(default, deserialize_with = "read_ports")]
+    gunports: Vec<Ports>,
     profiles: Vec<Profile>,
+}
+
+// Omitting the capability keeps the legacy seat policy. A present table must
+// describe all factions, even when the profile only has two teams.
+fn read_ports<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ports>, D::Error> {
+    <[Ports; 3]>::deserialize(d).map(Vec::from)
 }
 
 #[derive(Deserialize)]
@@ -44,6 +72,25 @@ struct Variant {
     primary_item_id: u16,
     seat_node: String,
     seat_index: u8,
+    turret_index: u8,
+    occupant_visible: bool,
+    local_position_xyz: [f32; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ports {
+    faction: u8,
+    maximum_occupancy: u8,
+    primary_item_id: u16,
+    seats: [Port; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Port {
+    seat_index: u8,
+    seat_node: String,
     turret_index: u8,
     occupant_visible: bool,
     local_position_xyz: [f32; 3],
@@ -376,6 +423,54 @@ impl Rules {
             return Err("invalid_ground_turret_variant");
         }
 
+        if !self.gunports.is_empty() {
+            let build = crate::retail_build::V212;
+            if !v212
+                || kind != PolicyKind::Apc
+                || grounds.native_elf_sha256() != build.engine
+                || source.retail_archive_sha256 != build.game_archive
+                || source.retail_main_sha256 != build.main_archive
+                || grounds.creations().any(|v| v.index >= 16)
+                || (game_type != crate::teams::INTERDICTION_GAME_TYPE
+                    && grounds
+                        .creations()
+                        .filter(|v| grounds.source_spawn_type(v) == Some(3))
+                        .count()
+                        > 8)
+            {
+                return Err("invalid_apc_gunport_scope");
+            }
+            for (faction, ports) in self.gunports.iter().enumerate() {
+                let item = ports.primary_item_id;
+                let primary = combat
+                    .ground_apc_primary_for_damage(item)
+                    .map_err(|_| "ground_gunport_primary_missing")?;
+                if usize::from(ports.faction) != faction
+                    || ports.maximum_occupancy != 16
+                    || !(1..4096).contains(&item)
+                    || variants[&ports.faction].primary_item_id == item
+                    || items.retail_authored_ref(item) != Some(primary.authored_ref.as_str())
+                    || !primary
+                        .authored_ref
+                        .starts_with(&format!("FactionItemList{}:", faction + 1))
+                    || combat.provenance()["apc_gunports"][faction]["primary_item_id"].as_u64()
+                        != Some(item.into())
+                {
+                    return Err("invalid_apc_gunport_weapon");
+                }
+                for (i, port) in ports.seats.iter().enumerate() {
+                    if port.seat_index as usize != i + 2
+                        || port.seat_node != format!("gunport_0{}", i + 1)
+                        || port.turret_index != 1
+                        || port.occupant_visible
+                        || port.local_position_xyz == [0.; 3]
+                        || !port.local_position_xyz.iter().all(|x| x.is_finite())
+                    {
+                        return Err("invalid_apc_gunport_seat");
+                    }
+                }
+            }
+        }
         let mut spawn_hashes = BTreeSet::new();
         let mut ground_hashes = BTreeSet::new();
         let mut active = None;
@@ -421,49 +516,63 @@ impl Rules {
         {
             return Err("ground_turret_placement_mismatch");
         }
-        active
-            .vehicles
-            .iter()
-            .map(|row| {
-                let vehicle = grounds
-                    .vehicle(row.vehicle_index)
-                    .ok_or("ground_turret_placement_mismatch")?;
-                // 2.12 Escorts author the v1.0 layout too (MaxOccupancy 8,
-                // passenger seats 2..=9 on cougar, maultier and bushmaster).
-                if grounds.source_spawn_type(vehicle) != Some(kind.spawn_type())
-                    || (kind == PolicyKind::Escort
-                        && (vehicle.maximum_occupancy != Some(8)
-                            || !vehicle.passenger_seats.iter().copied().eq(2..=9)))
-                    || grounds
-                        .driver_seat(row.vehicle_index)
-                        .is_none_or(|driver| driver.seat != 0)
-                    || grounds
-                        .seat_occupant_visible(row.vehicle_index, 0)
-                        .is_none()
-                    || (
-                        vehicle.spawn_point_index,
-                        vehicle.spawn_point_token,
-                        vehicle.faction,
-                        vehicle.vehicle_type_token,
-                    ) != (
-                        row.spawn_point_index,
-                        row.spawn_point_token,
-                        row.faction,
-                        source.vehicle_type_token,
-                    )
-                {
-                    return Err("ground_turret_placement_mismatch");
+        let mut policies = BTreeMap::new();
+        for row in &active.vehicles {
+            let vehicle = grounds
+                .vehicle(row.vehicle_index)
+                .ok_or("ground_turret_placement_mismatch")?;
+            // 2.12 Escorts author the v1.0 layout too (MaxOccupancy 8,
+            // passenger seats 2..=9 on cougar, maultier and bushmaster).
+            if grounds.source_spawn_type(vehicle) != Some(kind.spawn_type())
+                || (kind == PolicyKind::Escort
+                    && (vehicle.maximum_occupancy != Some(8)
+                        || !vehicle.passenger_seats.iter().copied().eq(2..=9)))
+                || grounds
+                    .driver_seat(row.vehicle_index)
+                    .is_none_or(|driver| driver.seat != 0)
+                || grounds
+                    .seat_occupant_visible(row.vehicle_index, 0)
+                    .is_none()
+                || (
+                    vehicle.spawn_point_index,
+                    vehicle.spawn_point_token,
+                    vehicle.faction,
+                    vehicle.vehicle_type_token,
+                ) != (
+                    row.spawn_point_index,
+                    row.spawn_point_token,
+                    row.faction,
+                    source.vehicle_type_token,
+                )
+            {
+                return Err("ground_turret_placement_mismatch");
+            }
+            let variant = variants[&row.faction];
+            let policy = Policy {
+                kind,
+                primary: variant.primary_item_id,
+                local_position_xyz: variant.local_position_xyz,
+            };
+            policy.position(vehicle)?;
+            policies.insert(row.vehicle_index, policy);
+            if let Some(ports) = self.gunports.get(row.faction as usize) {
+                if !vehicle.passenger_seats.iter().copied().eq(5..=15) {
+                    return Err("invalid_apc_gunport_seat");
                 }
-                let variant = variants[&row.faction];
-                let policy = Policy {
-                    kind,
-                    primary: variant.primary_item_id,
-                    local_position_xyz: variant.local_position_xyz,
-                };
-                policy.position(vehicle)?;
-                Ok((row.vehicle_index, policy))
-            })
-            .collect()
+                for port in &ports.seats {
+                    let key = gun_key(row.vehicle_index, port.seat_index.into())
+                        .ok_or("invalid_apc_gunport_seat")?;
+                    let policy = Policy {
+                        kind,
+                        primary: ports.primary_item_id,
+                        local_position_xyz: port.local_position_xyz,
+                    };
+                    policy.position(vehicle)?;
+                    policies.insert(key, policy);
+                }
+            }
+        }
+        Ok(policies)
     }
 }
 
@@ -490,8 +599,10 @@ impl<W: Write> Engine<W> {
     }
 
     pub(crate) fn ground_gunner_kind(&self, actor: &Active) -> Option<PolicyKind> {
-        let seat = actor.ground_seat.filter(|seat| seat.seat == 1)?;
-        Some(self.ground_turret_policy(seat.vehicle_index)?.kind)
+        Some(
+            self.ground_turret_policy(actor.ground_seat?.gun_key()?)?
+                .kind,
+        )
     }
 
     pub(crate) fn current_ground_gunner_kind(&self, actor: &Active) -> Option<PolicyKind> {
@@ -501,15 +612,21 @@ impl<W: Write> Engine<W> {
             .owner_fields
             .state
             .is_some_and(|state| state.state == 14)
-            && self.ground_turret(seat.vehicle_index)?.grant_matches(actor))
+            && self.ground_turret(seat.gun_key()?)?.grant_matches(actor))
         .then_some(kind)
     }
 
     pub(crate) fn ground_turret(&self, index: u16) -> Option<&Turret> {
-        self.ground_runtime.as_ref()?.get(index)?.turret.as_ref()
+        self.ground_runtime
+            .as_ref()?
+            .get(vehicle_of(index))?
+            .gun(index)
     }
 
     pub(crate) fn ground_gunner_authority(&self, actor: &Active, index: u16) -> bool {
+        let Some(key) = actor.ground_seat.and_then(|s| s.gun_key()) else {
+            return false;
+        };
         self.is_ground_gunner(actor)
             && actor
                 .ground_seat
@@ -524,11 +641,11 @@ impl<W: Write> Engine<W> {
             && self.ground_vehicle_is_operational(index)
             && self.ground_vehicle_creation_complete(actor.ground_vehicle_batch)
             && self
-                .ground_turret(index)
+                .ground_turret(key)
                 .is_some_and(|turret| turret.grant_matches(actor))
             && self
                 .ground_occupants(index, Count::Everyone)
-                .filter(|holder| holder.seat.number() == 1)
+                .filter(|holder| u16::from(holder.seat.number()) == 1 + key / 32)
                 .count()
                 == 1
     }
@@ -540,9 +657,9 @@ impl<W: Write> Engine<W> {
     ) -> Result<GroundQualifiedPrimary, &'static str> {
         let index = actor
             .ground_seat
-            .map(|seat| seat.vehicle_index)
+            .and_then(|seat| seat.gun_key())
             .ok_or("ground_turret_seat_required")?;
-        if !self.ground_gunner_authority(actor, index) {
+        if !self.ground_gunner_authority(actor, vehicle_of(index)) {
             return Err("ground_turret_requires_living_exclusive_gunner");
         }
         if hit.gear_index != 0 || hit.fire_mode != 0 {
@@ -574,7 +691,7 @@ impl<W: Write> Engine<W> {
             .ok_or("ground_turret_seat_required")?
             .clone();
         if entering {
-            let (next, definition) = turret.mount(actor)?;
+            let (next, definition) = turret.mount(actor, self.v212.is_some())?;
             return Ok((next, Some(definition)));
         }
         turret.revoke();
@@ -583,20 +700,29 @@ impl<W: Write> Engine<W> {
 
     pub(crate) fn ground_turret_snapshot(&self, index: u16) -> Option<TurretUpdate> {
         let turret = self.ground_turret(index)?;
-        let gunner = self
-            .active
-            .iter()
-            .chain(self.peers.values())
-            .find(|actor| self.ground_gunner_authority(actor, index));
-        let owner = gunner
-            .map(|actor| actor.reservation.player)
-            .or_else(|| self.ground_bot_gunner(index));
+        let gunner = self.active.iter().chain(self.peers.values()).find(|actor| {
+            actor.ground_seat.and_then(|s| s.gun_key()) == Some(index)
+                && self.ground_gunner_authority(actor, vehicle_of(index))
+        });
+        let owner = gunner.map(|actor| actor.reservation.player).or_else(|| {
+            if index < 32 {
+                self.ground_bot_gunner(index)
+            } else {
+                None
+            }
+        });
+        let operational = self.ground_vehicle_is_operational(vehicle_of(index));
         Some(TurretUpdate {
             index,
             driver_owner: None,
             turret_owner: Some(owner.unwrap_or(u16::MAX)),
             definition: Some(turret.definition(owner.is_some())),
-            fields: turret.snapshot(gunner, self.ground_vehicle_is_operational(index)),
+            // A join during the wreck needs the same baseline as a witness.
+            fields: if self.v212.is_some() && !operational {
+                turret.release_fields()
+            } else {
+                turret.snapshot(gunner, operational)
+            },
         })
     }
 
@@ -643,7 +769,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<(Turret, Vec<Vec<u8>>), &'static str> {
         let index = row.dynamics.index;
-        if !self.ground_gunner_authority(actor, index) {
+        if !self.ground_gunner_authority(actor, vehicle_of(index))
+            || actor.ground_seat.and_then(|s| s.gun_key()) != Some(index)
+        {
             return Err("ground_turret_requires_living_exclusive_gunner");
         }
         let turret = self.ground_turret(index).unwrap();
@@ -655,7 +783,7 @@ impl<W: Write> Engine<W> {
             return Err("unsupported_ground_turret_secondary");
         }
         let (next, fields) = turret.report(row.turret)?;
-        let packets = TurretUpdate::encode_rows(
+        let packets = TurretUpdate::encode_gun_rows(
             1,
             now.as_millis() as u32,
             &[TurretUpdate {
@@ -666,6 +794,9 @@ impl<W: Write> Engine<W> {
                 definition: None,
             }],
             self.wire_profile,
+            self.ground_vehicles
+                .as_ref()
+                .map_or(0, Catalog::gunport_mask),
         )?;
         Ok((next, packets))
     }
@@ -680,8 +811,8 @@ impl<W: Write> Engine<W> {
             .iter()
             .chain(self.peers.values())
             .filter_map(|actor| {
-                let index = actor.ground_seat?.vehicle_index;
-                self.ground_gunner_authority(actor, index)
+                let index = actor.ground_seat?.gun_key()?;
+                self.ground_gunner_authority(actor, vehicle_of(index))
                     .then_some((index, actor.reservation.player))
             })
             .collect()
@@ -714,22 +845,31 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    pub(crate) fn ground_gun_release(&self, index: u16) -> TurretUpdate {
+        TurretUpdate {
+            index,
+            turret_owner: Some(u16::MAX),
+            fields: self
+                .ground_turret(index)
+                .map(Turret::release_fields)
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn ground_turret_revocation_packet(
         &self,
         index: u16,
         now: Duration,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
-        TurretUpdate::encode_rows(
+        TurretUpdate::encode_gun_rows(
             1,
             now.as_millis() as u32,
-            &[TurretUpdate {
-                index,
-                turret_owner: Some(u16::MAX),
-                driver_owner: None,
-                definition: None,
-                fields: Default::default(),
-            }],
+            &[self.ground_gun_release(index)],
             self.wire_profile,
+            self.ground_vehicles
+                .as_ref()
+                .map_or(0, Catalog::gunport_mask),
         )
     }
 }

@@ -291,13 +291,19 @@ turret proof (`--apc-turret-proof`) and takes each faction's passenger seats and
 capacity from its authored facts instead of seats 2–9 and capacity 8.
 
 Seat 0 uses the existing Ground driver authority and bounded motion policy.
-Seat 1 uses turret-zero primary authority. Reinforcement still selects from
-passenger seats 2–9, and all occupants count toward the single cap of eight.
+Seat 1 uses turret-zero primary authority. In v1.0 reinforcement selects from
+passenger seats 2–9 and all occupants count toward the single cap of eight.
+In 2.12 reinforcement uses seats 5–15. Add the
+[gunport rules](ground-vehicles.md#212-apc-gunports) to the APC projection
+to enable seats 2–4 and raise the total capacity to 16.
 Moving exits use the current pose and collision checks. Destruction ejects
 occupants and revokes grants before the existing Ground reinforcement cycle.
 The stock infantry rocket and ordinary frag paths can damage operational APCs
-when their source-backed resources are active. The Acquisition direct bullet
-target and manual repair scopes continue to cover Escort only.
+when their source-backed resources are active. In all six 2.12 profiles the APCs
+and Escorts belong to team 0 and the trucks to team 1. The only Ground
+target allowed for a port gun is a truck with crew support enabled.
+A full-penetration hit on an enemy truck does
+[0.8 HP before quantization](ground-vehicles.md#212-apc-gunports).
 
 ## Field hospitals
 

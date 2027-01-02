@@ -239,12 +239,15 @@ impl Rules {
 pub(crate) struct Runtime {
     items: [Option<u16>; 3],
     version: u8,
+    // Accepted pose and, for 1793 players only, selected items. Survives
+    // revocation, unlike the grant that authorizes damage.
     aim: Fields,
+    observer_counts: Option<[u8; 2]>,
     grant: Option<Grant>,
     pub(crate) rocket_magazine: Option<crate::hospital_rocket_runtime::Magazine>,
 }
 
-/// The version from which a turret is granted to players only. Each grant takes
+/// On 1740, the version from which a turret is granted to players only. Each grant takes
 /// the next one, a `u8` that only `Runtime::reset` puts back, and at its end
 /// nobody can be granted the gun. Bots that keep changing seats must not use
 /// up the players' share of a round.
@@ -284,6 +287,7 @@ impl Runtime {
             items: [Some(primary), secondary, None],
             version: 2,
             aim: Fields::default(),
+            observer_counts: None,
             grant: None,
             rocket_magazine: None,
         }
@@ -292,12 +296,24 @@ impl Runtime {
     pub(crate) fn reset(&mut self) {
         self.version = 2;
         self.aim = Fields::default();
+        self.observer_counts = None;
         self.grant = None;
         self.rocket_magazine = None;
     }
 
     pub(crate) fn revoke(&mut self) {
         self.grant = None;
+    }
+
+    /// Lose the weapons with the wreck. Keep the pose for hulk placement
+    /// and the grant counter so a pre-wreck report cannot equip a new gun.
+    pub(crate) fn destroy(&mut self) {
+        self.revoke();
+        if self.observer_counts.take().is_some() {
+            self.aim.primary = None;
+            self.aim.secondary = None;
+            self.aim.overheat_info = None;
+        }
     }
 
     pub(crate) fn primary_item(&self) -> Option<u16> {
@@ -333,15 +349,19 @@ impl Runtime {
     pub(crate) fn mount(
         &self,
         actor: &Active,
+        v212: bool,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
         let CharacterLife::Alive { generation, .. } = actor.life else {
             return Err("hospital_turret_requires_living_owner");
         };
-        self.grant_to(Gunner::Player {
-            reservation: actor.reservation.id.clone(),
-            player: actor.reservation.player,
-            generation,
-        })
+        self.grant_to(
+            Gunner::Player {
+                reservation: actor.reservation.id.clone(),
+                player: actor.reservation.player,
+                generation,
+            },
+            v212,
+        )
     }
 
     /// As [`Self::mount`], for bot `index` in life `generation`, while there
@@ -350,27 +370,48 @@ impl Runtime {
         &self,
         index: u16,
         generation: u32,
+        v212: bool,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
-        if self.bot_grants_exhausted() {
+        if self.bot_grants_exhausted(v212) {
             return Err("hospital_turret_bot_grants_exhausted");
         }
-        let (mut next, definition) = self.grant_to(Gunner::Bot { index, generation })?;
+        let (mut next, definition) = self.grant_to(Gunner::Bot { index, generation }, v212)?;
         // A bot reports no heat, and the last player's is not its gun's.
         next.aim.overheat_info = None;
         Ok((next, definition))
     }
 
     /// Whether bots are refused the turret until its next [`Self::reset`].
-    pub(crate) fn bot_grants_exhausted(&self) -> bool {
-        self.version >= PLAYERS_ONLY_FROM_VERSION
+    pub(crate) fn bot_grants_exhausted(&self, v212: bool) -> bool {
+        !v212 && self.version >= PLAYERS_ONLY_FROM_VERSION
     }
 
-    fn grant_to(&self, gunner: Gunner) -> Result<(Self, InventoryDefinition), &'static str> {
+    fn grant_to(
+        &self,
+        gunner: Gunner,
+        v212: bool,
+    ) -> Result<(Self, InventoryDefinition), &'static str> {
         let mut next = self.clone();
-        next.version = self
-            .version
-            .checked_add(1)
-            .ok_or("hospital_turret_grants_exhausted")?;
+        // The 2.12 item reports echo this byte and compare for equality.
+        // The native turret inventory advances 255 to 1, reserving zero.
+        next.version = match self.version.checked_add(1) {
+            Some(version) => version,
+            None if v212 => 1,
+            None => return Err("hospital_turret_grants_exhausted"),
+        };
+        if v212 && matches!(gunner, Gunner::Player { .. }) {
+            next.observer_counts.get_or_insert([0; 2]);
+            for item in [&mut next.aim.primary, &mut next.aim.secondary]
+                .into_iter()
+                .flatten()
+            {
+                item.inventory_update_id = next.version;
+            }
+        } else {
+            next.observer_counts = None;
+            next.aim.primary = None;
+            next.aim.secondary = None;
+        }
         next.grant = Some(Grant {
             gunner,
             primary: None,
@@ -382,7 +423,11 @@ impl Runtime {
 
     pub(crate) fn definition(&self, granted: bool) -> InventoryDefinition {
         InventoryDefinition {
-            version: if granted { self.version } else { 2 },
+            version: if granted || self.aim.primary.is_some() {
+                self.version
+            } else {
+                2
+            },
             items: self.items,
         }
     }
@@ -436,12 +481,44 @@ impl Runtime {
     }
 
     pub(crate) fn snapshot(&self, actor: Option<&Active>, operational: bool) -> Fields {
-        let mut fields = if operational {
-            self.aim
+        self.join_fields(actor.and_then(|actor| self.grant_for(actor)), operational)
+    }
+
+    /// Only a 1793 player leaves a count behind. Bots have a separate refill
+    /// policy, and 1740 ownership changes never carry item or aim fields.
+    pub(crate) fn release_fields(&self) -> Fields {
+        let mut fields = self.aim;
+        if let Some([primary, secondary]) = self.observer_counts {
+            if let Some(item) = &mut fields.primary {
+                item.ammo_count = primary;
+            }
+            if let Some(item) = &mut fields.secondary {
+                item.ammo_count = secondary;
+            }
+            fields
         } else {
             Fields::default()
-        };
-        if let Some(grant) = actor.and_then(|actor| self.grant_for(actor)) {
+        }
+    }
+
+    pub(crate) fn grant_fields(&self) -> Fields {
+        // A departing bot already published its pose and a full magazine.
+        if self.aim.primary.is_some() {
+            self.release_fields()
+        } else {
+            Fields::default()
+        }
+    }
+
+    fn join_fields(&self, grant: Option<&Grant>, operational: bool) -> Fields {
+        if !operational {
+            return Fields::default();
+        }
+        if self.aim.primary.is_some() {
+            return self.release_fields();
+        }
+        let mut fields = self.aim;
+        if let Some(grant) = grant {
             fields.primary = grant.primary;
             fields.secondary = grant.secondary;
         }
@@ -501,6 +578,7 @@ impl Runtime {
             .grant
             .as_mut()
             .ok_or("hospital_turret_grant_required")?;
+        let previous = [grant.primary, grant.secondary];
         if let Some(primary) = fields.primary {
             grant.primary = Some(primary);
         }
@@ -520,6 +598,28 @@ impl Runtime {
             relay.yaw = None;
             relay.pitch = None;
             relay.overheat_info = None;
+        }
+        // The 2.12 remote controller treats a lower count as a held trigger.
+        // A new gunner's first report may include shots from before the
+        // switch. Count only decreases within this grant, until a refill
+        // catches up. Never use the observer count for equipment authority.
+        if let Some(counts) = &mut next.observer_counts {
+            for (i, (item, accepted)) in [
+                (&mut relay.primary, &mut next.aim.primary),
+                (&mut relay.secondary, &mut next.aim.secondary),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(item) = item {
+                    *accepted = Some(*item);
+                    let fired = previous[i].map_or(0, |before| {
+                        before.ammo_count.saturating_sub(item.ammo_count)
+                    });
+                    counts[i] = item.ammo_count.max(counts[i].saturating_sub(fired));
+                    item.ammo_count = counts[i];
+                }
+            }
         }
         Ok((next, relay))
     }
@@ -836,14 +936,8 @@ impl<W: Write> Engine<W> {
                 let operational = world
                     .hospital(index)
                     .is_some_and(|bunker| bunker.turret_operational);
-                let mut fields = if operational {
-                    turret.aim
-                } else {
-                    Fields::default()
-                };
-                if let Some(grant) = gunner {
-                    fields.primary = grant.primary;
-                    fields.secondary = grant.secondary;
+                let fields = turret.join_fields(gunner, operational);
+                if gunner.is_some() {
                     ownership.push(
                         self.bunker_ownership_after(index, u16::MAX, None)
                             .encode_bunker_update_with_profile(
@@ -868,6 +962,21 @@ impl<W: Write> Engine<W> {
             return Err("hospital_turret_late_join_budget_exceeded");
         }
         Ok(packets)
+    }
+
+    /// A slow observer must not veto another player's mount. On 1793
+    /// queue_shared marks only that recipient for normal backlog cleanup.
+    pub(crate) fn check_player_gun_queue(&self, packets: usize) -> Result<(), &'static str> {
+        if self.v212.is_some() {
+            return Ok(());
+        }
+        self.check_hospital_turret_queue(
+            self.peers
+                .values()
+                .filter(|peer| peer.initial_objects.is_some()),
+            packets,
+            |_| 0,
+        )
     }
 
     pub(crate) fn check_hospital_turret_queue<'a>(

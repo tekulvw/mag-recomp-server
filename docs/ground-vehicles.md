@@ -154,14 +154,104 @@ driver seat. The server honours the requested seat, with one exception.
 
 ### 2.12 APC gunports
 
-A 2.12 APC has gunports at seats2–4, before its passenger seats5–15, and this
-server does not serve them. The 2.12 client steps through driver, gun, the three
+A 2.12 APC has gunports at seats 2–4, before passenger seats 5–15.
+The 2.12 client steps through driver, roof gun, the three
 gunports and then the passenger seats as one step. It offers the driver's seat
 only to the squads whose spawn points include the vehicle's (to anyone if none
-do), so other players go round from the gun. The next seat after the gun is a
-gunport, the client is not told of a refusal, and it would ask for the same seat
-again. In Domination, Acquisition and Interdiction the server therefore answers a
-request for a 2.12 APC gunport like this:
+do), so other players go round from the gun.
+
+With the optional `gunports` table in the APC rules, the server admits the
+requested port and counts all 16 places. Each gun gets a separate owner,
+aim and inventory version. Before combat, a driver who requests a port
+gets the lowest free passenger seat, just as with the table omitted. Changing
+guns releases the old owner before granting the next gun in the same update.
+A late join gets all four guns before the APC. Bots still crew only the wheel
+and roof and yield their places to players.
+
+For protocol 1793, the port, roof and bunker guns advance their inventory
+version from 255 to 1. In the 2.12 program, the turret inventory writer
+(0x3bbe34 calling 0x3d6eb8) skips zero. The client copies the byte to its
+selected items (0x5d47bc) and compares for equality (0x5d4424). This supports
+reuse after a full cycle. Each grant still clears readiness and requires the
+current occupant's own report. The byte alone cannot identify a replay from
+a full cycle ago. On this protocol a full observer queue no longer vetoes
+a player's mount or aim report. Only that recipient enters the existing
+`replication_backlogged` cleanup path.
+
+On 1793, releasing a player's gun sends the item counts observers last saw,
+aim and any accepted heat with the owner change. An empty operational gun
+shows the same counts to late joiners and returning clients that missed a
+bot seat change. Reports from the former gunner are still refused.
+The 2.12 remote controller (0x5da5b4) compares the reported count with
+the weapon's local count while occupied. A lower first count on re-entry
+can therefore replay old shots. The worker keeps the observer count level
+in that case and subtracts only decreases within the new grant. A refill
+that reaches the observer count brings the two counts back together.
+Hit checks use the actual reported items. This also
+applies to roof guns and indexed hospital guns. The worker does not infer
+heat from shots or accept client writes to the server-owned Turret byte.
+
+Critical damage and destruction revoke vehicle gun ownership. The 2.12
+Ground update uses the cached turret slots (0x5f439c) across changes of
+vehicle state (0x60fc44). The worker keeps the visible counts for the roof
+and ports through respawn, including for clients joining during the wreck.
+With ports enabled, lifecycle updates that revoke ownership carry at most
+eight vehicles per packet, keeping each vehicle and its gun releases together.
+
+A wrecked bunker turret loses its items and counts. It keeps the pose for
+hulk placement and the grant counter for the next gunner. Engineer repair
+and objective rebuild both send the idle inventory definition (version 2)
+before the next grant, replacing any empty wreck inventory.
+
+The 2.12 APC property files select a mounted primary from turret definition
+1 for all three ports. The server rotates each authored seat offset with
+the hull for tracking. This approximates the shooter's position. It treats
+the hidden occupants like the roof gunner for hits and blast visibility.
+Aim, firing and credited damage follow the mounted primary path. The client
+controls traverse, fire rate and cooling. The server checks the grant,
+equipment version and hit route, without simulating those timers. View,
+weapon effects and protection still need a retail client check.
+
+All three port weapons in 2.12 `weapons.lua` select the same hitscan round
+in `hitscanammo.lua`. It has 35 vehicle damage, zero vehicle armour pierce and
+zero armour reduction. Material penetration is a separate property. The APC
+properties supply no alternative port weapon. The 2.12 skill table includes
+turret heat and cooling modifiers. No port ammunition swap, damage boost or
+armour penetration modifier was found.
+
+With the vehicle properties, `vehicle_damagemodel.lua` and the 11 unit
+multipliers in `vehicle_collision_info.lua`, the worker calculates **zero**
+damage against APC armour (65) or Escort armour (50). Acquisition also
+rejects the port-to-Escort route because both vehicles belong to the attackers.
+A full-penetration hit on an enemy truck passes (35 − 25) × (1 − 0.92)
+= **0.8 HP** before wire quantization. Check `ground_bullet_hit.amount_hp`
+on an eligible truck in Acquisition or Domination. In Interdiction, expect
+unchanged APC health. Test kill credit against an enemy on foot in all three.
+
+To enable the ports, run `tools/extraction/project-retail-v212-gunports.py`
+outside public data paths with matching 2.12 `--game-archive`, `--item-catalog`,
+`--armory`, existing `--apc-turrets` and `--combat`. Supply new paths for
+`--output` and `--combat-output`. Repeat with `--check` to check both outputs.
+Use the new combat file for `--retail-combat-metadata`. Replace the APC rules
+reference in each selected profile and refresh any content hashes.
+
+| Mode | APC rules reference | `MAG_GAMEPLAY_V212_VEHICLES` | Turrets created out of 72 |
+|---|---|---|---|
+| Interdiction | `ground_turrets` | `ground,turret` | 16 × 4 = 64 |
+| Acquisition | `apc_turrets` | `ground,emplacement,turret` | 4 × 4 + 8 trucks + 4 Escorts + 8 emplacements = 36 |
+| Domination | `core.ground_turrets` | `ground,emplacement,turret` | 8 × 4 + 8 trucks + 16 emplacements = 56 |
+
+Use application 20231 with `MAG_GAMEPLAY_PROTOCOL_1793=1`,
+`MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS=3` and
+`MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST=1`. Append `,helo` for Domination
+profiles with helicopters. Leave Ground filtering and fills for fields 6–9
+unset. Check `gunport_profiles` in `--validate-catalogs` output against the
+number of profiles enabled. A partial faction table, mismatched weapon or
+incompatible wire settings fail validation.
+
+Without the table, refusing every port would leave the client asking for
+the same seat again. Domination, Acquisition and Interdiction keep the
+following fallback.
 
 - From the driver's seat, the gun or on foot, the player gets the lowest free
   passenger seat. The client's next request is then the driver's seat or the gun.
@@ -175,7 +265,7 @@ places are free. Only in Interdiction and Domination with bot crews for APCs
 the client offers and refuse them with `ground_wheel_of_another_squad`.
 
 Every other check applies to the seat given. The event's `decoded` record has
-the seat asked for in `seat_id` and the one given in `seat_given`. v1.0 APCs and
+the seat asked for in `seat_id` and any substitute in `seat_given`. v1.0 APCs and
 Escorts are unaffected: their seats2–4 are passenger seats.
 
 ### Effects of a change

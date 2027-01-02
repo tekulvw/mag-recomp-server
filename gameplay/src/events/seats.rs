@@ -279,7 +279,7 @@ impl GroundMountRequest {
     }
 }
 
-/// Which of a vehicle's two working places a seat is.
+/// The control roles of one physical seat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GroundRoles {
     pub driver: bool,
@@ -292,7 +292,10 @@ impl<W: Write> Engine<W> {
             driver: self
                 .ground_driver_seat(vehicle)
                 .is_some_and(|driver| u32::from(driver.seat) == seat),
-            gunner: seat == 1 && self.ground_turret_policy(vehicle).is_some(),
+            gunner: self
+                .ground_vehicles
+                .as_ref()
+                .is_some_and(|catalog| catalog.seat_gun(vehicle, seat).is_some()),
         }
     }
 
@@ -367,7 +370,9 @@ impl<W: Write> Engine<W> {
         let left = own
             .map(|seat| self.ground_roles(index, seat.into()))
             .unwrap_or_default();
-        if (taken.gunner || left.gunner) && (!accepted_route || !self.round_combat_allowed(now)) {
+        if (taken.gunner || left.gunner) && (!accepted_route || !self.round_combat_allowed(now))
+            || (taken.gunner && seat > 1 && !self.match_started)
+        {
             return Some("ground_turret_mount_not_allowed");
         }
         if (taken.driver || left.driver) && (!accepted_route || self.match_terminal.is_some()) {
@@ -445,6 +450,7 @@ fn ground_mount<W: Write>(
         active,
         requested.vehicle_id as u16,
         requested.seat_id,
+        ctx.now,
     );
     let request = protocol::MountSeat {
         seat_id: substitute.map_or(requested.seat_id, u32::from),
@@ -471,7 +477,15 @@ fn ground_mount<W: Write>(
             seat: request.seat_id as u8,
         };
         let turret = if taken.gunner || left.gunner {
-            match stage_ground_turret_seat(ctx, plan, seat.vehicle_index, taken.gunner) {
+            let gun = if taken.gunner {
+                Some(seat)
+            } else {
+                active.ground_seat
+            };
+            let key = gun
+                .and_then(|s| s.gun_key())
+                .ok_or("ground_turret_seat_required")?;
+            match stage_ground_turret_seat(ctx, plan, key, taken.gunner) {
                 Ok(update) => Some(update),
                 Err(reason) => {
                     plan.gameplay_denial = Some(reason);
@@ -499,13 +513,23 @@ fn ground_mount<W: Write>(
         } else {
             None
         };
-        let packet = ground_seats::transition_with_turret(
+        // Both grants change in the same recorded transition. A refused move
+        // never takes the old gun away.
+        if left.gunner && taken.gunner {
+            plan.ground_gun_left = active.ground_seat.and_then(|s| s.gun_key());
+        }
+        let packet = ground_seats::transition_guns(
             ctx.next_sequence,
             ctx.now.as_millis() as u32,
             active.reservation.player,
             seat.character_state(),
             None,
-            (authority, turret),
+            (
+                authority,
+                turret,
+                plan.ground_gun_left
+                    .map(|key| ctx.engine.ground_gun_release(key)),
+            ),
             ctx.engine.wire_profile,
         )?;
         plan.outgoing = Some(packet.clone());
@@ -531,36 +555,27 @@ fn stage_ground_turret_seat<W: Write>(
     index: u16,
     entering: bool,
 ) -> Result<ground_vehicles::TurretUpdate, &'static str> {
-    // Only taking the gun waits for room in every queue. Leaving it publishes
-    // one update per player like any other exit, and one slow player's full
-    // queue must not hold the gunner in the vehicle.
     if entering {
         ctx.engine
-            .check_hospital_turret_queue(
-                ctx.engine
-                    .peers
-                    .values()
-                    .filter(|peer| peer.initial_objects.is_some()),
-                1,
-                |_| 0,
-            )
+            .check_player_gun_queue(1)
             .map_err(|_| "ground_turret_publication_budget_exceeded")?;
     }
     let (turret, definition) = ctx
         .engine
         .ground_turret_seat_change(ctx.active, index, entering)?;
+    let update = if entering {
+        ground_vehicles::TurretUpdate {
+            index,
+            driver_owner: None,
+            turret_owner: Some(ctx.active.reservation.player),
+            definition,
+            fields: turret.grant_fields(),
+        }
+    } else {
+        ctx.engine.ground_gun_release(index)
+    };
     plan.ground_turret = Some((index, turret));
-    Ok(ground_vehicles::TurretUpdate {
-        index,
-        driver_owner: None,
-        turret_owner: Some(if entering {
-            ctx.active.reservation.player
-        } else {
-            u16::MAX
-        }),
-        definition,
-        fields: Default::default(),
-    })
+    Ok(update)
 }
 
 fn ground_dismount<W: Write>(
@@ -579,13 +594,7 @@ fn ground_dismount<W: Write>(
             .ground_driver_seat(seat.vehicle_index)
             .filter(|d| d.seat == seat.seat)
     });
-    let gunner = owned.is_some_and(|seat| {
-        seat.seat == 1
-            && ctx
-                .engine
-                .ground_turret_policy(seat.vehicle_index)
-                .is_some()
-    });
+    let gunner = owned.is_some() && ctx.engine.is_ground_gunner(active);
     let mut exit_audit = None;
     if (driver.is_some() || gunner) && !ctx.accepted_client_route {
         plan.gameplay_denial = Some("ground_driver_dismount_not_allowed");
@@ -619,7 +628,14 @@ fn ground_dismount<W: Write>(
             exit_audit = Some(qualified.audit());
             let mut exit = qualified.exit;
             let turret = if gunner {
-                match stage_ground_turret_seat(ctx, plan, request.vehicle_id as u16, false) {
+                match stage_ground_turret_seat(
+                    ctx,
+                    plan,
+                    owned
+                        .and_then(|s| s.gun_key())
+                        .ok_or("ground_turret_seat_required")?,
+                    false,
+                ) {
                     Ok(update) => Some(update),
                     Err(reason) => {
                         plan.gameplay_denial = Some(reason);

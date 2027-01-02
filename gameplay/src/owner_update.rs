@@ -56,6 +56,16 @@ pub struct TypedOwnerUpdateFields {
     pub(crate) hospital_turrets: Vec<crate::hospital_turret_wire::ClientUpdate>,
     pub projectiles: Vec<ProjectileOwnerUpdate>,
 }
+pub(crate) enum GroundReports {
+    None,
+    Roof,
+    WithPorts,
+}
+impl From<bool> for GroundReports {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::Roof } else { Self::None }
+    }
+}
 impl TypedOwnerUpdateFields {
     pub(crate) fn decode_checked_with_profile(
         update: &ObjectUpdate<'_>,
@@ -63,7 +73,7 @@ impl TypedOwnerUpdateFields {
         profile: crate::wire_profile::WireProfile,
         allow_ground_owner: bool,
         allow_hospital_owner: bool,
-        allow_ground_turret_owner: bool,
+        allow_ground_turret_owner: impl Into<GroundReports>,
     ) -> Result<Self, OwnerUpdateError> {
         Self::decode_with_ownership(
             update,
@@ -107,8 +117,9 @@ impl TypedOwnerUpdateFields {
         profile: crate::wire_profile::WireProfile,
         allow_ground_owner: bool,
         allow_hospital_owner: bool,
-        allow_ground_turret_owner: bool,
+        allow_ground_turret_owner: impl Into<GroundReports>,
     ) -> Result<Self, &'static str> {
+        let guns = allow_ground_turret_owner.into();
         update.validate_profile(profile)?;
         let mut bits = BitReader::with_profile(update.wire, profile);
         bits.position = profile.header_bits();
@@ -120,9 +131,17 @@ impl TypedOwnerUpdateFields {
                 continue;
             }
             if object_type == 1 && allow_ground_owner && profile.application_id() == 20231 {
-                if allow_ground_turret_owner {
-                    let rows = crate::ground_vehicles::decode_owner_updates(&mut bits)?;
-                    fields.ground_vehicles = rows.iter().map(|row| row.dynamics).collect();
+                if !matches!(guns, GroundReports::None) {
+                    let rows = if matches!(guns, GroundReports::WithPorts) {
+                        crate::ground_vehicles::decode_owner_list(&mut bits, true, true)?
+                    } else {
+                        crate::ground_vehicles::decode_owner_updates(&mut bits)?
+                    };
+                    fields.ground_vehicles = rows
+                        .iter()
+                        .filter(|row| row.dynamics.index < 32)
+                        .map(|row| row.dynamics)
+                        .collect();
                     fields.ground_turrets = rows
                         .into_iter()
                         .filter(|row| row.turret.has_changes())

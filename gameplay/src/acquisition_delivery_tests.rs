@@ -647,7 +647,9 @@ fn escort_delivery_records_gunner_revoke_with_state_and_rolls_back_on_failure() 
         assert_eq!(vehicle.state, 8);
         let turret = vehicle.turret.as_ref().unwrap();
         assert!(!turret.has_grant());
-        let (remount, definition) = turret.mount(engine.active.as_ref().unwrap()).unwrap();
+        let (remount, definition) = turret
+            .mount(engine.active.as_ref().unwrap(), engine.v212.is_some())
+            .unwrap();
         assert_eq!(definition.version, version + 1);
         assert!(
             remount

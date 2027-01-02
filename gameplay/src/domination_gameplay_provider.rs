@@ -464,12 +464,10 @@ impl<W: Write> Provider<'_, W> {
         }
         self.audit.extend(update.audit);
         self.messages.extend(update.messages);
-        if let Some(packet) = self
-            .engine
-            .encode_ground_changes(ground, &changes, self.now)?
-        {
-            self.packets.push(packet);
-        }
+        self.packets.extend(
+            self.engine
+                .encode_ground_lifecycle(ground, &changes, self.now)?,
+        );
         self.stage_helo_radial(&update.helo_doses)?;
         self.state.last_ground_update = Some(self.now);
         Ok(())
@@ -1272,10 +1270,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             if bunkers.hospital_at_spawn(spawn).is_none() {
                 return Err("domination_fsp_linked_vehicle_backend_required");
             }
-            let update = bunkers.apply_hospital_cycle(
+            let update = bunkers.apply_hospital_cycle_with(
                 spawn,
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
+                self.engine.v212.is_some(),
             )?;
             // 2.12: the occupants of a hospital destroyed by its objective are
             // killed by the player who completed it (kill feed and credit),

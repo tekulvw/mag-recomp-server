@@ -148,7 +148,9 @@ impl<W: Write> Engine<W> {
             return Err("bot_seat_vehicle_without_exit");
         }
         let role = self.ground_roles(index, seat.seat.into());
-        if !role.driver && !role.gunner && !vehicle.passenger_seats.contains(&seat.seat) {
+        if (role.gunner && seat.seat != 1)
+            || (!role.driver && !role.gunner && !vehicle.passenger_seats.contains(&seat.seat))
+        {
             return Err("bot_seat_invalid");
         }
         if shown_at.is_some_and(|shown| !role.driver || !vehicle.passenger_seats.contains(&shown)) {
@@ -178,7 +180,7 @@ impl<W: Write> Engine<W> {
             let (next, items) = self
                 .ground_turret(index)
                 .ok_or("bot_seat_turret_unqualified")?
-                .mount_bot(bot, generation)?;
+                .mount_bot(bot, generation, self.v212.is_some())?;
             (Gun::Granted(next), Some(gun_owner(index, bot, Some(items))))
         } else if left.gunner {
             (Gun::Released, Some(gun_owner(index, u16::MAX, None)))
@@ -528,6 +530,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
         let gun = self.ground_turret_snapshot(index).map(|gun| {
+            if gun.fields.primary.is_some() && self.v212.is_some() {
+                return gun;
+            }
             let owner = gun.turret_owner.unwrap_or(u16::MAX);
             gun_owner(index, owner, gun.definition.filter(|_| owner != u16::MAX))
         });

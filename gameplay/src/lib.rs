@@ -1787,10 +1787,18 @@ impl<W: Write> Engine<W> {
                 .map(|(player, _)| player),
         )
     }
-    fn ground_gunner_accepts_ground_target(&self, actor: &Active) -> bool {
+    fn ground_gunner_accepts_ground_target(&self, actor: &Active, target: u16) -> bool {
         match self.ground_gunner_kind(actor) {
             Some(ground_turrets::PolicyKind::Apc) => {
-                self.domination_gameplay.is_some() || self.interdiction_ground.is_some()
+                self.domination_gameplay.is_some()
+                    || self.interdiction_ground.is_some()
+                    || (self.acquisition_gameplay.is_some()
+                        && actor.ground_seat.is_some_and(|s| s.seat > 1)
+                        // Acquisition APCs and Escorts are both attackers.
+                        && self.ground_vehicles.as_ref().is_some_and(|catalog| {
+                            catalog.has_truck_crews()
+                                && catalog.vehicle_source(target).is_some_and(|source| source.spawn_type == 7)
+                        }))
             }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
             Some(ground_turrets::PolicyKind::Truck) => {
@@ -2874,7 +2882,17 @@ impl<W: Write> Engine<W> {
                     retained.map_or(self.wire_profile, |c| c.profile),
                     retained.is_none() && self.ground_driver_enabled(),
                     retained.is_none() && self.has_hospital_turrets(),
-                    retained.is_none() && self.has_ground_turrets(),
+                    if retained.is_none()
+                        && self.v212.is_some()
+                        && self
+                            .ground_vehicles
+                            .as_ref()
+                            .is_some_and(|g| g.gunport_mask() != 0)
+                    {
+                        owner_update::GroundReports::WithPorts
+                    } else {
+                        (retained.is_none() && self.has_ground_turrets()).into()
+                    },
                 ))
             }
             _ => None,
@@ -3220,10 +3238,18 @@ impl<W: Write> Engine<W> {
                 // ID, and its clients must never reach the v1.0 message table.
                 // With the operator's opt-in, 1793 selects the live transcoder
                 // in front of the v1.0 retail engine.
+                let ports = self
+                    .ground_vehicles
+                    .as_ref()
+                    .map_or(0, |g| g.gunport_mask());
                 let dialect = match (protocol, self.v212_enabled) {
                     (Some(wire_profile::RETAIL_V212_PROTOCOL), Some((opt_in, config)))
                         if application_id == 20231 =>
                     {
+                        let mut config = config;
+                        config.indices = config
+                            .indices
+                            .with_vehicles(config.indices.vehicles().with_gunports(ports)?);
                         let owners: Vec<(u16, u8)> = self
                             .objective_catalog
                             .as_ref()
@@ -3266,6 +3292,9 @@ impl<W: Write> Engine<W> {
                     && dialect.is_none()
                 {
                     return Err("interdiction_requires_protocol_1793");
+                }
+                if ports != 0 && dialect.is_none() {
+                    return Err("gunports_require_protocol_1793");
                 }
                 if self.map_border.is_some() && dialect.is_none() {
                     return Err("map_border_requires_protocol_1793");

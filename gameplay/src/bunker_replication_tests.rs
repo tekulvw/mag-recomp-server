@@ -21,10 +21,7 @@ fn indexed_hospital_mount_keeps_character_and_vehicle_identity_together() {
         .encode_for_bunker_with_profile(
             index,
             7,
-            Some(AlphaVehicleOwnership {
-                owner: 7,
-                turret_owner: u16::MAX,
-            }),
+            Some(AlphaVehicleOwnership::new(7, u16::MAX)),
             profile(),
         )
         .unwrap();
@@ -75,10 +72,7 @@ fn indexed_hospital_respawn_accepts_authored_seats_and_preserves_legacy_bounds()
         stance: 0,
         user_data: [13, 15, 12],
     };
-    let ownership = AlphaVehicleOwnership {
-        owner: 7,
-        turret_owner: u16::MAX,
-    };
+    let ownership = AlphaVehicleOwnership::new(7, u16::MAX);
     let packet = respawn
         .encode_in_bunker_with_profile(None, 7, ownership, profile())
         .unwrap();
