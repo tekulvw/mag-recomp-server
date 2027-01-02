@@ -30,6 +30,8 @@ void Test(string name, Action action)
 
 Test("2.12 career connection warnings", LeadershipProgressionChecks.CareerConnectionWarnings);
 Test("2.12 career percentile boundaries", LeadershipProgressionChecks.PercentileBoundaries);
+Test("2.12 career kill/death values and exact percentiles", LeadershipProgressionChecks.KillDeath);
+Test("postgres 2.12 career kill/death precision", LeadershipProgressionChecks.KillDeathPrecision);
 Test("postgres 2.12 career percentile isolation", LeadershipProgressionChecks.PercentileIsolation);
 Test("postgres 2.12 career percentile recovery", LeadershipProgressionChecks.PercentileRecovery);
 Test("postgres 2.12 career percentile capacity", LeadershipProgressionChecks.PercentileCapacity);

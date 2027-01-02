@@ -88,13 +88,16 @@ internal static partial class LeadershipProgressionChecks
                 _logs.Count(l => l.Contains("percentiles unavailable")) == 1, "Fallback was not zero or repeated its warning");
         }
 
-        public Dictionary<string, int> Read(int family = 0)
+        public Dictionary<string, int> Read(int family = 0) =>
+            Fields(family).ToDictionary(p => p.Key, p => p.Value.Rank);
+
+        public Dictionary<string, (int Value, int Rank)> Fields(int family = 0)
         {
             var bytes = _http.GetByteArrayAsync($"stats/Stats_CareerStatsByID.do?PlayerID=1&gameMode={family}").GetAwaiter().GetResult();
             Check(bytes.Length <= 65536, "Oversized career reply");
             var rows = XElement.Parse(System.Text.Encoding.UTF8.GetString(bytes)).Descendants("stat")
-                .ToDictionary(e => (string)e.Attribute("name"), e => (int)e.Attribute("percentile"));
-            Check(rows.Count == (family < 2 ? 134 : 452) && rows.Values.All(v => v is >= 0 and <= 99), "Invalid percentile page");
+                .ToDictionary(e => (string)e.Attribute("name"), e => (Value: (int)e, Rank: (int)e.Attribute("percentile")));
+            Check(rows.Count == (family < 2 ? 134 : 452) && rows.Values.All(v => v.Rank is >= 0 and <= 99), "Invalid percentile page");
             return rows;
         }
 
@@ -105,6 +108,66 @@ internal static partial class LeadershipProgressionChecks
         }
     }
 
+    public static void KillDeath() => WithDirectory(directory =>
+    {
+        var store = new LocalCharacterStore(Path.Combine(directory, "stats.json"), new Character212Checks.SyntheticCommitter())
+            { CareerStatisticsEnabled = true };
+        foreach (string name in new[] { "Alpha", "Bravo", "Charlie", "Delta" })
+            Create(store, name.ToLowerInvariant(), name);
+        store.ApplyStatistics("alpha", 1, "first", new(0, new() { [89] = 1, [14] = 1, [16] = 8, [17] = 2 }));
+        store.ApplyStatistics("bravo", 2, "second", new(1, new() { [89] = 1, [14] = 2, [16] = 16 }));
+        store.ApplyStatistics("charlie", 3, "third", new(2, new() { [89] = 1, [14] = 12501, [16] = 100000 }));
+        store.ApplyStatistics("delta", 4, "fourth", new(3, new() { [89] = 1 }));
+        using var page = new PercentilePage(store);
+        page.Ready(4);
+        foreach (int family in new[] { 0, 1 })
+            Check(page.Fields(family)["stat32"] == (1250, 33), "1/8, equal fractions and suicides");
+        // 12501/100000 and 1/8 have the same wire value. Only the former beats 2/16.
+        store.ApplyStatistics("alpha", 1, "another", new(4, new() { [14] = 12500, [16] = 99992 }));
+        Check(page.Fields()["stat32"] == (1250, 66), "Rank before truncation, excluding stale self");
+        Check(!store.ReadCharacter("alpha", 1).CareerStatistics.ContainsKey(32) &&
+            store.ApplyStatistics("alpha", 1, "bad", new(0, new() { [32] = 123 })).Result != MagNetResult.Success,
+            "Ratio must never be persisted");
+
+        int Ratio(long kills, long deaths)
+        {
+            var character = new StoredCharacter { Career = new CareerTotals() };
+            var mode = character.Career.Modes[0] = new();
+            if (kills > 0) mode[14] = kills;
+            if (deaths > 0) mode[16] = deaths;
+            return (int)XElement.Parse(MagCareerEndpoint.Render(character, new Dictionary<byte, string> { [32] = "ratio" }))
+                .Descendants("stat").Single();
+        }
+        Check(Ratio(0, 0) == 0 && Ratio(5, 0) == 50000 && Ratio(0, 1) == 0 && Ratio(2, 3) == 6666 &&
+            Ratio(long.MaxValue, 1) == int.MaxValue && Ratio(long.MaxValue - 1, long.MaxValue) == 9999,
+            "Zero deaths, fixed point or overflow");
+    });
+
+    public static void KillDeathPrecision() => WithPostgres("kill death precision", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        foreach (string name in new[] { "Alpha", "Bravo", "Charlie", "Delta", "Echo" })
+            Create(store, name.ToLowerInvariant(), name);
+        // The first two fractions differ by one in their cross products.
+        Sql(connection, """
+            INSERT INTO mag.career_totals(character_id,totals) VALUES
+              (1,'{"modes":{"0":{"89":1,"14":9223372036854775806,"16":9223372036854775807}}}'),
+              (2,'{"modes":{"1":{"89":1,"14":9223372036854775805,"16":9223372036854775806}}}'),
+              (3,'{"modes":{"2":{"89":1,"14":1}}}'),
+              (4,'{"modes":{"3":{"89":1}}}'),
+              (5,'{"modes":{"4":{"89":1,"14":1,"16":9223372036854775807}}}');
+            """);
+        using var page = new PercentilePage(store);
+        page.Ready(5);
+        Check(page.Fields()["stat32"] == (9999, 75), "Rank before counter saturation or floating point conversion");
+        Sql(connection, """
+            UPDATE mag.career_totals SET totals='{"modes":{"0":{"89":1,"14":1,"16":9223372036854775806}}}'
+              WHERE character_id=1;
+            """);
+        Check(page.Fields(1)["stat32"] == (0, 50), "A positive ratio below wire precision still outranks two peers");
+    });
+
     public static void PercentileBoundaries() => WithDirectory(directory =>
     {
         var store = new LocalCharacterStore(Path.Combine(directory, "stats.json"), new Character212Checks.SyntheticCommitter())
@@ -113,7 +176,7 @@ internal static partial class LeadershipProgressionChecks
         using var empty = new PercentilePage(store);
         empty.Ready(0);
         store.ApplyStatistics("alpha", 1, "first", new(0, new() { [89] = 1, [14] = 1, [16] = 4, [19] = 2 },
-            new() { [5] = new[] { 1, 3, 1 } }));
+            new() { [5] = new[] { 1, 3, 1 }, [6] = new[] { 0, 1, 2 }, [7] = new[] { 0, 0, 1 } }));
         Check(empty.Read()["stat14"] == 0, "Empty population");
         using (var lone = new PercentilePage(store))
         {
@@ -136,13 +199,15 @@ internal static partial class LeadershipProgressionChecks
         using var page = new PercentilePage(store);
         page.Ready(4);
         var ranks = page.Read();
+        var weapons = page.Fields(2);
         Check(ranks["stat14"] == 0 && ranks["stat16"] == 99 && ranks["stat19"] == 33 && ranks["stat89"] == 0 &&
-            ranks["stat32"] == 0 && ranks["one"] == 0 && page.Read(2)["item5.3"] == 33, "Ties, floor or direction");
+            ranks["stat32"] == 0 && ranks["one"] == 0 && weapons["item5.3"] == (3333, 33) &&
+            weapons["item6.3"] == (10000, 99) && weapons["item7.3"] == (0, 0), "Ties, floor, accuracy or direction");
         // Fresh totals must never outrank the same player's stale sample.
         store.ApplyStatistics("alpha", 1, "another", new(4, new() { [14] = 2, [19] = 1, [28] = 1 },
             new() { [5] = new[] { 0, 7, 0 } }));
         ranks = page.Read();
-        Check(ranks["stat14"] == 66 && ranks["stat19"] == 33 && ranks["stat28"] == 99 &&
+        Check(ranks["stat14"] == 66 && ranks["stat19"] == 33 && ranks["stat28"] == 99 && ranks["stat32"] == 66 &&
             page.Read(3)["item5.3"] == 33, "Changed totals or stale self exclusion");
     });
 
@@ -268,7 +333,7 @@ internal static partial class LeadershipProgressionChecks
         store.CareerStatisticsEnabled = true;
         Create(store, "alpha", "Alpha");
         store.ApplyStatistics("alpha", 1, "first", new(0, new() { [14] = 4, [89] = 1 }));
-        // 90 character fields and 113 weapon triples plus accuracy.
+        // 90 character counters, the derived ratio and 113 weapon triples plus accuracy.
         Sql(connection, """
             INSERT INTO mag.characters(id,account,name,faction,head_id,voice_id,universe_id,np_id,experience)
               SELECT i,'user'||i,'User'||i,0,0,0,26,decode(repeat('00',36),'hex'),i FROM generate_series(2,12000) i;
@@ -303,7 +368,10 @@ internal static partial class LeadershipProgressionChecks
         long refresh = timer.ElapsedMilliseconds;
         timer.Restart();
         for (int i = 0; i < 10; i++)
-            Check(page.Read()["stat14"] == 49 && page.Read(7)["item5.3"] == 0, "100k strict percentile");
+        {
+            var ranks = page.Read();
+            Check(ranks["stat14"] == 49 && ranks["stat32"] == 49 && page.Read(7)["item5.3"] == 0, "100k strict percentile");
+        }
         Console.WriteLine($"Percentiles 100000 characters, startup and refresh {refresh} ms, 20 pages {timer.ElapsedMilliseconds} ms");
     });
 }

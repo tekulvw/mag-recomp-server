@@ -195,7 +195,7 @@ internal static class CareerStatisticsChecks
                         throw new Exception($"Career percentile for {name}, expected {expected}");
                 }
                 if (rows.Count != 4 || (family < 2 ? rows["A"] != "4" || rows["B"] != "2" || rows["C"] != "0" || rows["D"] != "0"
-                    : rows["One"] != "2" || rows["Two"] != "8" || rows["Three"] != "4" || rows["Four"] != "50"))
+                    : rows["One"] != "2" || rows["Two"] != "8" || rows["Three"] != "4" || rows["Four"] != "5000"))
                     throw new Exception("Career download");
             }
             if (!(await http.GetByteArrayAsync(award)).SequenceEqual(new byte[] { 1 })) throw new Exception("Awards route");

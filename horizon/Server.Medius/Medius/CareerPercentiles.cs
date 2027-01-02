@@ -8,19 +8,31 @@ using Npgsql;
 
 namespace Server.Medius
 {
+    internal readonly record struct KillDeathRatio(long Kills, long Deaths) : IComparable<KillDeathRatio>
+    {
+        // A missing sample (the default struct) is 0/1. Both products of
+        // nonnegative Int64 totals and the scaled numerator fit in Int128.
+        long Denominator => Math.Max(1, Deaths);
+        public int WireValue => (int)Int128.Min(int.MaxValue, (Int128)Kills * 10000 / Denominator);
+        public int CompareTo(KillDeathRatio other) =>
+            ((Int128)Kills * other.Denominator).CompareTo((Int128)other.Kills * Denominator);
+    }
+
+    internal readonly record struct CareerField(string Name, int Value, KillDeathRatio? Ratio = null);
+
     // A request compares today's value to the last complete population, minus
     // the same character's old value. Keep only the 99 possible cutoffs and
     // a byte per member per populated column, not character documents.
     internal sealed class CareerPercentiles
     {
-        sealed class Column
+        sealed class Column<T> where T : struct, IComparable<T>
         {
-            readonly int[] _all = new int[99];
-            readonly int[] _before = new int[99];
-            readonly int[] _after = new int[99];
+            readonly T[] _all = new T[99];
+            readonly T[] _before = new T[99];
+            readonly T[] _after = new T[99];
             readonly byte[] _rank;
 
-            public Column(List<int[]> values, int[] sorted)
+            public Column(List<T[]> values, T[] sorted)
             {
                 // Missing values (including unused weapons) are zero.
                 int count = sorted.Length;
@@ -45,24 +57,24 @@ namespace Server.Medius
                 _rank = new byte[count];
                 for (int i = 0; i < copied; i++)
                 {
-                    int value = values[i / BlockSize][i % BlockSize];
-                    if (value > 0) _rank[i] = (byte)LowerBound(_before, value);
+                    T value = values[i / BlockSize][i % BlockSize];
+                    if (value.CompareTo(default) > 0) _rank[i] = (byte)LowerBound(_before, value);
                 }
             }
 
-            static int LowerBound(int[] cutoffs, int value)
+            static int LowerBound(T[] cutoffs, T value)
             {
                 int low = 0, high = cutoffs.Length;
                 while (low < high)
                 {
                     int mid = (low + high) / 2;
-                    if (cutoffs[mid] < value) low = mid + 1;
+                    if (cutoffs[mid].CompareTo(value) < 0) low = mid + 1;
                     else high = mid;
                 }
                 return low;
             }
 
-            public int Compare(int row, int value)
+            public int Compare(int row, T value)
             {
                 if (row < 0) return LowerBound(_all, value);
                 // Removing self shifts exactly the cutoffs at or above the
@@ -72,16 +84,20 @@ namespace Server.Medius
         }
 
         readonly Dictionary<uint, int> _rows;
-        readonly Dictionary<string, Column> _columns = new();
+        readonly Dictionary<string, Column<int>> _columns = new();
+        Column<KillDeathRatio> _ratios;
         public int Count => _rows.Count;
 
-        public int Compare(uint id, string name, int value)
+        public int Compare(uint id, CareerField field)
         {
-            if (value == 0 || Count == 0) return 0;
+            if (Count == 0) return 0;
             int row = _rows.GetValueOrDefault(id, -1);
             if (Count == 1 && row >= 0) return 0;
             // An omitted column was zero for everyone at refresh time.
-            return _columns.TryGetValue(name, out var column) ? column.Compare(row, value) : 99;
+            if (field.Ratio is { } ratio)
+                return ratio.Kills == 0 ? 0 : _ratios?.Compare(row, ratio) ?? 99;
+            if (field.Value == 0) return 0;
+            return _columns.TryGetValue(field.Name, out var column) ? column.Compare(row, field.Value) : 99;
         }
 
         CareerPercentiles(Dictionary<uint, int> rows) => _rows = rows;
@@ -97,20 +113,30 @@ namespace Server.Medius
             const int PopulationLimit = 131072;
             readonly Dictionary<uint, int> _rows = new();
             readonly Dictionary<string, List<int[]>> _values = new();
+            readonly List<KillDeathRatio[]> _ratios = new();
+            // The two Int64 counters cost four Int32 cells per character.
+            int Width => _values.Count + (_ratios.Count == 0 ? 0 : 4);
 
-            public void Add(uint id, IEnumerable<(string Name, int Value)> fields)
+            public void Add(uint id, IEnumerable<CareerField> fields)
             {
                 int row = _rows.Count;
                 int blocks = row / BlockSize + 1;
                 int maxColumns = CellLimit / (blocks * BlockSize);
-                if (row == PopulationLimit || _values.Count > maxColumns) throw new CapacityException();
+                if (row == PopulationLimit || Width > maxColumns) throw new CapacityException();
                 _rows.Add(id, row);
-                foreach (var (name, value) in fields)
+                foreach (var (name, value, ratio) in fields)
                 {
+                    if (ratio is { Kills: > 0 } sample)
+                    {
+                        if (_ratios.Count == 0 && Width + 4 > maxColumns) throw new CapacityException();
+                        while (_ratios.Count < blocks) _ratios.Add(new KillDeathRatio[BlockSize]);
+                        _ratios[blocks - 1][row % BlockSize] = sample;
+                        continue;
+                    }
                     if (value == 0) continue;
                     if (!_values.TryGetValue(name, out var values))
                     {
-                        if (_values.Count == maxColumns) throw new CapacityException();
+                        if (Width == maxColumns) throw new CapacityException();
                         _values.Add(name, values = new());
                     }
                     while (values.Count < blocks) values.Add(new int[BlockSize]);
@@ -125,8 +151,10 @@ namespace Server.Medius
                 foreach (var (name, values) in _values)
                 {
                     cancel.ThrowIfCancellationRequested();
-                    snapshot._columns.Add(name, new Column(values, sorted));
+                    snapshot._columns.Add(name, new Column<int>(values, sorted));
                 }
+                if (_ratios.Count != 0)
+                    snapshot._ratios = new Column<KillDeathRatio>(_ratios, new KillDeathRatio[_rows.Count]);
                 cancel.ThrowIfCancellationRequested();
                 return snapshot;
             }

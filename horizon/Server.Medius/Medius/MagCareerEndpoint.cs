@@ -179,10 +179,10 @@ namespace Server.Medius
 
         static int Display(long value) => (int)Math.Min(int.MaxValue, value);
 
-        static string Xml(uint id, IEnumerable<(string Name, int Value)> fields, CareerPercentiles percentiles) =>
+        static string Xml(uint id, IEnumerable<CareerField> fields, CareerPercentiles percentiles) =>
             new XElement("xml", new XElement("stats", fields.Select(field => new XElement("stat",
                 new XAttribute("name", field.Name),
-                new XAttribute("percentile", percentiles?.Compare(id, field.Name, field.Value) ?? 0),
+                new XAttribute("percentile", percentiles?.Compare(id, field) ?? 0),
                 field.Value)))).ToString(SaveOptions.DisableFormatting);
 
         static Dictionary<byte, long> Totals(StoredCharacter character)
@@ -192,8 +192,18 @@ namespace Server.Medius
             return totals;
         }
 
-        static IEnumerable<(string, int)> Characters(Dictionary<byte, long> totals, IReadOnlyDictionary<byte, string> labels) =>
-            labels.Select(p => (p.Value, Display(totals.GetValueOrDefault(p.Key))));
+        static IEnumerable<CareerField> Characters(Dictionary<byte, long> totals, IReadOnlyDictionary<byte, string> labels)
+        {
+            foreach (var (id, name) in labels)
+            {
+                if (id == 32)
+                {
+                    var ratio = new KillDeathRatio(totals.GetValueOrDefault((byte)14), totals.GetValueOrDefault((byte)16));
+                    yield return new(name, ratio.WireValue, ratio);
+                }
+                else yield return new(name, Display(totals.GetValueOrDefault(id)));
+            }
+        }
 
         public static string Render(StoredCharacter character, IReadOnlyDictionary<byte, string> labels, string[] extras = null) =>
             Render(character, labels, extras, null);
@@ -201,16 +211,17 @@ namespace Server.Medius
         static string Render(StoredCharacter character, IReadOnlyDictionary<byte, string> labels, string[] extras,
             CareerPercentiles percentiles) =>
             Xml(character.Id, Characters(Totals(character), labels)
-                .Concat((extras ?? Array.Empty<string>()).Select(label => (label, 0))), percentiles);
+                .Concat((extras ?? Array.Empty<string>()).Select(label => new CareerField(label, 0))), percentiles);
 
-        IEnumerable<(string, int)> Weapons(StoredCharacter character)
+        IEnumerable<CareerField> Weapons(StoredCharacter character)
         {
             foreach (var weapon in _labels.Weapons)
             {
                 long[] row = weapon.Item is ushort item ? character.Career?.Weapons.GetValueOrDefault(item) : null;
-                for (int i = 0; i < 3; i++) yield return (weapon.Names[i], Display(row?[i] ?? 0));
-                int accuracy = row == null || row[1] == 0 ? 0 : (int)Math.Min(100m, 100m * row[2] / row[1]);
-                yield return (weapon.Names[3], accuracy);
+                for (int i = 0; i < 3; i++) yield return new(weapon.Names[i], Display(row?[i] ?? 0));
+                // The 2.12 percentage formatter multiplies the fraction by 100.
+                int accuracy = row == null || row[1] == 0 ? 0 : (int)Int128.Min(10000, (Int128)10000 * row[2] / row[1]);
+                yield return new(weapon.Names[3], accuracy);
             }
         }
 
