@@ -493,14 +493,7 @@ impl<W: Write> Engine<W> {
         let generation = living_generation(actor).ok_or("static_resupply_character_ineligible")?;
         if provider.percent_refresh_rate == 0.0
             && equipped_grenades(actor, self).iter().all(Option::is_none)
-            && !self
-                .infantry_rockets
-                .as_deref()
-                .is_some_and(|catalog| infantry_rocket_runtime::State::can_resupply(actor, catalog))
-            && !self
-                .guided_launchers
-                .as_deref()
-                .is_some_and(|c| infantry_rocket_runtime::State::can_resupply_guided(actor, c))
+            && self.equipped_launcher(actor).is_err()
             && !self
                 .underbarrel_launchers
                 .as_deref()
@@ -559,14 +552,7 @@ impl<W: Write> Engine<W> {
             }
             let generation = living_generation(actor);
             let frags = equipped_grenades(actor, self);
-            let launcher = self
-                .infantry_rockets
-                .as_deref()
-                .filter(|catalog| infantry_rocket_runtime::State::can_resupply(actor, catalog));
-            let guided = self
-                .guided_launchers
-                .as_deref()
-                .filter(|c| infantry_rocket_runtime::State::can_resupply_guided(actor, c));
+            let launcher = self.equipped_launcher(actor).ok();
             let underbarrel = self.underbarrel_launchers.as_deref().filter(|catalog| {
                 infantry_rocket_runtime::State::can_resupply_underbarrel(actor, catalog)
             });
@@ -591,7 +577,6 @@ impl<W: Write> Engine<W> {
                     && frags.iter().all(Option::is_none)
                     && launcher.is_none()
                     && underbarrel.is_none()
-                    && guided.is_none()
                 {
                     changed = true;
                     audit.push(json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"cancel"}));
@@ -626,16 +611,9 @@ impl<W: Write> Engine<W> {
                 let after: [u8; 2] =
                     std::array::from_fn(|gear| frags[gear].map_or(remaining[gear], |(_, cap)| cap));
                 if launcher_state.is_none()
-                    && let Some(catalog) = launcher
+                    && let Some(launcher) = launcher
                 {
-                    launcher_state = infantry_rocket_runtime::State::refill_for(actor, catalog)?;
-                }
-                if let Some(catalog) = guided {
-                    launcher_state = infantry_rocket_runtime::State::refill_guided_for(
-                        actor,
-                        catalog,
-                        launcher_state,
-                    )?;
+                    launcher_state = infantry_rocket_runtime::State::refill_for(actor, launcher);
                 }
                 if let Some(catalog) = underbarrel {
                     launcher_state = infantry_rocket_runtime::State::refill_underbarrel_for(

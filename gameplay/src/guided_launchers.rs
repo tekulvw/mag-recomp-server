@@ -4,7 +4,7 @@
 //! 2.12 rules (`acquisition: supply_depot`, the 2.12 engine) sell them in the
 //! Supply Depot: 2.12 skills grant no equipment, and Horizon checks a kit's
 //! items against the character's Depot ownership bits before the kit reaches
-//! gameplay, so the equipped launcher and sight are the ownership evidence.
+//! gameplay, so the equipped weapon is the ownership evidence.
 use crate::{
     guided_launcher_motion::Steering,
     hospital_rockets::ammo_crc32,
@@ -346,6 +346,12 @@ impl Catalog {
         catalog
     }
 
+    pub(crate) fn sight_for(&self, faction: u8) -> Option<u16> {
+        self.variants
+            .get(usize::from(faction))
+            .map(|v| v.stock_sight_item_id)
+    }
+
     pub fn variant(&self, faction: u8, item: u16) -> Option<&Variant> {
         self.variants
             .get(usize::from(faction))
@@ -401,12 +407,6 @@ impl Catalog {
             acquisition: acquisition.ok_or("guided_launcher_source_mismatch")?,
         })
     }
-}
-pub(crate) fn equipped<'a>(actor: &crate::Active, catalog: &'a Catalog) -> Option<&'a Variant> {
-    let kit = actor.equipped_loadout()?;
-    let slots = &kit.current_inventory()?.slots;
-    let v = catalog.variant(actor.reservation.character.faction, slots[3]?)?;
-    (slots[21] == Some(v.stock_sight_item_id)).then_some(v)
 }
 /// Whether the actor may use the catalog's launchers: v1.0 needs owned Skill
 /// 25; a 2.12 Supply Depot launcher in an accepted kit is owned.

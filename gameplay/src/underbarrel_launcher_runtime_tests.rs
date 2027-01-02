@@ -278,7 +278,7 @@ fn underbarrel_ammo_is_independent_of_rockets_and_refills_merge_atomically() {
     launch(&mut engine, 17, 0, 508, 2500);
     assert_eq!(rounds(&engine), 0);
     let actor = engine.active.as_ref().unwrap();
-    let rocket = State::refill_for(actor, engine.infantry_rockets.as_deref().unwrap()).unwrap();
+    let rocket = State::refill_for(actor, engine.equipped_launcher(actor).unwrap());
     let combined = State::refill_underbarrel_for(
         actor,
         engine.underbarrel_launchers.as_deref().unwrap(),

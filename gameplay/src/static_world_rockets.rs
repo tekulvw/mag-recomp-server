@@ -104,11 +104,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// The detailed refusal for a gear-3 item without a launcher row.
-    pub(super) fn unqualified_launcher(&self, actor: &Active) -> &'static str {
-        let item = actor.equipped_loadout().and_then(|kit| {
-            kit.current_inventory()
-                .and_then(|inventory| inventory.slots[usize::from(infantry_rockets::GEAR_SLOT)])
-        });
+    pub(super) fn unqualified_launcher(&self, item: Option<u16>) -> &'static str {
         match item {
             None => "infantry_rocket_gear_empty",
             Some(id) if infantry_rockets::is_guided_launcher(&self.item_catalog, id) => {

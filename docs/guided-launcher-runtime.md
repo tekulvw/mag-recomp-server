@@ -11,7 +11,7 @@ The companion projector documentation describes the external inputs.
 
 For 2.12 use the [Supply Depot projector](native-projectors.md#212-guided-launchers-supply-depot)
 and the [per-mode configuration](underbarrel-launcher-runtime.md#retail-212-configuration).
-Gear 3 uses the guided weapon with its matching sight. Protocol 1793 maps
+Protocol 1793 maps
 `0222` to the launch and `023d` to the lock warning. Sabotage and
 Escalation support unlocked shots. Interdiction also tracks the current
 APC pose. At zero rounds the server admits a shot and logs
@@ -20,9 +20,26 @@ or without a supply catalog. Rifle exchanges never replace gear 3.
 The allowance stays at zero until a pulse or a new life. Authored refire
 and client reload timing still apply.
 
-The launch path reuses authenticated current living on-foot ownership, gear 3,
-required sight slot 21, owned Skill 25 (v1.0 rules; 2.12 `acquisition: supply_depot` rules
-need no skill, since Horizon admits only kits whose items the character owns), internal `0x0210` bytes, four common projectile slots,
+### Gear 3 and sight slot 21
+
+On 1793 with guided rules enabled the current gear-3 weapon selects the launcher, ammunition and
+guidance. The Armory can save a change to gear 3 independently of slot 21.
+The native edit setter (2.12 engine 0x4a70bc) writes one slot, the commit
+path (0x623e7c) copies all 22, and the lock update (0x655618) checks the
+weapon's lock flag. We therefore allow an empty sight or either installed
+launcher catalog's sight for the character's faction. A different item
+causes `infantry_rocket_sight_unqualified`. The denied launch record names
+the item IDs in `decoded.gear` and `decoded.sight`. The same equipment check
+applies at static supply and after exchanging a rifle. This leaves the
+saved inventory, starter kits, bot kits and catalog checks unchanged.
+Without guided rules, stock fire retains its gear-only check.
+
+Horizon checks ownership when saving a kit. The 2.12 Supply Depot rules
+need no skill. On 1740 the guided launcher still requires its exact sight
+and Skill 25. Stock fire on 1740 still checks the weapon alone.
+
+The launch path reuses authenticated current living on-foot ownership,
+internal `0x0210` bytes, four common projectile slots,
 refire fencing, duplicate detection, source collision and existing typed blast
 receivers. Three guided rounds have their own current-life budget, independent
 of stock and underbarrel reserves. Static resupply refills that same budget.

@@ -312,12 +312,8 @@ fn infantry_rocket_authenticated_launch_retries_budget_refill_and_refire() {
     );
     assert_eq!(launches[4]["decoded"]["rounds_over_budget"], true);
 
-    let refill = State::refill_for(
-        engine.active.as_ref().unwrap(),
-        engine.infantry_rockets.as_deref().unwrap(),
-    )
-    .unwrap()
-    .unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    let refill = State::refill_for(actor, engine.equipped_launcher(actor).unwrap()).unwrap();
     engine.active.as_mut().unwrap().infantry_rocket_state = refill;
     assert_eq!(rounds(&engine), 4);
     assert!(state(&engine).occupies(1));

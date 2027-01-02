@@ -2413,12 +2413,12 @@ impl<W: Write> Engine<W> {
         let guided = matches!(wire, 0x0222 | 0x023d)
             && self.depot_locks()
             && (wire == 0x023d
-                || self
-                    .reservation_actor(reservation_id)
-                    .zip(self.guided_launchers.as_deref())
-                    .is_some_and(|(actor, catalog)| {
-                        guided_launchers::equipped(actor, catalog).is_some()
-                    }));
+                || self.reservation_actor(reservation_id).is_some_and(|actor| {
+                    matches!(
+                        self.equipped_launcher(actor),
+                        Ok(infantry_rocket_runtime::EquippedLauncher::Guided(_))
+                    )
+                }));
         match dialect.inbound_with_guidance(&bytes, guided) {
             Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
                 // NAKs and correction acknowledgements name 2.12 sequences.

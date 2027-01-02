@@ -536,6 +536,22 @@ fn a_registry_sabotage_profile_rocket_damages_by_its_own_friendly_fire_rule() {
     );
 }
 
+fn apc_scene(map_name: &str, x: f32, wall: bool) -> CollisionWorld {
+    let z = if wall { 6. } else { -50. };
+    let x = f64::from(x);
+    CollisionWorld::from_bytes(
+        &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
+            "coordinate_space":"world","metadata":{"map_name":map_name,
+            "build":"synthetic","coverage":"provisional","provenance":["synthetic"],
+            "unknowns":["Not a game map"]},"instances":[{"id":"wall",
+            "vertices_xyz":[[x - 20.,-5.,z],[x + 20.,-5.,z],[x + 20.,30.,z],[x - 20.,30.,z]],
+            "triangles":[[0,1,2],[0,2,3]]}]}))
+        .unwrap(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
 /// Interdiction's APCs stop a rocket at the hull and take its vehicle damage;
 /// a wall in front of one takes the hit instead.
 #[test]
@@ -558,24 +574,10 @@ fn a_rocket_damages_an_interdiction_apc_unless_a_wall_covers_it() {
             player_tracking::PositionOrigin::ServerSpawn,
             900,
         );
-        let z = if wall { 6. } else { -50. };
-        let x = f64::from(x);
-        engine.collision_world = Some(
-            CollisionWorld::from_bytes(
-                &serde_json::to_vec(&json!({"format":"mag_collision_world","schema_version":1,
-                    "coordinate_space":"world","metadata":{"map_name":engine.map_name(),
-                    "build":"synthetic","coverage":"provisional","provenance":["synthetic"],
-                    "unknowns":["Not a game map"]},"instances":[{"id":"wall",
-                    "vertices_xyz":[[x - 20.,-5.,z],[x + 20.,-5.,z],[x + 20.,30.,z],[x - 20.,30.,z]],
-                    "triangles":[[0,1,2],[0,2,3]]}]}))
-                .unwrap(),
-                Default::default(),
-            )
-            .unwrap(),
-        );
+        engine.collision_world = Some(apc_scene(engine.map_name(), x, wall));
         let before = apc(&engine, 1 - team).health_quarter_points;
         // Half a turn about Y: along -Z, towards the APC at z = 0.
-        fire_from(&mut engine, [x as f32, 2., 28.], [0., 1., 0., 0.], 1, 1000);
+        fire_from(&mut engine, [x, 2., 28.], [0., 1., 0., 0.], 1, 1000);
         assert_eq!(denials(&engine), Vec::<String>::new());
         fly(&mut engine, 1000);
         let terminal = &records(&engine, "infantry_rocket_terminal")[0];
@@ -646,21 +648,28 @@ fn v212_static_launcher_hits_credit_the_shooter_once() {
 }
 
 #[test]
-fn v212_interdiction_guided_launcher_keeps_steering_toward_the_apc() {
+fn launcher_sight_1793_interdiction_guided_with_stock_sight_tracks_and_damages_apc() {
     use crate::escalation_engine_tests::{
         World,
-        interdiction_ground::{SIDES, started},
+        interdiction_ground::{SIDES, apc, started},
     };
     let files = World::new();
     let mut engine = started(&files);
     depot_launchers(&mut engine);
-    let team = usize::from(engine.active.as_ref().unwrap().team());
+    engine.infantry_rockets = Some(Arc::new(catalog()));
+    let actor = engine.active.as_mut().unwrap();
+    let team = usize::from(actor.team());
+    let stock = variant(actor.reservation.character.faction);
+    let kit = actor.spawned_loadout.as_mut().unwrap();
+    kit.inventories[usize::from(kit.handle.inventory_index)].slots[21] =
+        Some(stock.stock_sight_item_id);
+    let before = apc(&engine, 1 - team).health_quarter_points;
     let (index, x) = SIDES[1 - team];
     let target = 0x0180_0000 | u32::from(index);
-    engine.collision_world = Some(arena(engine.map_name(), None));
+    engine.collision_world = Some(apc_scene(engine.map_name(), x, false));
     fire_equipped(
         &mut engine,
-        [x + 2., 5., 28.],
+        [x + 0.5, 2., 28.],
         [0., 1., 0., 0.],
         1,
         1000,
@@ -678,6 +687,14 @@ fn v212_interdiction_guided_launcher_keeps_steering_toward_the_apc() {
     };
     assert!(!motion.lost());
     assert!(motion.heading()[0] < 0.);
+    fly(&mut engine, 1120);
+    let terminals = records(&engine, "infantry_rocket_terminal");
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(terminals[0]["terminal"], "contact", "{terminals:?}");
+    assert!(
+        apc(&engine, 1 - team).health_quarter_points < before,
+        "{terminals:?}"
+    );
 }
 
 fn spent_depot() -> Engine<Vec<u8>> {
@@ -811,6 +828,10 @@ fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
     let mut engine = spent_depot();
     let (supply, request) = human_static_resupply::tests::sabotage_supply_at(LAUNCH);
     engine.profile_static_resupply = Some(supply);
+    // A rifle exchange keeps gear 3 and its stale sight in the single inventory.
+    let actor = engine.active.as_mut().unwrap();
+    actor.spawned_loadout.as_mut().unwrap().inventories[0].slots[21] =
+        Some(variant(actor.reservation.character.faction).stock_sight_item_id);
     swap_back(&mut engine);
     fire_equipped(
         &mut engine,

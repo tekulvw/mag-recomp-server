@@ -156,13 +156,8 @@ fn guided_unlocked_sentinel_uses_dumb_and_finite_refire_budget_without_lock_gate
     let state = &e.active.as_ref().unwrap().infantry_rocket_state;
     assert!(state.occupies(3));
     assert_eq!(state.guided_budget.unwrap().rounds.remaining(), 0);
-    let candidate = State::refill_guided_for(
-        e.active.as_ref().unwrap(),
-        e.guided_launchers.as_deref().unwrap(),
-        None,
-    )
-    .unwrap()
-    .unwrap();
+    let actor = e.active.as_ref().unwrap();
+    let candidate = State::refill_for(actor, e.equipped_launcher(actor).unwrap()).unwrap();
     assert_eq!(candidate.guided_budget.unwrap().rounds.remaining(), 3);
 }
 #[test]
@@ -283,7 +278,7 @@ fn guided_all_factions_require_owned_skill_and_matching_sight_without_stock_rule
     }
 }
 #[test]
-fn guided_v212_supply_depot_launchers_need_no_skill_but_the_matching_sight() {
+fn guided_depot_rules_without_1793_still_require_the_matching_sight() {
     for faction in 0..3 {
         let mut e = fixture();
         let item = (u16::from(faction) + 1) * 1024 + 75;
@@ -320,9 +315,9 @@ fn guided_v212_supply_depot_launchers_need_no_skill_but_the_matching_sight() {
             .slots[21] = Some(v.stock_sight_item_id);
         dispatch(&mut e, &w, 1001).unwrap();
         assert!(e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
-        assert!(State::can_resupply_guided(
-            e.active.as_ref().unwrap(),
-            e.guided_launchers.as_ref().unwrap()
+        assert!(matches!(
+            e.equipped_launcher(e.active.as_ref().unwrap()),
+            Ok(EquippedLauncher::Guided(_))
         ));
     }
 }
@@ -1134,4 +1129,97 @@ fn guided_1793_acquisition_critical_gun_does_not_credit_reused_index() {
             if reuse { 0x0380_0001 } else { 0x0380_0000 }
         );
     }
+}
+
+fn sight_kit(e: &mut Engine<Vec<u8>>, faction: u8, gear: u16, sight: Option<u16>) {
+    let actor = e.active.as_mut().unwrap();
+    actor.reservation.character.faction = faction;
+    actor.reservation.character.skills = Some([0; 5]);
+    let kit = actor.spawned_loadout.as_mut().unwrap();
+    let slots = &mut kit.inventories[usize::from(kit.handle.inventory_index)].slots;
+    slots[3] = Some(gear);
+    slots[21] = sight;
+}
+
+#[test]
+fn launcher_sight_1793_weapon_selects_motion_with_either_sight_or_none() {
+    let stock = infantry_rockets::tests::synthetic_catalog();
+    for (guided, dumb) in synthetic_variants().into_iter().zip(stock.variants()) {
+        for sight in [
+            Some(dumb.stock_sight_item_id),
+            Some(guided.stock_sight_item_id),
+            None,
+        ] {
+            for gear in [guided.item_id, dumb.item_id] {
+                let mut e = turret_fixture("emplacement,turret", false);
+                sight_kit(&mut e, guided.faction, gear, sight);
+                let tracking = gear == guided.item_id;
+                let flight = fire_1793(&mut e, if tracking { 0x0e80_000b } else { u32::MAX });
+                assert_eq!(flight.source.item, gear);
+                assert_eq!(flight.guided_target.is_some(), tracking);
+                assert_eq!(matches!(flight.motion, FlightMotion::Guided(_)), tracking);
+                let state = &e.active.as_ref().unwrap().infantry_rocket_state;
+                assert_eq!(state.guided_budget.is_some(), tracking);
+                assert_eq!(state.budget.is_some(), !tracking);
+                let actor = e.active.as_ref().unwrap();
+                let refill = State::refill_for(actor, e.equipped_launcher(actor).unwrap()).unwrap();
+                let budget = refill.guided_budget.or(refill.budget).unwrap();
+                assert_eq!(budget.item, gear);
+                assert_eq!(budget.rounds.remaining(), if tracking { 3 } else { 4 });
+            }
+        }
+    }
+}
+
+#[test]
+fn launcher_sight_1793_denial_names_both_items_and_spends_nothing() {
+    let stock = infantry_rockets::tests::synthetic_catalog();
+    let guided = synthetic_variants();
+    for gear in [stock.variants()[0].item_id, guided[0].item_id] {
+        for sight in [
+            stock.variants()[1].stock_sight_item_id,
+            guided[2].stock_sight_item_id,
+            gear,
+        ] {
+            let mut e = turret_fixture("emplacement,turret", false);
+            sight_kit(&mut e, 0, gear, Some(sight));
+            let mut w = wire(&e, 0, u32::MAX);
+            w[..2].copy_from_slice(&0x0222u16.to_be_bytes());
+            let bytes = inbound_1793(&mut e, &w);
+            dispatch(&mut e, &bytes, 1000).unwrap();
+            let row = tests::audit(&e, "event").pop().unwrap();
+            assert_eq!(row["gameplay_denial"], "infantry_rocket_sight_unqualified");
+            assert_eq!(row["decoded"]["reason"], row["gameplay_denial"]);
+            assert_eq!(row["decoded"]["gear"], gear);
+            assert_eq!(row["decoded"]["sight"], sight);
+            assert_eq!(row["decoded"]["released_projectile_slot"], 0);
+            let state = &e.active.as_ref().unwrap().infantry_rocket_state;
+            assert!(!state.occupies(0));
+            assert!(state.budget.is_none() && state.guided_budget.is_none());
+        }
+    }
+}
+
+#[test]
+fn launcher_sight_keeps_1740_rules_and_does_not_grant_an_unconfigured_weapon() {
+    let stock = infantry_rockets::tests::synthetic_catalog().variants()[0];
+    let guided = synthetic_variants()[0];
+    let mut e = fixture();
+    sight_kit(&mut e, 0, guided.item_id, Some(stock.stock_sight_item_id));
+    e.active.as_mut().unwrap().reservation.character.skills = Some([1 << 25, 0, 0, 0, 0]);
+    let w = wire(&e, 0, u32::MAX);
+    dispatch(&mut e, &w, 1000).unwrap();
+    assert!(!e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+    sight_kit(&mut e, 0, stock.item_id, Some(123));
+    tests::launch(&mut e, 1, 64, 1100);
+
+    let mut e = turret_fixture("emplacement,turret", false);
+    e.guided_launchers = None;
+    sight_kit(&mut e, 0, guided.item_id, Some(stock.stock_sight_item_id));
+    let w = wire(&e, 0, u32::MAX);
+    dispatch(&mut e, &w, 1000).unwrap();
+    assert!(!e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+    // Stock-only profiles retain the previous gear-only admission rule.
+    sight_kit(&mut e, 0, stock.item_id, Some(guided.stock_sight_item_id));
+    tests::launch(&mut e, 1, 64, 1100);
 }

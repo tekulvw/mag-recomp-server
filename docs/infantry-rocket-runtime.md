@@ -25,6 +25,8 @@ native client presentation or a completed live-match test.
 ## Launch and ammunition
 
 Authenticated retail `0210` requests select the current equipped gear-3 item.
+On 1793 the [launcher sight rules](guided-launcher-runtime.md#gear-3-and-sight-slot-21)
+also apply to stock weapons. Equipping a guided sight leaves stock flight straight.
 The owner must be alive, entered, initialized, on foot and in an open round.
 The shared projectile slot must be free of active frags, rockets and pending
 cleanup. An exact active-flight retry does not spend another round.
