@@ -77,7 +77,11 @@ impl RuntimeBindings {
         vehicles: &ground_vehicles::Catalog,
         capabilities: &[(u16, acquisition_ground_runtime::Capabilities)],
     ) -> Result<(), &'static str> {
-        if self.vehicles.iter().all(|b| b.hulk_template.is_none()) {
+        let timed = capabilities.iter().any(|(_, c)| c.wreck_fades.is_some());
+        if timed && vehicles.native_elf_sha256() != crate::retail_build::V212.engine {
+            return Err("ground_wreck_requires_v212_vehicles");
+        }
+        if !timed && self.vehicles.iter().all(|b| b.hulk_template.is_none()) {
             return Ok(());
         }
         for (index, capability) in capabilities {
@@ -92,8 +96,8 @@ impl RuntimeBindings {
                         && b.faction == vehicle.faction
                 })
                 .and_then(|b| b.hulk_template.as_deref());
-            if let Some(bound) = bound
-                && capability.hulk_template.as_deref() != Some(bound)
+            if (bound.is_some() || capability.wreck_fades.is_some())
+                && capability.hulk_template.as_deref() != bound
             {
                 return Err("ground_hulk_template_source_mismatch");
             }
@@ -474,9 +478,21 @@ impl<W: Write> Engine<W> {
                 roster.push(target);
                 let pose = vehicle_pose(&current);
                 rows.push(match self.vehicle_body(resources, v, &runtime.body)? {
-                    Some(template) => resources
-                        .catalog
-                        .instantiate(template, target, pose, false)?,
+                    Some(template) => {
+                        let mut set = resources
+                            .catalog
+                            .instantiate(template, target, pose, false)?;
+                        if self.v212.is_some()
+                            && runtime.timed_wreck()
+                            && matches!(runtime.body, acquisition_ground_runtime::Body::Hulk { .. })
+                            && !self.v212_ground_hidden(v.index)
+                        {
+                            for root in &mut set.bodies {
+                                root.launcher_wreck = true;
+                            }
+                        }
+                        set
+                    }
                     None => resources.catalog.instantiate_inactive_ground(
                         resources.vehicle_template(v)?,
                         target,

@@ -1038,6 +1038,7 @@ fn runtime_ground_packets_admit_lifecycle_states_without_relaxing_external_catal
                         half_radius: 2.,
                     }),
                     hulk_template: Some("synthetic-hulk".into()),
+                    wreck_fades: None,
                     delivered_inert_seconds: Some(2.),
                 },
             )
@@ -1155,6 +1156,7 @@ fn current_ground_mount_waits_for_respawn_world_registration() {
                     half_radius: 2.,
                 }),
                 hulk_template: None,
+                wreck_fades: None,
                 delivered_inert_seconds: None,
             },
         )

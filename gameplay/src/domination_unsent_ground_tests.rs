@@ -94,12 +94,21 @@ fn ground_bodies(engine: &Engine<Vec<u8>>) -> usize {
 /// Destroy the truck and run the vehicle update that sets off its blast.
 /// Leaves the destroyed truck in the world.
 fn blow_up_truck(engine: &mut Engine<Vec<u8>>) -> Vec<Value> {
+    truck_blast(engine, false)
+}
+
+fn truck_blast(engine: &mut Engine<Vec<u8>>, wreck: bool) -> Vec<Value> {
     let mut ground = engine.ground_runtime.clone().unwrap();
     let key = ground.get(MOTOR_POOL).unwrap().key;
     ground
         .configure(
             key,
             ground::Capabilities {
+                hulk_template: Some("invented-vehicle".into()),
+                wreck_fades: wreck.then_some(ground::WreckFades {
+                    fx_seconds: 3.,
+                    hulk_seconds: 1.,
+                }),
                 destruction: Some(ground::Destruction {
                     damage: 300.,
                     full_radius: 8.,
@@ -109,7 +118,13 @@ fn blow_up_truck(engine: &mut Engine<Vec<u8>>) -> Vec<Value> {
             },
         )
         .unwrap();
-    ground.apply_lethal(key, u32::MAX, true).unwrap();
+    ground.apply_lethal(key, u32::MAX, !wreck).unwrap();
+    if wreck {
+        // Start the callback with a queued hulk, isolating the second blast.
+        ground.update(key, 0., 10000).unwrap();
+        ground.update(key, 0., 20000).unwrap();
+        ground.admit_queued_respawn(key).unwrap();
+    }
     let state = engine.domination_gameplay.as_ref().unwrap().state.clone();
     let mut rows = [0; 32];
     rows[6] = u32::MAX;
@@ -117,7 +132,7 @@ fn blow_up_truck(engine: &mut Engine<Vec<u8>>) -> Vec<Value> {
     let update = engine
         .stage_ground_updates(
             GroundFrame {
-                now: Duration::from_millis(1100),
+                now: Duration::from_millis(if wreck { 16000 } else { 1100 }),
                 dt: 0.,
                 waves: &mut VehicleWaves::start(0, [20_000, 20_000]).unwrap(),
                 policy: Some(&state.ground_damage),
@@ -140,7 +155,10 @@ fn blow_up_truck(engine: &mut Engine<Vec<u8>>) -> Vec<Value> {
         )
         .unwrap();
     // The vehicle itself is destroyed in every case.
-    assert_eq!(ground.get(MOTOR_POOL).unwrap().state, 5);
+    assert_eq!(
+        ground.get(MOTOR_POOL).unwrap().state,
+        if wreck { 6 } else { 5 }
+    );
     engine.ground_runtime = Some(ground);
     update.audit
 }
@@ -301,4 +319,163 @@ fn a_truck_that_blows_up_hurts_a_player_who_reports_not_ready() {
     crate::spawn_progression::tests::report_ready(&mut engine, false, 1050);
     blow_up_truck(&mut engine);
     assert!(!alive_at_full_health(&engine));
+}
+
+#[test]
+fn domination_wreck_blast_only_hurts_when_sent_on_1793() {
+    for families in [V1, WITH_GROUND, DEPLOYED] {
+        let mut engine = world(families, CharacterPosition { x: 5., ..TARGET });
+        let audit = truck_blast(&mut engine, true);
+        assert_eq!(
+            !alive_at_full_health(&engine),
+            families == WITH_GROUND,
+            "{audit:?}"
+        );
+        assert_eq!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(MOTOR_POOL)
+                .unwrap()
+                .wreck_cleared,
+            families.is_some()
+        );
+    }
+}
+
+#[test]
+fn domination_wreck_after_a_whole_skipped_wave_damages_the_helo_once() {
+    for (already_queued, fail_helo) in [(true, false), (false, false), (false, true)] {
+        let mut engine = world(
+            Some("emplacement,turret,ground,helo"),
+            CharacterPosition { x: 60., ..TARGET },
+        );
+        add_helo(&mut engine);
+        let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+        state.filter_rows[6] |= (1 << 6) | (1 << 21);
+        state.filter_rows[21] = 1 << 6;
+        let mut waves = VehicleWaves::start(0, [20000; 2]).unwrap();
+        waves.tick(20000);
+        let ground = engine.ground_runtime.as_mut().unwrap();
+        // The repair fixture parks trucks one metre apart. Leave this spawn
+        // clear so the next tick cannot be a spawn-blocker destruction.
+        for index in 0..16 {
+            if index != MOTOR_POOL {
+                let vehicle = ground.get(index).unwrap();
+                let mut pose = vehicle.pose;
+                pose.position.z += 20.;
+                ground.force_pose(vehicle.key, pose).unwrap();
+            }
+        }
+        let key = ground.get(MOTOR_POOL).unwrap().key;
+        ground
+            .configure(
+                key,
+                ground::Capabilities {
+                    hulk_template: Some("invented-vehicle".into()),
+                    wreck_fades: Some(ground::WreckFades {
+                        fx_seconds: 3.,
+                        hulk_seconds: 1.,
+                    }),
+                    destruction: Some(ground::Destruction {
+                        damage: 40.,
+                        full_radius: 8.,
+                        half_radius: 4.,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let destroyer = 0x0380_0001;
+        ground.apply_lethal(key, destroyer, false).unwrap();
+        ground.update(key, 0., 20000).unwrap();
+        if already_queued {
+            ground.update(key, 0., 40000).unwrap();
+            ground.admit_queued_respawn(key).unwrap();
+            waves.queue(1, key).unwrap();
+        }
+        state.vehicle_waves = Some(waves);
+        state.helo.as_mut().unwrap().carriers[0]
+            .damage
+            .wire
+            .last_attacker = 0x0380_0002;
+        if !already_queued {
+            engine.retire_vehicle_attacker(1);
+        }
+        if fail_helo {
+            engine
+                .domination_gameplay
+                .as_mut()
+                .unwrap()
+                .state
+                .helo_damage = None;
+        }
+        let audit = engine
+            .run_ground_wave(Duration::from_millis(40100))
+            .unwrap();
+        assert_eq!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(MOTOR_POOL)
+                .unwrap()
+                .state,
+            2,
+            "{audit:?}"
+        );
+        let damage = |e: &Engine<Vec<u8>>| {
+            e.domination_gameplay
+                .as_ref()
+                .unwrap()
+                .state
+                .helo
+                .as_ref()
+                .unwrap()
+                .carriers[0]
+                .damage
+                .wire
+        };
+        let after = damage(&engine);
+        let hits: Vec<_> = audit
+            .iter()
+            .filter(|row| row["op"] == "domination_helo_radial_damage")
+            .collect();
+        if fail_helo {
+            assert!(hits.is_empty());
+            assert!(
+                audit
+                    .iter()
+                    .any(|row| row["op"] == "domination_wreck_helo_damage_skipped")
+            );
+            assert_eq!(after.health_quarter_points, 400);
+        } else {
+            assert_eq!(hits.len(), 1, "{already_queued} {audit:?}");
+            assert_eq!(
+                hits[0]["attacker"],
+                if already_queued { destroyer } else { u32::MAX }
+            );
+            assert!(after.health_quarter_points < 400);
+        }
+        assert_eq!(
+            after.last_attacker,
+            if already_queued {
+                destroyer
+            } else {
+                0x0380_0002
+            }
+        );
+        let next = engine
+            .run_ground_wave(Duration::from_millis(40200))
+            .unwrap();
+        assert!(
+            !next
+                .iter()
+                .any(|row| row["op"] == "domination_wreck_helo_damage_skipped")
+        );
+        let later = damage(&engine);
+        assert_eq!(later.health_quarter_points, after.health_quarter_points);
+        assert_eq!(later.last_attacker, after.last_attacker);
+    }
 }

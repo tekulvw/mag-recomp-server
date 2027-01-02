@@ -30,6 +30,7 @@ fn capabilities() -> Capabilities {
             half_radius: 7.,
         }),
         hulk_template: Some("synthetic-hulk".into()),
+        wreck_fades: None,
         delivered_inert_seconds: Some(12.),
     }
 }

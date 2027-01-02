@@ -507,6 +507,8 @@ impl<W: Write> Engine<W> {
         }
     }
     pub(crate) fn remember_round_participant(&mut self, actor: &Active) {
+        // A delayed blast can also land while the released slot is still vacant.
+        self.retire_vehicle_attacker(actor.reservation.player);
         if self.match_profiles.is_some()
             && self
                 .released_reservations

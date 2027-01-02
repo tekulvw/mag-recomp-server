@@ -1511,8 +1511,15 @@ impl<W: io::Write> crate::Engine<W> {
         let vehicles = resources
             .iter()
             .map(|source| {
-                self.current_ground_vehicle(source.index)
-                    .ok_or("ground_vehicle_runtime_required")
+                let mut creation = self
+                    .current_ground_vehicle(source.index)
+                    .ok_or("ground_vehicle_runtime_required")?;
+                // Keep the slot for the respawn delta. A new client missed
+                // the fade window, so create it allocated without a hulk.
+                if runtime.get(source.index).is_some_and(|v| v.wreck_cleared) {
+                    creation.initial_state = 0;
+                }
+                Ok::<_, &'static str>(creation)
             })
             .collect::<Result<Vec<_>, _>>()?;
         let packet = encode_list(sequence, timestamp_ms, &vehicles, |vehicle, bits| {

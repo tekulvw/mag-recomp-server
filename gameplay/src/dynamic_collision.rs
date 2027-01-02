@@ -362,6 +362,7 @@ impl Catalog {
             p.translation = center;
             p.validate()?;
             bodies.push(Body {
+                launcher_wreck: false,
                 root: root.id.clone(),
                 target,
                 pose: p,
@@ -393,6 +394,7 @@ fn validate_target(t: Target) -> Result<(), &'static str> {
     }
 }
 pub(crate) struct Body {
+    pub(crate) launcher_wreck: bool,
     pub(crate) root: String,
     pub(crate) target: Target,
     pub(crate) pose: Pose,
@@ -404,6 +406,12 @@ pub(crate) struct Body {
     pub(crate) dead_layer: Option<u8>,
 }
 impl Body {
+    /// The 1793 owner traces launchers on layer 5. Only supplement the
+    /// simulation query for the physical ground hulk on layer 27.
+    pub(crate) fn owner_hits_wreck(&self, owner_row: u32) -> bool {
+        self.launcher_wreck && self.layer == 27 && owner_row & (1 << self.layer) != 0
+    }
+
     /// Whether the line from `start` to `end` meets the box around the body:
     /// if not, it does not meet the body.
     pub(crate) fn ray_is_near(&self, start: [f64; 3], end: [f64; 3]) -> bool {

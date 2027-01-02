@@ -1367,3 +1367,50 @@ fn without_crews_a_whole_world_sends_records_and_does_the_same() {
     let with = whole_world(Some("apcs"), true, None);
     assert!(with.0 != base.0 && with.2 != base.2);
 }
+
+#[test]
+fn parking_route_frees_when_a_queued_wreck_clears() {
+    let (mut engine, _) = landing(&ROUND_IT);
+    as_truck(&mut engine, [112., 3., LINE_Z]);
+    let road = engine
+        .vehicle_routes
+        .as_ref()
+        .unwrap()
+        .of(OURS)
+        .next()
+        .unwrap()
+        .clone();
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    runtime.as_motor_pool(APC);
+    let key = runtime.get(APC).unwrap().key;
+    runtime
+        .configure(
+            key,
+            ground::Capabilities {
+                destruction: Some(ground::Destruction {
+                    damage: 40.,
+                    full_radius: 8.,
+                    half_radius: 4.,
+                }),
+                hulk_template: Some("invented-vehicle".into()),
+                wreck_fades: Some(ground::WreckFades {
+                    fx_seconds: 4.,
+                    hulk_seconds: 1.,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    runtime.apply_lethal(key, u32::MAX, false).unwrap();
+    runtime.update(key, 0., 10000).unwrap();
+    runtime.update(key, 0., 20000).unwrap();
+    runtime.admit_queued_respawn(key).unwrap();
+    assert_eq!(engine.parked_on(OURS, &road), Some(APC));
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .expire_wreck(key, 15000, 20000)
+        .unwrap();
+    assert_eq!(engine.parked_on(OURS, &road), None);
+}

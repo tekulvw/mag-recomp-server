@@ -1129,3 +1129,59 @@ fn v212_launcher_teammate_at_muzzle_does_not_block_a_catch_up_step() {
         }
     }
 }
+
+#[test]
+fn interdiction_launchers_hit_a_physical_wreck_and_pass_after_clearance() {
+    use crate::escalation_engine_tests::{
+        World,
+        interdiction_ground::{SIDES, apc, started_with_wrecks},
+    };
+    for (gear, stock) in [(3, true), (3, false), (17, false)] {
+        for gone in [false, true] {
+            let files = World::new();
+            let mut engine = started_with_wrecks(&files);
+            engine.infantry_rockets = Some(Arc::new(catalog()));
+            if stock {
+                let shooter = engine.active.as_mut().unwrap();
+                let item = variant(shooter.reservation.character.faction).item_id;
+                equip(shooter, Some(item));
+            } else {
+                depot_launchers(&mut engine);
+            }
+            let team = 1 - usize::from(engine.active.as_ref().unwrap().team());
+            let (_, x) = SIDES[team];
+            let key = apc(&engine, team).key;
+            let ground = engine.ground_runtime.as_mut().unwrap();
+            ground.apply_lethal(key, u32::MAX, false).unwrap();
+            ground.update(key, 0., 500).unwrap();
+            ground.update(key, 0., 6000).unwrap();
+            ground.admit_queued_respawn(key).unwrap();
+            if gone {
+                assert!(!ground.expire_wreck(key, 1000, 6000).unwrap().is_empty());
+            }
+            engine.collision_world = Some(apc_scene(engine.map_name(), x, false));
+            fire_equipped(
+                &mut engine,
+                [x + 0.5, 2.5, if stock { 28. } else { 9. }],
+                [0., 1., 0., 0.],
+                1,
+                1000,
+                (gear, u32::MAX),
+            );
+            assert!(denials(&engine).is_empty());
+            fly(&mut engine, 1000);
+            let terminals = records(&engine, "infantry_rocket_terminal");
+            let hit = terminals
+                .first()
+                .and_then(|r| r["contact"]["obstacle"].as_str());
+            assert_eq!(
+                hit.is_some_and(|s| s.contains("hulk")),
+                !gone,
+                "gear {gear} stock {stock}: {terminals:?}"
+            );
+            if !gone {
+                assert!(terminals[0]["damage_denial"].is_null(), "{terminals:?}");
+            }
+        }
+    }
+}

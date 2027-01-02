@@ -166,6 +166,7 @@ pub(crate) struct HullDamage {
     pub(crate) wire: replication::VehicleDamage,
     pub(crate) state: replication::VehicleState,
     destroyed_age: f32,
+    pub(crate) attacker_retired: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -191,6 +192,7 @@ impl HullDamage {
             },
             state: replication::VehicleState::Operational,
             destroyed_age: 0.,
+            attacker_retired: false,
         }
     }
 
@@ -257,6 +259,7 @@ impl HullDamage {
             return Ok(false);
         }
         self.wire.last_attacker = dose.attacker;
+        self.attacker_retired = false;
         self.wire.last_location_and_type = dose.location_and_type;
         self.wire.last_source_object = dose.source_object;
         self.wire.last_user_data = dose.user_data;
@@ -491,10 +494,17 @@ impl<W: Write> Engine<W> {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct WreckSource {
+    pub vehicle: u32,
+    pub attacker_retired: bool,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct RadialDose {
     pub index: u16,
     pub world: u32,
     pub attacker: u32,
+    pub wreck: Option<WreckSource>,
     pub source_team: Option<u8>,
     pub damage: TargetDamageParameters,
     pub scale: f32,
@@ -534,6 +544,7 @@ impl<W: Write> Engine<W> {
                 catalog.armor(profile.armor_type)?,
                 catalog.body(0)?,
             )?;
+            let prior = carrier.damage;
             if carrier.damage.apply(
                 carrier.published_state,
                 profile,
@@ -546,6 +557,10 @@ impl<W: Write> Engine<W> {
                     user_data: 0,
                 },
             )? {
+                if dose.wreck.is_some_and(|source| source.attacker_retired) {
+                    carrier.damage.wire.last_attacker = prior.wire.last_attacker;
+                    carrier.damage.attacker_retired = prior.attacker_retired;
+                }
                 changed.insert(dose.index, carrier.damage.wire);
                 audit.push(serde_json::json!({
                     "op": "domination_helo_radial_damage", "index": dose.index,
@@ -653,6 +668,7 @@ impl<W: Write> Engine<W> {
                     index,
                     world,
                     attacker,
+                    wreck: None,
                     source_team: None,
                     damage,
                     scale: blast.scale(distance)?,

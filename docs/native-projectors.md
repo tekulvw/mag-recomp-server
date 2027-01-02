@@ -858,6 +858,51 @@ the `ground_lifecycle` witness (`--native-witnesses`), and both 2.12 ground prop
 load its cell. With six census-bound profiles it also writes the lifecycle (`--output`); the team
 wave interval comes from each profile's own 2.12 level rules and must agree.
 
+### 2.12 ground wrecks
+
+```sh
+python3 -I tools/extraction/project-retail-v212-ground-wrecks.py --source-set retail-v2.12 \
+  --game-archive GAME_ARCHIVE --input GROUND_RULES --output NEW_RULES
+```
+
+Use the Interdiction ground rules or the Domination ground lifecycle as input.
+For Acquisition, use the gameplay document and add `--ground-vehicles GROUND_CATALOG`.
+Update the resource path and any referring digest, including both Domination profile sets.
+The projector uses the 2.12 vehicle registry and checks each APC and truck's hulk and
+destruction damage and radii against the same properties member as the two fades.
+It adds `capabilities.wreck_fades` with `fx_seconds` and `hulk_seconds` from
+`DestroyFXFadeOutTime` and `DestroyedHulkFadeOutTime`. An opted-in roster requires
+both on every spawn type 3 and 7, and neither on type 9. Omit the whole feature to
+keep the old lifecycle. Protocol 1740 retains its existing behavior.
+
+On 1793, keep `ground` in `MAG_GAMEPLAY_V212_VEHICLES` and vehicle wave deadlines
+enabled. A physical state-6 wreck clears when the team's future vehicle wave is
+within one second plus the longer fade. The separate effect duration does not
+set this deadline. The simulation checks this at 0x69d9d8–0x69dae0 in the 2.12
+engine. The active-hulk cleanup at 0x69beac calls the same destruction helper
+(0x6d7288) one metre higher. Both calls read the same damage owner's character
+field, so the worker keeps the destroyer for ordinary damage attribution. As
+a server rule, once that player leaves, the delayed explosion has no attacker
+(`4294967295`), even if another player takes the slot. It can still hurt a
+vehicle without changing who last hit it.
+
+A tick that misses the window can still reach cleanup on respawn (0x69c148).
+Domination checks the due queue after admitting new wrecks, while the helicopter
+collision scene is available. Acquisition and Interdiction check for missed
+wrecks when draining the wave. A failed wreck blast leaves the hulk cleared
+and logs `acquisition_vehicle_wave_wreck_blast_skipped`. A failure applying
+deferred helicopter damage logs `domination_wreck_helo_damage_skipped`.
+In either case the wave can advance without retrying that damage.
+A vaporized vehicle and an Escort leave no such hulk.
+
+The worker records `WreckExplosion` then `DeactivateHulk` under
+`acquisition_ground_effect` in the mode tick. The queued slot survives. A late
+join gets an allocated slot (state 0) until its ordinary respawn delta. This is
+a replacement wire choice requiring live verification. While the hulk exists,
+launcher sweeps also test its layer 27 against the owner's layer 5, leaving
+the simulation row 23 and bullet queries intact. Bot traffic uses the same
+body lifetime. The client schedules its own visual effect.
+
 ## 2.12 Acquisition row, from census to configuration
 
 One row's catalogs, in order. Every step takes `--source-set retail-v2.12` and refuses a v1.0 identity.

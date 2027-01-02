@@ -1140,6 +1140,9 @@ impl<W: Write> Engine<W> {
             .with_dynamic_catalog(self)
         };
         let scene = make_scene(collision.sequences)?;
+        // Stock rockets normally use the generic scene. They need the owner
+        // filter too while a physical 1793 wreck is present.
+        let wrecks = snapshot.bodies().iter().any(|body| body.launcher_wreck);
         let overlays = if flights
             .iter()
             .any(|f| matches!(f.variant, Variant::Guided(_)))
@@ -1172,7 +1175,8 @@ impl<W: Write> Engine<W> {
                         .as_ref()
                         .and_then(|t| self.guided_anchor(t)),
                     |query, ignore_team| {
-                        if flight.v212 && !matches!(flight.variant, Variant::Rocket(_)) {
+                        if flight.v212 && (wrecks || !matches!(flight.variant, Variant::Rocket(_)))
+                        {
                             scene.query_launcher(query, ignore_team, &mut budget)
                         } else {
                             scene.query(query, &mut budget)

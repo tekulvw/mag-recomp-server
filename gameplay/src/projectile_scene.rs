@@ -200,7 +200,10 @@ impl<'a> Scene<'a> {
             {
                 continue;
             }
-            if row & (1 << body.layer) != 0 {
+            if row & (1 << body.layer) != 0
+                || (matches!(source, Source::Launcher { .. })
+                    && body.owner_hits_wreck(self.filter_rows[5]))
+            {
                 convex.push(ConvexObstacle {
                     target: body.target,
                     root: &body.root,
@@ -282,6 +285,10 @@ mod tests {
     }
 
     fn snapshot() -> Snapshot {
+        ground_snapshot(false)
+    }
+
+    fn ground_snapshot(wreck: bool) -> Snapshot {
         let digest = "a".repeat(64);
         let catalog = Catalog::from_json(&json!({
             "format":"mag_dynamic_bodies", "schema_version":1,
@@ -311,6 +318,13 @@ mod tests {
             kind: TargetKind::Character,
             team: 0,
         };
+        let mut vehicle = catalog
+            .instantiate("ground", ground, Pose::at([4., 0., 0.]), false)
+            .unwrap();
+        if wreck {
+            vehicle.bodies[0].layer = 27;
+            vehicle.bodies[0].launcher_wreck = true;
+        }
         Snapshot::capture(
             WorldKey {
                 world_id: 1,
@@ -319,9 +333,7 @@ mod tests {
             1,
             &[ground, origin],
             vec![
-                catalog
-                    .instantiate("ground", ground, Pose::at([4., 0., 0.]), false)
-                    .unwrap(),
+                vehicle,
                 catalog
                     .instantiate("character", origin, Pose::at([0., 0., 0.]), false)
                     .unwrap(),
@@ -338,6 +350,32 @@ mod tests {
             radius: 0.1,
             associated_character,
         }
+    }
+
+    #[test]
+    fn wreck_contacts_only_extend_launchers_when_the_owner_row_pairs() {
+        let world = static_world(true);
+        let bindings = bindings(&world);
+        let snapshot = ground_snapshot(true);
+        let overlays = SequenceCollisionState::default();
+        let mut scene = Scene::new(&world, &overlays, &snapshot, &bindings, [0; 32]);
+        scene.dynamic_verified = true;
+        let capsule = CapsuleSweep {
+            start: [2., 0., 0.],
+            end: [5.5, 0., 0.],
+            radius: 0.05,
+            spine: [[0., 0., -0.15], [0., 0., 0.15]],
+            rotation: Pose::at([0.; 3]).rotation,
+            associated_character: None,
+        };
+        assert_eq!(scene.query_launcher(capsule, None, &mut 10000), Ok(None));
+        scene.filter_rows[5] = 1 << 27;
+        assert_eq!(scene.query(capsule, &mut 10000), Ok(None));
+        let hit = scene
+            .query_launcher(capsule, None, &mut 10000)
+            .unwrap()
+            .unwrap();
+        assert!((hit.center[0] - 4.65).abs() < 1e-6);
     }
 
     #[test]

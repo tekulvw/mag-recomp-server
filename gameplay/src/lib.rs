@@ -206,6 +206,7 @@ mod resources;
 mod reward_outbox;
 mod v212_surplus;
 mod vehicle_hit_areas;
+mod vehicle_rewards;
 mod vehicle_routes;
 mod verified_read;
 mod world_bounds;

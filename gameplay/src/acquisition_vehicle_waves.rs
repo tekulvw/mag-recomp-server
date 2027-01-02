@@ -76,8 +76,24 @@ impl VehicleWaves {
     /// advancement from current network time, without replaying missed waves.
     /// The caller retries source-controlled spawn denials by requeueing.
     pub fn tick(&mut self, now_ms: u32) -> [Option<Vec<Key>>; 2] {
+        self.tick_clock(now_ms, false)
+    }
+
+    pub(crate) fn due_for(&self, team: u8, key: Key, now_ms: u32) -> bool {
+        let team = usize::from(team);
+        now_ms.wrapping_sub(self.timestamps_ms[team]) <= i32::MAX as u32
+            && self.queued[team].contains(&key)
+    }
+
+    pub(crate) fn tick_clock(&mut self, now_ms: u32, wrapping: bool) -> [Option<Vec<Key>>; 2] {
         std::array::from_fn(|team| {
-            (self.timestamps_ms[team] <= now_ms).then(|| {
+            let deadline = self.timestamps_ms[team];
+            let due = if wrapping {
+                now_ms.wrapping_sub(deadline) <= i32::MAX as u32
+            } else {
+                deadline <= now_ms
+            };
+            due.then(|| {
                 self.timestamps_ms[team] = now_ms.wrapping_add(self.intervals_ms[team]);
                 std::mem::take(&mut self.queued[team])
             })

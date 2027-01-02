@@ -1251,6 +1251,7 @@ impl<W: Write> Engine<W> {
                             index,
                             world,
                             attacker,
+                            wreck: None,
                             source_team: output.bot_plant.map(|origin| origin.team),
                             damage: item_catalog::TargetDamageParameters {
                                 amount: blast.damage,
