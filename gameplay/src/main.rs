@@ -2854,6 +2854,9 @@ struct SubscribeWorld {
     /// Ask for `worker_draining` on frames (worker_drain_v1).
     #[serde(default)]
     drain_notices: bool,
+    /// Negotiated independently of the older receipt poll and admission fields.
+    #[serde(default)]
+    career_statistics: bool,
 }
 fn write_response(
     stream: &mut TcpStream,
@@ -2952,6 +2955,7 @@ fn serve_subscription(
                 worker_identity,
             );
         }
+        let career_statistics = request.career_statistics;
         let voice_groups = request.voice_groups;
         let draining = engine.is_draining();
         let receiver = match register_subscriber(&mut guard, journal, request, generation, draining)
@@ -2967,6 +2971,11 @@ fn serve_subscription(
                 );
             }
         };
+        if engine.career_available() && !career_statistics {
+            eprintln!(
+                "WARN career_statistics_lobby_missing worker has career statistics enabled but the lobby did not request them on this world stream. Check MAG_CAREER_STATISTICS_212 and protocol 1793 on the lobby."
+            );
+        }
         engine.enable_world_ticks();
         // A full relay table follows on the next world frame, after a resume too.
         engine.subscribe_voice_groups(voice_groups);
@@ -3450,6 +3459,7 @@ mod subscription_tests {
             voice_groups,
             control_plane: None,
             drain_notices: false,
+            career_statistics: false,
         };
         register_subscriber(&mut guard, journal, request, generation, false)
     }

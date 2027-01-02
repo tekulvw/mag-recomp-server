@@ -221,6 +221,19 @@ namespace Server.Medius
             public override void Journal(string operation, string account, uint characterId)
             {
                 var before = Document.Characters.Single(c => c.Account == account && c.Id == characterId);
+                if (operation == "character-purge")
+                {
+                    try
+                    {
+                        // Upgrade only the doomed row. Wait for in-flight KEY SHARE writers,
+                        // then read their committed totals in a fresh statement before cascade.
+                        using var hold = new NpgsqlCommand("SELECT id FROM mag.characters WHERE id=@id FOR UPDATE", _connection, _transaction);
+                        hold.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)characterId));
+                        hold.ExecuteScalar();
+                        LoadCareer(_connection, _transaction, new() { before });
+                    }
+                    catch (Exception e) { throw _backend.Database.Translate(e); }
+                }
                 _audit = (operation, account, characterId, JsonSerializer.Serialize(before, JsonOptions));
             }
 

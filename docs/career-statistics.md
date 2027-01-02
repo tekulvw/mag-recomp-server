@@ -243,6 +243,15 @@ absolute sheets every minute, at release and on outcome. An XP receipt
 can also advance an already closed participant's sheet. Quitting before
 the outcome preserves earned counters but gives no completion, win or loss.
 
+The optional `career_statistics_subscription_v1` capability allows Horizon
+to send `"career_statistics":true` on `subscribe_world` when both ends opt in.
+The flag is diagnostic. It never enables a character or retrieves a sheet.
+On each accepted stream a configured worker missing that signal logs
+`career_statistics_lobby_missing`. An older lobby can omit the signal even
+when it requests sheets. An enabled lobby whose worker lacks
+`career_statistics_v1` logs `Gameplay career statistics enabled on lobby`
+once on acknowledgement. Neither warning repeats on heartbeats or polls.
+
 The worker retains one pending sheet per reward match and character.
 A newer sheet replaces the old one before marking it queued. A late
 acknowledgement retires only its own version. XP gets the first 32 slots
@@ -290,6 +299,9 @@ Creation, deletion and restore also retain the account advisory lock.
 The weaker lock allows a statistics writer's `FOR KEY SHARE` to coexist
 with nominations and XP. The disabled-store regression races nominations
 and XP for the same character and checks that both changes survive.
+An applied character purge upgrades just the deleted character's lock to
+`FOR UPDATE`, waits for statistics writers and reads its totals in the same
+transaction for `mag.admin_changes.before.career`, even with counting off.
 
 A missing or unreadable JSON document defers settlement until a retry.
 Only a readable document can establish that the character is no longer

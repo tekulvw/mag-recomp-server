@@ -101,6 +101,7 @@ namespace Server.Medius {
    if(voiceGroups)request["voice_groups"]=true;
    if(options.ControlPlane!=null)request["control_plane"]=options.ControlPlane;
    if(options.DrainNotices)request["drain_notices"]=true;
+   if(options.CareerStatistics)request["career_statistics"]=true;
    var body=identity==null?JsonSerializer.SerializeToUtf8Bytes(request):AttachWorkerIdentity(JsonSerializer.SerializeToElement(request),identity);
    TcpClient connected;
    using(var connect=CancellationTokenSource.CreateLinkedTokenSource(cancellationToken)) {
@@ -280,7 +281,7 @@ namespace Server.Medius {
  /// another one releases what that process admitted. <see cref="DrainNotices"/> asks for
  /// worker_draining on frames (worker_drain_v1).</summary>
  public sealed record GameplayWorldSubscription(bool Positions=false,GameplayWorldStreamPosition ResumeAfter=null,bool VoiceGroups=false,
-  string ControlPlane=null,bool DrainNotices=false) {
+  string ControlPlane=null,bool DrainNotices=false,bool CareerStatistics=false) {
   public static bool IsValidControlPlane(string value)=>value!=null&&value.Length>=16&&value.Length<=64&&
    value.All(c=>char.IsAsciiLetterOrDigit(c)||c=='-'||c=='_');
  }

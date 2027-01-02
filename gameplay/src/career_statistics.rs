@@ -188,7 +188,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    pub(crate) fn career_available(&self) -> bool {
+    pub fn career_available(&self) -> bool {
         self.career_statistics_enabled
             && (!self.match_configured
                 || (self.v212.is_some()

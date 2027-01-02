@@ -28,6 +28,7 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 career connection warnings", LeadershipProgressionChecks.CareerConnectionWarnings);
 Test("2.12 career statistics login burst", CareerStatisticsChecks.Logins);
 Test("2.12 career statistics download over loopback", CareerStatisticsChecks.Download);
 Test("2.12 career statistics host settlement after release", LeadershipProgressionChecks.CareerAfterRelease);
@@ -318,6 +319,7 @@ Test("leadership nomination preference reaches admission", LeadershipProgression
 Test("leadership nomination preference on legacy rows and pending sessions", LeadershipProgressionChecks.NominationPreferenceLegacyAndUnbound);
 Test("selected kit ownership and complete store preservation", LoadoutPreferenceStoreChecks.Run);
 Test("postgres character store matches the JSON store operation for operation", LeadershipProgressionChecks.PostgresMatchesJsonStore);
+Test("postgres 2.12 career purge audit", LeadershipProgressionChecks.CareerPurgeAudit);
 Test("postgres 2.12 career read timeout and recovery", LeadershipProgressionChecks.CareerReadTimeout);
 Test("postgres 2.12 career isolation and XP breaker", LeadershipProgressionChecks.CareerIsolation);
 Test("postgres 2.12 career statistics replay, compatible migration and export", LeadershipProgressionChecks.PostgresCareerStatistics);

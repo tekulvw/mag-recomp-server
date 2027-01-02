@@ -116,7 +116,7 @@ namespace Server.Medius
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
         AdmissionCapabilities _admissionCapabilities;
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
-            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards, bool CareerStatistics);
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards, bool CareerStatistics, bool CareerSubscription);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -335,7 +335,8 @@ namespace Server.Medius
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
-                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("career_statistics_v1"));
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("career_statistics_v1"),
+                Lists("career_statistics_subscription_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -861,6 +862,7 @@ namespace Server.Medius
             var cancellation = _worldStreamCancellation.Token;
             bool capabilitiesRead = true; // By the hello that started this world.
             bool withoutRefusedOptions = false;
+            bool careerEnabled = _options.GameplayProtocol == 1793 && _store.CareerStatisticsEnabled;
             while (!cancellation.IsCancellationRequested)
             {
                 await ReleaseExpiredWorldStreamGapAsync();
@@ -888,7 +890,8 @@ namespace Server.Medius
                     resumeAfter = positions && _worldStreamResuming ? _worldStreamPosition : null;
                     voiceGroups = WantsVoiceGroups;
                     options = new GameplayWorldSubscription(positions, resumeAfter, voiceGroups,
-                        _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain);
+                        _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain,
+                        careerEnabled && _admissionCapabilities.CareerStatistics && _admissionCapabilities.CareerSubscription && !withoutRefusedOptions);
                 }
                 bool acknowledged = false, unsupported = false;
                 try
@@ -911,6 +914,8 @@ namespace Server.Medius
                             ApplyVoiceGroups(reply);
                             NoteWorkerDraining(reply, first);
                             _lastWorldFrameTimestamp = _timeProvider.GetTimestamp();
+                            if (first && careerEnabled && !_admissionCapabilities.CareerStatistics)
+                                Logger.Warn($"Gameplay career statistics enabled on lobby but worker lacks career_statistics_v1 {StreamScope}. Check MAG_CAREER_STATISTICS_212 and protocol 1793 on the worker.");
                             if (first) _worldStreamAcknowledged = _lastWorldFrameTimestamp;
                             else if (_timeProvider.GetElapsedTime(_worldStreamAcknowledged, _lastWorldFrameTimestamp) >= _worldStreamProvenAfter)
                                 _worldStreamBreaks = 0;

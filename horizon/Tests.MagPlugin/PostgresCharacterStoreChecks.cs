@@ -265,6 +265,26 @@ internal static partial class LeadershipProgressionChecks
             MagAdminOperations.Show(Open(), "alpha", directory, DateTime.UtcNow).CareerStatistics[14] == 8, "pruned match counted again");
     }));
 
+    public static void CareerPurgeAudit() => WithPostgres("career purge audit", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        store.Clock = () => SlotNow;
+        Create(store, "alpha", "Alpha");
+        Check(store.ApplyStatistics("alpha", 1, "round", new(2, new() { [84] = 3 },
+            new() { [42] = new[] { 3, 7, 4 } })).Result == MagNetResult.Success, "Synthetic statistics");
+        Check(store.DeleteCharacterForAccount("alpha", 1, "Alpha").Result == MagNetResult.Success, "Synthetic delete");
+        store.CareerStatisticsEnabled = false;
+        store.Clock = () => SlotNow.AddHours(1);
+        Check(store.PurgeCharacterForAdmin("alpha", "Alpha", true, null).Applied, "Synthetic purge");
+        Check(Scalar(connection, """
+            SELECT count(*) FROM mag.admin_changes WHERE operation='character-purge' AND character_id=1
+              AND before #>> '{career,modes,2,84}' = '3' AND before #>> '{career,weapons,42,1}' = '7'
+              AND after='{}'::jsonb
+            """) == 1 && Scalar(connection, "SELECT count(*) FROM mag.career_totals") == 0,
+            "Purge omitted career totals or left a live row");
+    });
+
     public static void CareerReadTimeout() => WithPostgres("career read timeout", (database, connection) =>
     {
         var store = LocalCharacterStore.ForPostgres(database);

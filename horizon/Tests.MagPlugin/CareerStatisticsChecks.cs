@@ -389,6 +389,47 @@ internal static class CareerStatisticsChecks
 
 internal static partial class LeadershipProgressionChecks
 {
+    public static void CareerConnectionWarnings() => WithDirectory(directory =>
+    {
+        var settings = Server.Medius.Program.Settings;
+        var previous = (settings.MagApplicationId, settings.MagProtocolVersion);
+        settings.MagApplicationId = 20231;
+        try { Run().GetAwaiter().GetResult(); }
+        finally { (settings.MagApplicationId, settings.MagProtocolVersion) = previous; }
+
+        async Task Run()
+        {
+            foreach (var (protocol, enabled, supports, notice) in new[] {
+                (1793u, true, false, false), (1793u, true, true, true), (1793u, true, true, false),
+                (1793u, false, true, true), (1740u, false, false, false) })
+            {
+                settings.MagProtocolVersion = protocol;
+                var store = new LocalCharacterStore(Path.Combine(directory, "career.json")) { CareerStatisticsEnabled = enabled };
+                var capabilities = new List<string> { "world_stream_resume_v1" };
+                if (supports) capabilities.Add("career_statistics_v1");
+                if (notice) capabilities.Add("career_statistics_subscription_v1");
+                var log = new UdpSourceChecks.CapturedLog();
+                DotNetty.Common.Internal.Logging.InternalLoggerFactory.DefaultFactory.AddProvider(log);
+                try
+                {
+                    await using var gameplay = new ResumableGameplay { Capabilities = capabilities.ToArray() };
+                    await using var host = new LocalDmeHost(gameplay.Client, store);
+                    await OpenLegacyWorld(host, gameplay);
+                    await WaitUntil(() => Position(host) >= 2);
+                    ulong position = Position(host);
+                    gameplay.DropStream(lostFrames: 1);
+                    await WaitUntil(() => gameplay.Count("subscribe_world") >= 2 && Position(host) > position + 2);
+                    Check(log.Lines("Gameplay career statistics enabled on lobby").Count == (enabled && !supports ? 2 : 0),
+                        "Expected one warning per mismatched world connection");
+                    Check(gameplay.Requests("subscribe_world").All(r =>
+                        r["career_statistics"]?.GetValue<bool>() == (enabled && supports && notice ? true : (bool?)null)),
+                        "Statistics subscription flag was not negotiated");
+                }
+                finally { log.Enabled = false; }
+            }
+        }
+    });
+
     // Exercise the actual host's admission owner and ACK path after an early
     // release. Reuse the synthetic MLS and worker loopback pair.
     public static void CareerAfterRelease() => WithDirectory(directory =>

@@ -3102,6 +3102,7 @@ impl<W: Write> Engine<W> {
         // selects its first protocol. Admission still requires 1793.
         if self.career_available() {
             capabilities.push("career_statistics_v1".into());
+            capabilities.push("career_statistics_subscription_v1".into());
         }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
