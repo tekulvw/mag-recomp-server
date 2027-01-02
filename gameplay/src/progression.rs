@@ -606,6 +606,9 @@ impl<W: Write> Engine<W> {
             let stats = participation.settle(pending, receipt);
             if let Some(actor) = original_actor
                 && !stats.is_empty()
+                // A late delta could replace the queued owner sheet during
+                // a split drain or change only the owner's XP after PostGame.
+                && !(self.award_catalog.is_some() && actor.results_announced)
                 && (!ordered || (actor.initial_objects.is_some() && actor.ready_for_updates))
             {
                 let wire = protocol::StatUpdate {

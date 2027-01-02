@@ -564,6 +564,61 @@ fn store_outage_across_cutoff_leaves_all_awards_pending_for_recovery() {
 }
 
 #[test]
+fn late_commit_during_live_results_preserves_the_full_owner_sheet() {
+    settle_during_results_drain(false);
+}
+
+#[test]
+fn late_commit_during_archived_results_cannot_send_stats_after_postgame() {
+    settle_during_results_drain(true);
+}
+
+fn settle_during_results_drain(archive: bool) {
+    use crate::protocol_v212::first_match::CharacterStats;
+    let world = World::new();
+    let mut live = Live::new(&world, LiveConfig::default());
+    for player in 3..24 {
+        live.join(player, FACTIONS[usize::from(player) % 3]);
+    }
+    live.enable_awards();
+    let cutoff = live.finish_for_results(archive);
+    let pending = live.engine.pending_reward_batch();
+    assert_eq!(pending.len(), 24);
+    live.wait_for_cutoff(cutoff);
+
+    // The tick budget split this recipient's scoreboard after its own row
+    // but before CharacterStatsComplete. The store recovers in that gap.
+    let late = pending
+        .iter()
+        .find(|r| live.engine.v212_final_rows.contains_key(&r.reservation_id))
+        .expect("an owner row awaiting completion");
+    let owner = late.player_id;
+    assert!(!live.numbers(owner).contains(&STATS_COMPLETE));
+    live.settle(late);
+    live.run(1_000);
+    assert!(!live.engine.pending_rewards.contains_key(&late.reward_id));
+
+    let opt = OptIn::from_value(Some("1")).unwrap();
+    for player in 0..24 {
+        let id = reservation(player);
+        let rows: Vec<_> = live
+            .sent
+            .iter()
+            .filter(|(to, wire)| to == &id && wire.starts_with(&CHARACTER_STATS.to_be_bytes()))
+            .map(|(_, wire)| CharacterStats::decode(opt, wire).unwrap())
+            .filter(|row| row.character_index == owner)
+            .collect();
+        assert!(rows[0].stats.iter().any(|s| s.stat == 2 && s.value == 0));
+        if player == owner {
+            let sheet = rows.iter().find(|row| row.unnamed_trailing_flag).unwrap();
+            assert_eq!(sheet.stats, rows[0].stats);
+        }
+        assert_eq!(rows.len(), if player == owner { 2 } else { 1 }, "{rows:?}");
+        live.expect_results(player, false);
+    }
+}
+
+#[test]
 fn timed_out_round_cannot_delay_or_advance_the_next_round_on_the_worker() {
     let world = World::new();
     let mut live = Live::new(&world, LiveConfig::default());
