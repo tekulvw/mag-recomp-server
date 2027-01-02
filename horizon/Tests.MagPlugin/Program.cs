@@ -290,6 +290,7 @@ Test("assist reward admission compatibility", LeadershipProgressionChecks.Assist
 Test("1793 ribbon upgrade and rollback", LeadershipProgressionChecks.AwardUpgrade);
 Test("1793 ribbon override", LeadershipProgressionChecks.AwardCash);
 Test("1793 ribbon listener restart and stalled body", LeadershipProgressionChecks.AwardListenerRestart);
+Test("1793 ribbon after PostgreSQL outage and repeated ACK", LeadershipProgressionChecks.LateAwardAfterOutage);
 Test("1793 ribbon refusal beside another award", LeadershipProgressionChecks.RefusedAward);
 Test("1793 ribbon digest with default experience", LeadershipProgressionChecks.AwardDigest);
 Test("1793 ribbon transfer and lookup", LeadershipProgressionChecks.AwardTransfer);

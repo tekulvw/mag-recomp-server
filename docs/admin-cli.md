@@ -235,6 +235,12 @@ Cutover, with no matches running:
    the import shows up here; `import --replace` then brings the database up to date.
 4. Set `characterStore.backend: postgres` and roll Medius.
 
+For stores with [2.12 awards](ribbons-and-medals.md#rollback-and-export),
+use the new awards-aware `mag-admin` for PostgreSQL-to-JSON export. The old
+binary silently drops awards. Restart the workers, or switch awards off on
+them, before rolling the lobby back. The released lobby rejects a worker's
+entire reply when it lists a pending award.
+
 To roll back, stop play, run
 `mag-admin character-store export --to /accounts/characters.json --replace`, then
 set `characterStore.backend: json`. To cut over again later, import with

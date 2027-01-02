@@ -388,6 +388,7 @@ struct RewardSubjectUpdate {
     progression: ProgressionSnapshot,
     leadership: Option<CommittedLeadership>,
     original_actor: bool,
+    results_announced: bool,
 }
 
 #[derive(Default)]
@@ -703,6 +704,7 @@ impl<W: Write> Engine<W> {
             progression,
             leadership,
             original_actor: original_actor.is_some(),
+            results_announced: actor.results_announced,
         });
         Ok(plan)
     }
@@ -816,12 +818,13 @@ impl<W: Write> Engine<W> {
             }
         }
         // The same character may already have a successor reservation.
-        // Send the award only to its actor in the originating round.
+        // A late ACK still updates progression, but cannot add masks to a
+        // results sheet already queued (even if it takes several ticks to drain).
         let award_owner = pending.awards.as_ref().and_then(|awards| {
             std::iter::once(&live)
                 .chain(retained.iter().map(|(_, plan)| plan))
                 .filter_map(|plan| plan.subject.as_ref())
-                .find(|subject| subject.original_actor)
+                .find(|subject| subject.original_actor && !subject.results_announced)
                 .map(|owner| (owner.reservation_id.clone(), awards.clone()))
         });
         self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;

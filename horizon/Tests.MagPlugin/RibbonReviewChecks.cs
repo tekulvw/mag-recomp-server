@@ -1,4 +1,7 @@
+using Npgsql;
+using RT.Models.MAG;
 using Server.Medius;
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
@@ -88,6 +91,63 @@ internal static partial class LeadershipProgressionChecks
         }
         finally { settings.MagProtocolVersion = previous; }
     });
+
+    public static void LateAwardAfterOutage() => WithDirectory(directory => WithPostgres("1793 late award", (database, connection) =>
+    {
+        var settings = Server.Medius.Program.Settings;
+        uint previous = settings.MagProtocolVersion;
+        try
+        {
+            settings.MagProtocolVersion = 1793;
+            var config = new NpgsqlConnectionStringBuilder(connection) { Pooling = false };
+            using var isolated = new PostgresCharacterDatabase(config.ConnectionString);
+            var store = LocalCharacterStore.ForPostgres(isolated);
+            store.ProgressionCatalog = AwardCatalog(directory);
+            Create(store, "alpha", "Alpha");
+            WithAdmission(store, async (host, bridge, _) =>
+            {
+                var alpha = await JoinFor(host, bridge, store, "alpha");
+                var outbox = new RewardOutbox();
+                const string fields = ",\"awards\":{\"ribbons\":[4],\"medals\":[6],\"xp\":5,\"cash\":55,\"progress\":{}}";
+                outbox.Add(alpha, "alpha", 1, "late", "match_minor_victory", fields);
+                var reply = outbox.Answer(new() { ["op"] = "hello" }, RewardReply("enemy_killed", ""));
+                Check(Parse(reply, out var parsed), "late award response");
+                Task Offer() => InvokeHost(host, "SettleRewardsAsync", parsed).WaitAsync(AdmissionTimeout);
+
+                // Use the test administrator connection to isolate only WithPostgres's throwaway database.
+                void AllowConnections(bool allow) => Sql(Environment.GetEnvironmentVariable("MAG_TEST_POSTGRES"),
+                    $"ALTER DATABASE {config.Database} ALLOW_CONNECTIONS {allow}");
+                AllowConnections(false);
+                try
+                {
+                    await Offer();
+                    await Task.Delay(TimeSpan.FromSeconds(13));
+                    await Offer();
+                    Check(CommittedIds(bridge).Length == 0, "worker received an ACK during the outage");
+                }
+                finally { AllowConnections(true); }
+                await Task.Delay(PostgresCharacterDatabase.UnavailableBackoff + TimeSpan.FromMilliseconds(100));
+                await Offer();
+                await Offer(); // Worker missed the first ACK.
+                Check(CommittedIds(bridge).SequenceEqual(new[] { "late", "late" }), "late receipt not replayed");
+            }, "v212_awards_v1").GetAwaiter().GetResult();
+
+            var reopened = LocalCharacterStore.ForPostgres(database);
+            reopened.ProgressionCatalog = store.ProgressionCatalog;
+            WithAdmission(reopened, async (host, bridge, session) =>
+            {
+                var records = new List<MagCharacterRecord>();
+                var request = new MagRetailJoinGameRequest { Preference = 1, Value = (uint)settings.MagGameType };
+                Check((await host.JoinAsync(session, request, records.Add).WaitAsync(AdmissionTimeout)).Result == 0, "next admission");
+                var record = records.Single();
+                Check(record.Experience == 5 && record.Patch212Unknown32[1] == 55, "missing or repeated late payment");
+                var blob = MagAwardService212.Lookup(reopened, AwardQuery);
+                Check(BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(3 + 4 * 4)) == 1 &&
+                    BinaryPrimitives.ReadUInt32BigEndian(blob.AsSpan(1027)) == 1 << 6, "late ribbon or medal missing or repeated");
+            }, "v212_awards_v1").GetAwaiter().GetResult();
+        }
+        finally { settings.MagProtocolVersion = previous; }
+    }));
 
     public static void AwardDigest() => WithDirectory(directory =>
     {

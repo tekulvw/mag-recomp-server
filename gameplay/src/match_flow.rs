@@ -10,6 +10,9 @@ use std::collections::BTreeSet;
 /// bootstrap drains. 128 evicted such joiners within seconds on live matches.
 pub(super) const MAX_PENDING_NOTIFICATIONS: usize = 512;
 
+/// Maximum extra wait for a complete scoreboard on an awards-enabled 1793 worker.
+const AWARD_RESULTS_GRACE: Duration = Duration::from_secs(12);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchTerminal {
@@ -92,6 +95,8 @@ pub(crate) struct Round {
     scored: BTreeSet<u16>,
     last_bleed: Option<i16>,
     pub outcome: Option<Outcome>,
+    // Keep the original round's cutoff when another match is configured.
+    results_deadline: Option<Duration>,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ScorePublication {
@@ -348,7 +353,7 @@ impl<W: Write> Engine<W> {
 
     pub(crate) fn commit_round_update(
         &mut self,
-        next: Round,
+        mut next: Round,
         rewards: Vec<progression::RewardEvent>,
         effects: Vec<Value>,
         now: Duration,
@@ -361,6 +366,9 @@ impl<W: Write> Engine<W> {
         let finishing = next.outcome.as_ref().is_some_and(|o| o.finalized)
             && !self.round.outcome.as_ref().is_some_and(|o| o.finalized);
         let notice = if let Some(outcome) = start {
+            if self.v212.is_some() && self.award_catalog.is_some() {
+                next.results_deadline = Some(outcome.deadline.saturating_add(AWARD_RESULTS_GRACE));
+            }
             let world = self
                 .active
                 .as_ref()
@@ -414,13 +422,11 @@ impl<W: Write> Engine<W> {
         now: Duration,
         publication: ScorePublication,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        let settled = results_ready(
-            self.round
-                .outcome
-                .iter()
-                .flat_map(|_| self.pending_rewards.values())
-                .filter(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref()),
-        );
+        let settled = self.round.outcome.is_none()
+            || !self
+                .pending_rewards
+                .values()
+                .any(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref());
         queue_round_publications(
             &self.round,
             self.wire_profile,
@@ -551,35 +557,12 @@ impl<W: Write> Engine<W> {
     }
 }
 
-/// A refused final award remains in the outbox for retry. Only its owner
-/// needs that ACK to publish the masks. Keep the shared barrier for rounds
-/// without awards and wait for each owner's earlier credits in award rounds.
-pub(crate) fn results_ready<'a>(
-    pending: impl Iterator<Item = &'a progression::RewardEvent>,
-) -> impl Fn(&Active) -> bool {
-    let mut owners = BTreeSet::new();
-    let mut awards = false;
-    for reward in pending {
-        awards |= reward.awards.is_some();
-        owners.insert(reward.character_id);
-    }
-    move |actor| {
-        owners.is_empty()
-            || (awards
-                && actor
-                    .reservation
-                    .character
-                    .character_id
-                    .is_none_or(|id| !owners.contains(&id)))
-    }
-}
-
 /// Queue result publications identically for the live round and retained results.
 pub(crate) fn queue_round_publications(
     round: &Round,
     profile: wire_profile::WireProfile,
     mut actors: Vec<&mut Active>,
-    rewards_settled: impl Fn(&Active) -> bool,
+    rewards_settled: bool,
     now: Duration,
     publication: ScorePublication,
 ) -> Result<(), &'static str> {
@@ -588,10 +571,17 @@ pub(crate) fn queue_round_publications(
         ScorePublication::NativeScoreRate { before_bleed } => Some(PerTeam::from(before_bleed)),
         ScorePublication::Sabotage { .. } | ScorePublication::Escalation { .. } => None,
     };
+    // All recipients share one scoreboard. Expiry releases only publication,
+    // leaving every unacknowledged reward in the normal retry queue.
+    let results_ready = rewards_settled
+        || round
+            .results_deadline
+            .is_some_and(|deadline| now >= deadline);
     let needs_stats = round.outcome.is_some()
+        && results_ready
         && actors
             .iter()
-            .any(|a| a.ready_for_updates && !a.results_announced && rewards_settled(a));
+            .any(|a| a.ready_for_updates && !a.results_announced);
     let final_stats: Vec<_> = actors
         .iter()
         .filter(|a| needs_stats && a.claimed.is_some())
@@ -704,7 +694,7 @@ pub(crate) fn queue_round_publications(
                 ));
                 recipient.end_announced = true;
             }
-            if !recipient.results_announced && rewards_settled(recipient) {
+            if results_ready && !recipient.results_announced {
                 if recipient.pending_notifications.len() + final_stats.len() + 1
                     > MAX_PENDING_NOTIFICATIONS
                 {

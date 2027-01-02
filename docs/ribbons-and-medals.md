@@ -143,13 +143,34 @@ the character's first baseline for this round. A later career checkpoint can
 already contain the kills being restored. A stale snapshot across simultaneous
 matches could delay a medal. Earned medals are a set.
 
-When a final award is pending, each player waits for their own outstanding
-rewards. A refused award stays in the outbox for retry. Other players can
-finish results using the latest acknowledged sheet for that character.
-They receive no second results screen on a late acknowledgment. This also
-applies after another round starts. A permanently refused owner may wait
-until leaving the match. Without pending awards, the existing shared wait
-for outstanding rewards still applies.
+### Results and late settlement
+
+All five modes wait together for every reward in the round, including
+ordinary rewards for players who left. With 1793 and the award catalog
+enabled, the wait ends as soon as all acknowledgments arrive or 12 seconds
+after the round's EndOfGame deadline, whichever comes first. This grace
+period is server policy. Configuring the next match preserves the cutoff.
+The worker queues PostGame after results and no earlier than the deadline.
+With awards off or protocol 1740 the original wait has no time limit.
+
+At the cutoff everyone ready for results receives the latest acknowledged
+totals. A player whose final reward is still pending receives neither mask.
+The worker keeps retrying the same reward ID. A later commit updates the
+saved XP, cash, ribbon counts and medals without reopening results. On the
+next lobby visit after settlement, refresh the character record and request
+the awards blob again. A replay within receipt retention pays nothing extra.
+
+### Rollback and export
+
+Drain pending rewards while the new lobby is still running. **Restart the
+workers, or switch awards off on them, before rolling the lobby back.**
+The released lobby rejects the entire worker reply if any pending reward
+contains awards, which can block lobby startup. To disable awards, unset
+`MAG_GAMEPLAY_V212_AWARDS` on each worker and restart it. Restarting a
+worker can discard uncommitted rewards from its in-memory queue.
+
+For PostgreSQL-to-JSON rollback, run `mag-admin character-store export`
+with the **new, awards-aware binary**. The old exporter silently drops awards.
 
 Migration 0006 stores the same structure as JSON in `mag.characters.awards_212`.
 Migrations from 0005 onward use `mag.additive_migrations`, leaving the
@@ -159,6 +180,8 @@ hashes. Run the new migrator before rolling back a pre-review installation
 that recorded 0006 in the original ledger. It checks the hash and moves
 the entry without reapplying the SQL. Use
 `mag-admin character show <character>` for per-slot counts and medal IDs.
+
+### Eligibility and live checks
 
 The catalog is complete. Award eligibility is limited by the statistics
 the world emits. Kills, deaths, assists, revives, repairs and several

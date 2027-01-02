@@ -339,9 +339,7 @@ impl<W: Write> Engine<W> {
         let (surplus, surplus_bytes) = self.v212_surplus.size();
         let keys: Vec<_> = self.results_cohorts.keys().cloned().collect();
         for key in keys {
-            let settled = match_flow::results_ready(
-                self.pending_rewards.values().filter(|r| r.match_id == key),
-            );
+            let settled = !self.pending_rewards.values().any(|r| r.match_id == key);
             let c = self.results_cohorts.get_mut(&key).unwrap();
             if let Some(end) = &mut c.round.outcome {
                 end.finalized |= now >= end.deadline;
