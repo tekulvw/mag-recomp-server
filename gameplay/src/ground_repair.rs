@@ -9,6 +9,7 @@ struct Candidate {
     position: [f32; 3],
     last_attacker: u32,
     bot_plant: Option<crate::objective_control::BotPlantSource>,
+    restored: bool,
     before_hp: f32,
     after_hp: f32,
     percent: f32,
@@ -130,6 +131,7 @@ impl<W: Write> Engine<W> {
             position: frago::point(vehicle.pose.position),
             last_attacker: vehicle.last_attacker,
             bot_plant: vehicle.bot_plant_source,
+            restored: after_hp >= maximum_hp,
             before_hp: vehicle.health_hp(),
             after_hp,
             percent,
@@ -190,6 +192,9 @@ impl<W: Write> Engine<W> {
             .as_mut()
             .expect("authenticated repair actor")
             .last_event = now;
+        if self.v212.is_some() && candidate.restored && credit.is_some() {
+            self.active.as_mut().unwrap().vehicle_restored();
+        }
         let messages = credit.map_or_else(Vec::new, |plan| self.install_repair_credit(plan));
         if let Some(packet) = candidate.packet {
             self.broadcast_ground_packet(packet);

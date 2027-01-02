@@ -402,6 +402,23 @@ pub(super) fn hit<W: Write>(
                     }
                 }
                 if let Some(weapon) = death_weapon
+                    && collapsed
+                    && ctx.engine.v212.is_some()
+                    && active.career_enabled()
+                    && peer_target
+                        .map(|a| a.team())
+                        .or_else(|| registry_target.map(|b| b.team))
+                        .is_some_and(|team| team != active.team())
+                {
+                    statistics::weapon_kill(
+                        ctx.engine,
+                        plan,
+                        active,
+                        weapon,
+                        request.hit_location,
+                    )?;
+                }
+                if let Some(weapon) = death_weapon
                     && (peer_target.is_some() || registry_target.is_some())
                     && let Some(notification) = ctx.engine.plan_weapon_death(
                         active.reservation.world,

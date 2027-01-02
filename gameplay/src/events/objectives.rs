@@ -179,6 +179,7 @@ impl<W: Write> Engine<W> {
         self.score_clock = score_clock::Clock::default();
         self.round = Default::default();
         self.match_terminal = None;
+        self.detach_statistics();
         self.reward_match_id = None;
         self.round_participants.clear();
         for actor in self.active.iter_mut().chain(self.peers.values_mut()) {

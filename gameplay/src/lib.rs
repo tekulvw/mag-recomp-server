@@ -396,6 +396,8 @@ pub struct Character {
     pub repair_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist_rewards_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub career_statistics: Option<bool>,
 }
 fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -1401,6 +1403,7 @@ struct Active {
     healing_sequence: u64,
     reward_match_id: String,
     match_experience: u32,
+    career: career_statistics::Tracking,
     reward_statistics: std::collections::BTreeMap<u8, i32>,
     repair_credit: repair_rewards::State,
     next_heal_allowed: Duration,
@@ -2915,6 +2918,9 @@ impl<W: Write> Engine<W> {
             _ => None,
         };
         let result = self.apply_shared(request, decoded.as_ref(), now, wall_secs);
+        if result.is_ok() && !self.world_tick_enabled && !hello {
+            self.checkpoint_statistics(now);
+        }
         match result {
             Ok(_) if refresh => Response::success(request_id),
             Ok(messages) => Response {
@@ -3173,8 +3179,8 @@ impl<W: Write> Engine<W> {
             let id = self.active.as_ref().unwrap().reservation.id.clone();
             self.record(json!({"op":"expired","reservation_id":id}), wall_secs)?;
             self.retire_reservation_id(&id);
-            let removed = self.active.take().unwrap();
-            self.remember_round_participant(&removed);
+            let mut removed = self.active.take().unwrap();
+            self.remember_round_participant(&mut removed, now);
             if self.peers.is_empty() {
                 self.reset_empty_gameplay_world();
                 self.clear_bot_world();
@@ -3719,8 +3725,8 @@ impl<W: Write> Engine<W> {
                         wall_secs,
                     )?;
                     self.retire_reservation_id(&reservation_id);
-                    let removed = self.active.take().unwrap();
-                    self.remember_round_participant(&removed);
+                    let mut removed = self.active.take().unwrap();
+                    self.remember_round_participant(&mut removed, now);
                     if self.peers.is_empty() {
                         self.reset_empty_gameplay_world();
                         self.clear_bot_world();
@@ -3869,6 +3875,7 @@ mod script_objective_reward_tests;
 #[cfg(test)]
 mod objective_action_timing_event_tests;
 
+mod career_statistics;
 mod inherited_leadership;
 pub mod voice_diagnostics;
 pub mod voice_routing;

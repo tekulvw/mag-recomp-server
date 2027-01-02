@@ -233,6 +233,18 @@ pub(super) fn plan_pending_damage<W: Write>(
             }
         }
         let lethal = resolved.health_quarter_points == 0;
+        if lethal
+            && health_quarter_points > 0
+            && qualified_frag
+            && ctx.engine.v212.is_some()
+            && active.career_enabled()
+            && human_target
+                .map(|a| a.team())
+                .or_else(|| registry_target.map(|b| b.team))
+                .is_some_and(|team| team != active.team())
+        {
+            statistics::increment(plan, active, 66);
+        }
         if pending.source == PendingDamageSource::Falling
             && pending.target_character_id == (0x0380_0000 | u32::from(active.reservation.player))
             && pending.target_reservation_id.as_deref() == Some(active.reservation.id.as_str())
@@ -391,6 +403,18 @@ pub(super) fn plan_healing_tick<W: Write>(
             forced_state: None,
         }
         .encode_with_profile(ctx.engine.wire_profile)?;
+        if ctx.engine.v212.is_some()
+            && active.career_enabled()
+            && effect
+                .healer
+                .as_ref()
+                .is_some_and(|h| h.matches_active(active))
+        {
+            let units: u32 = receipts.iter().map(|(_, units)| *units).sum();
+            if units > 0 {
+                statistics::healed_self(plan, active, units);
+            }
+        }
         if let Some(healer) = &effect.healer
             && healer.reservation_id != active.reservation.id
             && ctx.engine.heal_earns_credit(effect, now)

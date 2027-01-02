@@ -78,7 +78,7 @@ namespace Server.Medius
 
         private const string CharacterColumns = "id, account, name, faction, head_id, voice_id, flags, universe_id, np_id, experience, level, " +
             "skill_points, owned_skills, unlocked_items, last_used_loadout, loadout_layout_revision, leadership_level, nominations, " +
-            "matches_since_last_command, leadership_points, leadership_level_floor, slot, deleted_at, original_name, respec_count, respec_points";
+            "matches_since_last_command, leadership_points, leadership_level_floor, slot, deleted_at, original_name, respec_count, respec_points, career_matches";
 
         private sealed class PostgresBackend : ICharacterBackend
         {
@@ -91,13 +91,17 @@ namespace Server.Medius
                 Read("SELECT " + CharacterColumns + " FROM mag.characters WHERE account = @account" +
                     (includeDeleted ? "" : " AND deleted_at IS NULL") + " ORDER BY deleted_at IS NOT NULL, slot, id", account);
 
-            private IReadOnlyList<StoredCharacter> Read(string sql, string account)
+            public StoredCharacter ReadPublicCharacter(uint id) => Read("SELECT " + CharacterColumns +
+                " FROM mag.characters WHERE id = @id AND deleted_at IS NULL", null, id).SingleOrDefault();
+
+            private IReadOnlyList<StoredCharacter> Read(string sql, string account, uint? id = null)
             {
                 try
                 {
                     using var connection = Database.OpenConnection();
                     using var command = new NpgsqlCommand(sql, connection);
                     if (account != null) command.Parameters.Add(Text("account", account));
+                    if (id.HasValue) command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id.Value));
                     var characters = ReadCharacters(command);
                     LoadLoadouts(connection, null, characters);
                     foreach (var character in characters) Store.PrepareLoaded(character);
@@ -327,6 +331,8 @@ namespace Server.Medius
                     LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(15)), Slot = Small(21).Value,
                     DeletedAt = r.IsDBNull(22) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(22), DateTimeKind.Utc)).ToUnixTimeSeconds(),
                     OriginalName = r.IsDBNull(23) ? null : r.GetString(23),
+                    CareerMatches = r.IsDBNull(26) ? null :
+                        JsonSerializer.Deserialize<Dictionary<string, GameplayStatistics>>(r.GetString(26), JsonOptions),
                     RespecCount = Small(24), RespecPoints = r.IsDBNull(25) ? null : checked((uint)r.GetInt64(25)),
                     Leadership = r.IsDBNull(16) ? null : new StoredLeadershipRecord
                     {
@@ -365,13 +371,13 @@ namespace Server.Medius
             string sql = insert
                 ? "INSERT INTO mag.characters (" + CharacterColumns + ") VALUES (@id, @account, @name, @faction, @head, @voice, @flags, @universe, " +
                   "@np, @experience, @level, @skill_points, @owned_skills, @unlocked_items, @last_used, @layout, @leadership_level, @nominations, " +
-                  "@recency, @leadership_points, @leadership_floor, @slot, @deleted_at, @original_name, @respec_count, @respec_points)"
+                  "@recency, @leadership_points, @leadership_floor, @slot, @deleted_at, @original_name, @respec_count, @respec_points, @career_matches)"
                 : "UPDATE mag.characters SET account = @account, name = @name, faction = @faction, head_id = @head, voice_id = @voice, " +
                   "flags = @flags, universe_id = @universe, np_id = @np, experience = @experience, level = @level, skill_points = @skill_points, " +
                   "owned_skills = @owned_skills, unlocked_items = @unlocked_items, last_used_loadout = @last_used, loadout_layout_revision = @layout, " +
                   "leadership_level = @leadership_level, nominations = @nominations, matches_since_last_command = @recency, " +
                   "leadership_points = @leadership_points, leadership_level_floor = @leadership_floor, slot = @slot, deleted_at = @deleted_at, original_name = @original_name, " +
-                  "respec_count = @respec_count, respec_points = @respec_points, " +
+                  "respec_count = @respec_count, respec_points = @respec_points, career_matches = @career_matches, " +
                   "revision = revision + 1, updated_at = now() " +
                   "WHERE id = @id";
             using (var command = new NpgsqlCommand(sql, connection, transaction))
@@ -403,6 +409,8 @@ namespace Server.Medius
                 p.Add(Typed("deleted_at", NpgsqlDbType.TimestampTz,
                     c.DeletedAt is long deleted ? DateTimeOffset.FromUnixTimeSeconds(deleted).UtcDateTime : null));
                 p.Add(Text("original_name", c.OriginalName));
+                p.Add(Typed("career_matches", NpgsqlDbType.Jsonb,
+                    c.CareerMatches == null ? null : JsonSerializer.Serialize(c.CareerMatches, JsonOptions)));
                 p.Add(Typed("respec_count", NpgsqlDbType.Smallint, c.RespecCount is byte respecs ? (short)respecs : null));
                 p.Add(Typed("respec_points", NpgsqlDbType.Bigint, c.RespecPoints is uint balance ? (long)balance : null));
                 if (command.ExecuteNonQuery() != 1) throw new CharacterStoreConflictException("Character row changed concurrently.");
@@ -842,6 +850,11 @@ namespace Server.Medius
             foreach (var character in document.Characters)
             {
                 var node = JsonSerializer.SerializeToNode(character, JsonOptions).AsObject();
+                // jsonb reorders object keys. Use the same order on both
+                // backends when checking the digest after export or import.
+                if (character.CareerMatches != null)
+                    node["careerMatches"] = JsonSerializer.SerializeToNode(
+                        new SortedDictionary<string, GameplayStatistics>(character.CareerMatches, StringComparer.Ordinal), JsonOptions);
                 node["experience"] ??= 0;
                 node["level"] ??= 1;
                 // A live slot-0 character keeps the key it had when accounts had one character, so a

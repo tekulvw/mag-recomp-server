@@ -754,6 +754,8 @@ namespace Server.Medius
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
         if (capabilities.RepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
+        if (_store.CareerStatisticsEnabled && reservation.WireProtocol == 1793)
+            admissionCharacter["career_statistics"] = true;
         if (capabilities.AssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);
@@ -1295,9 +1297,12 @@ namespace Server.Medius
                         await _rewardSettlement.WaitAsync();
                         try
                         {
-                            result = _store.ApplyRewardForAccount(owner.Account, owner.CharacterId, reward.RewardId,
-                                $"world-{reward.WorldId}-{reward.MatchId}", reward.Kind, checked((int)reward.Units), reward.Leadership, reward.Frago);
-                            if (result.Result == MagNetResult.Success)
+                            string matchKey = $"world-{reward.WorldId}-{reward.MatchId}";
+                            result = reward.Statistics != null
+                                ? _store.ApplyStatistics(owner.Account, owner.CharacterId, matchKey, reward.Statistics)
+                                : _store.ApplyRewardForAccount(owner.Account, owner.CharacterId, reward.RewardId,
+                                    matchKey, reward.Kind, checked((int)reward.Units), reward.Leadership, reward.Frago);
+                            if (reward.Statistics == null && result.Result == MagNetResult.Success)
                                 DurableProgressionCommitted?.Invoke(owner.Account, owner.CharacterId);
                         }
                         finally { _rewardSettlement.Release(); }
@@ -1337,7 +1342,10 @@ namespace Server.Medius
                         settled.Add(reward.RewardId);
                         moved = ackRouted && ack.Rewards.All(next => !settled.Contains(next.RewardId));
                         if (ackRouted) await ObserveLoadoutSelectionsAsync(ack);
-                        Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
+                        if (reward.Statistics != null)
+                            Logger.Info($"Gameplay career statistics committed player={owner.Client.DmeId} character={owner.CharacterId} mode={reward.Statistics.Mode} counters={reward.Statistics.Values.Count} duplicate={result.Duplicate}");
+                        else
+                            Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
                     }
                     // The database works, but it can't read or change this character.
                     catch (Exception e) when (e is InvalidDataException || e is CharacterStoreConflictException)

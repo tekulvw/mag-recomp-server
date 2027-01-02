@@ -181,9 +181,15 @@ namespace Server.Medius
             var applied = new Dictionary<int, (string, string)>();
             using var exists = new NpgsqlCommand("SELECT to_regclass('mag.schema_migrations') IS NOT NULL", connection);
             if (!(bool)exists.ExecuteScalar()) return applied;
-            using var command = new NpgsqlCommand("SELECT version, name, sha256 FROM mag.schema_migrations ORDER BY version", connection);
+            // Additive migrations live separately. Already shipped binaries refuse
+            // any version above four in schema_migrations even for a nullable column.
+            using var extra = new NpgsqlCommand("SELECT to_regclass('mag.additive_migrations') IS NOT NULL", connection);
+            string union = (bool)extra.ExecuteScalar() ? " UNION ALL SELECT version, name, sha256 FROM mag.additive_migrations" : "";
+            using var command = new NpgsqlCommand("SELECT version, name, sha256 FROM mag.schema_migrations" + union + " ORDER BY version", connection);
             using var reader = command.ExecuteReader();
-            while (reader.Read()) applied[reader.GetInt32(0)] = (reader.GetString(1), reader.GetString(2));
+            while (reader.Read())
+                if (!applied.TryAdd(reader.GetInt32(0), (reader.GetString(1), reader.GetString(2))))
+                    throw new InvalidDataException("Duplicate character database migration.");
             return applied;
         }
 
@@ -217,7 +223,8 @@ namespace Server.Medius
                 {
                     using (var setup = new NpgsqlCommand(
                         "CREATE SCHEMA IF NOT EXISTS mag; CREATE TABLE IF NOT EXISTS mag.schema_migrations (" +
-                        "version integer PRIMARY KEY, name text NOT NULL, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())",
+                        "version integer PRIMARY KEY, name text NOT NULL, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); " +
+                        "CREATE TABLE IF NOT EXISTS mag.additive_migrations (LIKE mag.schema_migrations INCLUDING ALL)",
                         connection))
                         setup.ExecuteNonQuery();
                     var applied = ReadApplied(connection);
@@ -228,8 +235,9 @@ namespace Server.Medius
                         using var transaction = connection.BeginTransaction();
                         using (var apply = new NpgsqlCommand(migration.Sql, connection, transaction) { CommandTimeout = MaintenanceCommandTimeoutSeconds })
                             apply.ExecuteNonQuery();
+                        string ledger = migration.Version == 5 ? "additive_migrations" : "schema_migrations";
                         using (var record = new NpgsqlCommand(
-                            "INSERT INTO mag.schema_migrations (version, name, sha256) VALUES (@version, @name, @sha)", connection, transaction))
+                            $"INSERT INTO mag.{ledger} (version, name, sha256) VALUES (@version, @name, @sha)", connection, transaction))
                         {
                             record.Parameters.AddWithValue("version", migration.Version);
                             record.Parameters.AddWithValue("name", migration.Name);

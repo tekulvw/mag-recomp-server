@@ -168,6 +168,30 @@ internal static partial class LeadershipProgressionChecks
         Check(pg.BackendName == "postgres" && json.BackendName == "json", "Backend names");
     }));
 
+    public static void PostgresCareerStatistics() => WithDirectory(directory => WithPostgres("postgres career statistics", (database, connection) =>
+    {
+        Check(Scalar(connection, "SELECT max(version) FROM mag.schema_migrations") == 4 &&
+            Scalar(connection, "SELECT count(*) FROM mag.additive_migrations WHERE version=5") == 1,
+            "An older schema-four reader must still accept the additive migration");
+        LocalCharacterStore Open()
+        {
+            var store = LocalCharacterStore.ForPostgres(database);
+            store.CareerStatisticsEnabled = true;
+            return store;
+        }
+        Create(Open(), "alpha", "Alpha");
+        var sheet = new GameplayStatistics(3, new() { [130] = 1, [14] = 4 });
+        var replies = new ProgressionRewardOutcome[4];
+        Parallel.For(0, replies.Length, i => replies[i] = Open().ApplyStatistics("alpha", 1, "round-z", sheet));
+        Check(replies.All(o => o.Result == MagNetResult.Success) && replies.Count(o => !o.Duplicate) == 1, "concurrent statistics replay");
+        Check(Open().ApplyStatistics("alpha", 1, "round-a", sheet).Result == MagNetResult.Success, "second statistics round");
+        var json = new LocalCharacterStore(Path.Combine(directory, "export.json"), new Character212Checks.SyntheticCommitter());
+        Open().ExportTo(json, false);
+        json.CareerStatisticsEnabled = true;
+        Check(json.Summarize() == Open().Summarize() && json.ReadCharacter("alpha", 1).CareerStatistics[14] == 8 &&
+            json.ApplyStatistics("alpha", 1, "round-z", sheet).Duplicate, "career export lost totals or replay state");
+    }));
+
     public static void PostgresMigrations() => WithPostgres("postgres migrations", (database, connection) =>
     {
         Check(database.Migrate() == 0, "A second migration run applied something");

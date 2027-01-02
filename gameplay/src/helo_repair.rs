@@ -11,6 +11,7 @@ struct Candidate {
     packet: Option<Vec<u8>>,
     leadership: leadership_runtime::LeadershipPlan,
     credit: Option<repair_rewards::Plan>,
+    restored: bool,
     health_before: f32,
     percent: f32,
     position: [f32; 3],
@@ -116,6 +117,7 @@ impl<W: Write> Engine<W> {
             packet,
             leadership,
             credit,
+            restored: damage.health_hp() >= profile.max_health,
             health_before,
             percent,
             position,
@@ -165,6 +167,9 @@ impl<W: Write> Engine<W> {
         fleet.carriers[usize::from(candidate.index)].damage = candidate.damage;
         self.commit_leadership(candidate.leadership);
         self.active.as_mut().unwrap().last_event = now;
+        if self.v212.is_some() && candidate.restored && candidate.credit.is_some() {
+            self.active.as_mut().unwrap().vehicle_restored();
+        }
         let messages = candidate
             .credit
             .map_or_else(Vec::new, |plan| self.install_repair_credit(plan));

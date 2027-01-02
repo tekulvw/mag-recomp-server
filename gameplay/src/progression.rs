@@ -48,6 +48,7 @@ impl ProgressionSnapshot {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RewardKind {
+    CareerStatistics,
     EnemyKilled,
     EnemyKillAssist,
     EnemyFinished,
@@ -166,6 +167,8 @@ pub struct RewardEvent {
     pub leadership: Option<crate::leadership_progression::AwardContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frago: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistics: Option<crate::career_statistics::Sheet>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RewardRecipient {
@@ -262,6 +265,7 @@ impl RewardRecipient {
             units,
             leadership: None,
             frago: None,
+            statistics: None,
         }
     }
 }
@@ -309,6 +313,8 @@ pub(crate) fn round_identity(reservation: &crate::Reservation, ordinal: u64) -> 
 pub(crate) type ParticipantKey = (u32, String, u32);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RoundParticipation {
+    pub career: crate::career_statistics::Tracking,
+    pub career_mode: Option<i8>,
     pub match_experience: u32,
     pub statistics: std::collections::BTreeMap<u8, i32>,
     pub repair_credit: crate::repair_rewards::State,
@@ -339,6 +345,9 @@ impl RoundParticipation {
                 .saturating_add(pending.units.min(i32::MAX as u32) as i32)
         };
         let mut stats = Vec::new();
+        if self.career_mode.is_some() && pending.kind == RewardKind::TeammateHealed {
+            stats.push((32, add_units(32)));
+        }
         if let Some(stat) = pending.kind.statistic() {
             stats.push((stat, add_units(stat)));
         } else if pending.kind.is_match_result() && match_total > self.match_experience {
@@ -506,7 +515,39 @@ impl<W: Write> Engine<W> {
             }
         }
     }
-    pub(crate) fn remember_round_participant(&mut self, actor: &Active) {
+    /// A nonterminal world can empty before its rewards settle. Keep only
+    /// participants whose acknowledged XP can still advance their statistics.
+    pub(crate) fn detach_statistics(&mut self) {
+        if self.v212.is_none() || self.round_participants.is_empty() {
+            return;
+        }
+        for reward in self.pending_rewards.values() {
+            if self.reward_match_id.as_ref() != Some(&reward.match_id)
+                || reward.kind == RewardKind::CareerStatistics
+            {
+                continue;
+            }
+            let key = (
+                reward.world_id,
+                reward.account_id.clone(),
+                reward.character_id,
+            );
+            if let Some(row) = self.round_participants.get(&key)
+                && row.career_mode.is_some()
+            {
+                let entry = self
+                    .reward_backlog
+                    .detached
+                    .entry((reward.match_id.clone(), reward.character_id))
+                    .or_insert_with(|| (0, row.clone()));
+                entry.0 += 1;
+            }
+        }
+    }
+
+    pub(crate) fn remember_round_participant(&mut self, actor: &mut Active, now: Duration) {
+        self.departing_statistics(actor, now);
+        let game_type = self.match_profile().game_type;
         if self.match_profiles.is_some()
             && self
                 .released_reservations
@@ -528,6 +569,10 @@ impl<W: Write> Engine<W> {
                 RoundParticipation {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
+                    career: actor.career.clone(),
+                    career_mode: (self.v212.is_some() && actor.career_enabled())
+                        .then(|| crate::protocol_v212::live::game_type_to_v212(game_type))
+                        .flatten(),
                     repair_credit: actor.repair_credit,
                 },
             );
@@ -587,6 +632,10 @@ impl<W: Write> Engine<W> {
                 *participation = RoundParticipation {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
+                    career: actor.career.clone(),
+                    career_mode: (self.v212.is_some() && actor.career_enabled())
+                        .then(|| crate::protocol_v212::live::game_type_to_v212(game_type))
+                        .flatten(),
                     repair_credit: actor.repair_credit,
                 };
             }
@@ -750,6 +799,11 @@ impl<W: Write> Engine<W> {
         {
             return Err("reward_identity_mismatch");
         }
+        if pending.kind == RewardKind::CareerStatistics {
+            self.record(json!({"op":"career_statistics_committed","reward_id":reward_id,"player_id":player_id,"match_id":pending.match_id}),wall)?;
+            self.retire_reward(pending, receipt);
+            return Ok(Vec::new());
+        }
         if pending.leadership.is_some() {
             if !pending.kind.is_match_result()
                 || leadership.is_none()
@@ -804,6 +858,28 @@ impl<W: Write> Engine<W> {
             }
         }
         self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;
+        let detached_key = (pending.match_id.clone(), pending.character_id);
+        let detached = self
+            .reward_backlog
+            .detached
+            .get_mut(&detached_key)
+            .and_then(|(left, row)| {
+                *left -= 1;
+                row.settle(&pending, &receipt);
+                crate::career_statistics::settled(&pending, row)
+            });
+        if matches!(
+            self.reward_backlog.detached.get(&detached_key),
+            Some((0, _))
+        ) {
+            self.reward_backlog.detached.remove(&detached_key);
+        }
+        let checkpoint = live
+            .participation
+            .as_ref()
+            .or_else(|| retained.iter().find_map(|(_, p)| p.participation.as_ref()))
+            .and_then(|p| crate::career_statistics::settled(&pending, p))
+            .or(detached);
         live.install(
             self.peers.values_mut().chain(self.active.iter_mut()),
             &mut self.round_participants,
@@ -813,6 +889,15 @@ impl<W: Write> Engine<W> {
             let cohort = self.results_cohorts.get_mut(&match_id).unwrap();
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);
         }
+        self.retire_reward(pending, receipt);
+        if let Some(event) = checkpoint {
+            self.commit_rewards(vec![event]);
+        }
+        Ok(messages)
+    }
+
+    fn retire_reward(&mut self, pending: RewardEvent, receipt: CommittedReward) {
+        let reward_id = pending.reward_id.clone();
         self.pending_rewards.remove(&reward_id);
         self.reward_order.remove(&pending);
         debug_assert_eq!(self.pending_rewards.len(), self.reward_order.len());
@@ -823,7 +908,6 @@ impl<W: Write> Engine<W> {
                 self.committed_rewards.remove(&id);
             }
         }
-        Ok(messages)
     }
 }
 

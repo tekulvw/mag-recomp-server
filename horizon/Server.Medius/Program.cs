@@ -99,6 +99,7 @@ namespace Server.Medius
             store.StartingLevel = StartingLevel; store.TrainingLevel = TrainingLevel; store.OpenMatchRowTtl = OpenMatchRowTtl;
             store.RespecPointsFloor = RespecPointsFloor; store.RespecFeeCap = RespecFeeCap;
             store.EverythingOwned212 = EverythingOwned212;
+            store.CareerStatisticsEnabled = CareerStatisticsEnabled;
             store.LedgerMaintenance = message => Logger.Info(message);
             return store;
         }
@@ -197,9 +198,18 @@ namespace Server.Medius
                 throw new InvalidDataException($"{variable} must be between {minimum} and {catalog.MaximumLevel}.");
             return level;
         }
+        internal static bool CareerStatisticsEnabled { get; private set; }
+
         internal static void LoadCharacterCatalog()
         {
             EverythingOwned212 = false;
+            CareerStatisticsEnabled = Environment.GetEnvironmentVariable("MAG_CAREER_STATISTICS_212") switch
+            {
+                null or "0" => false,
+                "1" when Settings.MagProtocolVersion == 1793 && Settings.MagApplicationId == 20231 &&
+                    MagRetail212CharacterProfile.IsCharacterManifest(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)) => true,
+                _ => throw new InvalidDataException("MAG_CAREER_STATISTICS_212 requires 0 or 1 and a full 1793 character profile when enabled.")
+            };
             if (Settings.MagProtocolVersion == 1793 &&
                 MagRetail212CharacterProfile.IsCharacterManifest(Environment.GetEnvironmentVariable(MagRetail212BootstrapProfile.ProfileVariable)))
             {
@@ -515,6 +525,7 @@ namespace Server.Medius
             PublishActiveAccounts();
             DmePortBudget = MagDmePortBudget.FromEnvironment();
             StartVoiceSanctions();
+            MagCareerEndpoint.StartConfigured(message => Logger.Info(message));
             StartAdminApi();
             StartMetrics();
 

@@ -5050,6 +5050,7 @@ mod tests {
             units: 1,
             leadership: None,
             frago: None,
+            statistics: None,
         };
         engine.commit_rewards(vec![reward.clone()]);
         assert!(select(&mut engine, "formation-2", "p-1-0-2").ok);

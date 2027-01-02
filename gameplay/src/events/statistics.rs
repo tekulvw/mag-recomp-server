@@ -19,13 +19,150 @@ pub(super) struct StatisticsPlan {
     /// kill a human made, for Escalation's Enemy Faction Killer.
     kills: Vec<(String, u16, u8, u8)>,
 }
-fn increment(plan: &mut EventPlan, actor: &Active, stat: u8) {
+pub(super) fn increment(plan: &mut EventPlan, actor: &Active, stat: u8) {
     let value = plan
         .statistics
         .increments
         .entry((actor.reservation.id.clone(), stat))
         .or_default();
     *value = value.saturating_add(1);
+}
+
+pub(super) fn weapon_kill<W: Write>(
+    engine: &Engine<W>,
+    plan: &mut EventPlan,
+    active: &Active,
+    weapon: death_notifications::Weapon,
+    location: u8,
+) -> Result<(), &'static str> {
+    use death_notifications::Weapon;
+    let stat = match weapon {
+        Weapon::Firearm(item) => {
+            if matches!(
+                death_notifications::head_flag(engine.item_catalog.retail_combat()?, location)?,
+                protocol::HeadRegionHit::Head
+            ) {
+                increment(plan, active, 22);
+            }
+            match engine.item_catalog.retail_firearm_category(item) {
+                Some("kWepCategoryAssaultRifle") => Some(65),
+                Some("kWepCategoryMachineGun") => Some(69),
+                Some("kWepCategoryShotgun") => Some(74),
+                Some("kWepCategorySideArm") => Some(75),
+                Some("kWepCategorySniperRifle") => Some(76),
+                Some("kWepCategorySubMachineGun") => Some(77),
+                _ => None,
+            }
+        }
+        Weapon::Melee(_) => Some(68),
+        Weapon::MountedPrimary(_) => Some(81),
+    };
+    if let Some(id) = stat {
+        increment(plan, active, id);
+    }
+
+    Ok(())
+}
+
+// Compare admitted before/after images in the owning transaction. A repeated
+// hit on a wreck or damage assigned to another source must never credit us.
+fn vehicle_kills<W: Write>(engine: &Engine<W>, plan: &mut EventPlan, actor: &Active) {
+    let attacker = 0x0380_0000 | u32::from(actor.reservation.player);
+    let mut ids = Vec::new();
+    if let (Some(before), Some(after), Some(catalog)) = (
+        &engine.ground_runtime,
+        &plan.ground_runtime,
+        &engine.ground_vehicles,
+    ) {
+        for vehicle in after
+            .vehicles()
+            .filter(|v| v.is_dead() && v.last_attacker == attacker)
+        {
+            let index = vehicle.key.index;
+            if before
+                .get(index)
+                .is_some_and(|v| v.key == vehicle.key && !v.is_dead())
+                && let Some(creation) = catalog.vehicle(index)
+            {
+                if creation.team == actor.team() {
+                    ids.push(21);
+                } else {
+                    ids.push(18);
+                    if catalog
+                        .vehicle_source(index)
+                        .is_some_and(|s| s.spawn_type == 9)
+                    {
+                        ids.push(19);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(after) = &plan.helo_runtime
+        && let Some(before) = engine
+            .domination_gameplay
+            .as_ref()
+            .and_then(|w| w.state.helo.as_ref())
+    {
+        for (old, new) in before.carriers.iter().zip(&after.carriers) {
+            if old.damage.health_hp() > 0.
+                && new.damage.health_hp() == 0.
+                && new.damage.wire.last_attacker == attacker
+            {
+                if new.creation(0, 0).base.team == actor.team() {
+                    ids.push(21);
+                } else {
+                    ids.extend([18, 23]);
+                }
+            }
+        }
+    }
+    for stat in ids {
+        increment(plan, actor, stat);
+    }
+}
+
+// IDs here are the same engine keys used by progression. Orders introduced
+// with 2.12 use their 1793 IDs directly, like the Escalation counters.
+pub(super) fn command(
+    plan: &mut EventPlan,
+    actor: &Active,
+    ability: crate::active_abilities::Ability,
+) {
+    use crate::active_abilities::Ability::*;
+    let id = match ability {
+        None => return,
+        ClusterBomb => 105,
+        MortarBarrage => 107,
+        PrecisionStrike => 109,
+        ReconUav => 110,
+        Sensor => 111,
+        GasBombardment => 127,
+        StrafingRun => 128,
+        GuidedArtillery => 129,
+    };
+    increment(plan, actor, id);
+}
+pub(super) fn strategic(plan: &mut EventPlan, actor: &Active, code: u16) {
+    use crate::strategic_abilities::StrategicAbility::{self, *};
+    let Ok(ability) = StrategicAbility::from_code(code) else {
+        return;
+    };
+    let id = match ability {
+        SensorSweep => 115,
+        Blockade => 117,
+        SignalsJamming => 112,
+        RapidRedeploy => 119,
+        TacticalStrike => 116,
+    };
+    increment(plan, actor, id);
+}
+
+pub(super) fn healed_self(plan: &mut EventPlan, actor: &Active, units: u32) {
+    plan.statistics.increments.insert(
+        (actor.reservation.id.clone(), 33),
+        units.min(i32::MAX as u32) as i32,
+    );
 }
 
 pub(super) fn firearm_assists(plan: &mut EventPlan, assists: &firearm_assists::Plan) {
@@ -223,6 +360,7 @@ impl BotKilledHuman {
                     && actor.reward_statistics.get(&DEATHS).copied().unwrap_or(0) == self.previous
             })
             .ok_or("stale_bot_victim_statistic")?;
+        victim.career.streak = 0;
         victim.reward_statistics.insert(DEATHS, self.deaths);
         Ok(self.messages)
     }
@@ -272,6 +410,15 @@ fn stage_with_source<W: Write>(
             died(engine, plan, victim, damage, authoritative_source);
         }
     }
+    if engine.v212.is_some() && active.career_enabled() && !authoritative_source {
+        vehicle_kills(engine, plan, active);
+        if plan.replication.spawn_delta.is_some() {
+            increment(plan, active, 102);
+            if plan.parachute_spawn.is_some() {
+                increment(plan, active, 103);
+            }
+        }
+    }
     let actors: Vec<_> = engine.active.iter().chain(engine.peers.values()).collect();
     for ((id, stat), delta) in &plan.statistics.increments {
         let Some(actor) = actors.iter().find(|a| &a.reservation.id == id) else {
@@ -288,6 +435,32 @@ fn stage_with_source<W: Write>(
             .entry(id.clone())
             .or_default()
             .insert(*stat, value);
+    }
+    if engine.v212.is_some() {
+        for actor in &actors {
+            if actor.career_enabled()
+                && let Some(stats) = plan.statistics.updates.get_mut(&actor.reservation.id)
+                && let Some(total) = stats.get(&KILLS)
+            {
+                let best = actor.career.streak.saturating_add(
+                    *total
+                        - actor
+                            .reward_statistics
+                            .get(&KILLS)
+                            .copied()
+                            .unwrap_or_default(),
+                );
+                if best
+                    > actor
+                        .reward_statistics
+                        .get(&15)
+                        .copied()
+                        .unwrap_or_default()
+                {
+                    stats.insert(15, best);
+                }
+            }
+        }
     }
     let initial = plan.replication.initial_objects.is_some();
     for actor in &actors {
@@ -364,6 +537,21 @@ fn stage_with_source<W: Write>(
 pub(super) fn commit<W: Write>(engine: &mut Engine<W>, plan: StatisticsPlan) {
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
         if let Some(stats) = plan.updates.get(&actor.reservation.id) {
+            if engine.v212.is_some() && actor.career_enabled() {
+                if let Some(total) = stats.get(&KILLS) {
+                    let increase = total.saturating_sub(
+                        actor
+                            .reward_statistics
+                            .get(&KILLS)
+                            .copied()
+                            .unwrap_or_default(),
+                    );
+                    actor.career.streak = actor.career.streak.saturating_add(increase);
+                }
+                if stats.contains_key(&DEATHS) {
+                    actor.career.streak = 0;
+                }
+            }
             actor.reward_statistics.extend(stats);
         }
     }

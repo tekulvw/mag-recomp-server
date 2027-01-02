@@ -2677,6 +2677,7 @@ fn interdiction_team_one_capture_uses_ordinary_deduplicated_rewards() {
     let world = World::new();
     let mut engine = interdiction_world(&world);
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.reservation.character.career_statistics = Some(true);
         actor.reservation.character.character_id = Some(u32::from(actor.reservation.player) + 1);
         actor.reservation.character.account_id =
             Some(format!("synthetic-account-{}", actor.reservation.player));
@@ -2704,6 +2705,7 @@ fn interdiction_team_one_capture_uses_ordinary_deduplicated_rewards() {
     assert_eq!(request(&mut engine, 1, A, Deactivate, at(1000)), Ack);
     engine.tick_match_clock(at(4000), 1).unwrap();
     engine.tick_match_clock(at(24000), 1).unwrap();
+    assert_eq!(actor(&engine, 1).reward_statistics.get(&130), Some(&1));
     let rewards = engine.pending_reward_batch();
     assert_eq!(rewards.len(), 2);
     assert_eq!(

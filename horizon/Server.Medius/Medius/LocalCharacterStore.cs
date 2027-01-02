@@ -31,7 +31,7 @@ namespace Server.Medius
         // Historical rows could carry eligibility with no recorded point balance.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public byte? LeadershipLevelFloor { get; set; }
     }
-    public sealed class StoredCharacter
+    public sealed partial class StoredCharacter
     {
         [JsonExtensionData] public Dictionary<string, JsonElement> ExtensionData { get; set; }
         public string Account { get; set; }
@@ -476,6 +476,7 @@ namespace Server.Medius
         private static StoredCharacter Owned(IEnumerable<StoredCharacter> characters, string account, uint characterId) =>
             characters.SingleOrDefault(c => c.Account == account && c.Id == characterId && !c.Deleted);
         private static bool Valid(StoredCharacter c, int schema) => c != null && c.Id > 0 && ValidName(c.Name) && c.Faction <= 2 &&
+            (c.CareerMatches == null || c.CareerMatches.All(m => ValidRewardKey(m.Key) && m.Value?.Valid == true)) &&
             c.Slot < CharacterSlots && (c.DeletedAt == null || c.DeletedAt >= 0) &&
             (c.OriginalName == null || c.DeletedAt != null && ValidName(c.OriginalName)) &&
             (c.Experience == null || c.Experience >= 0) && (c.Level == null || c.Level >= 1) &&

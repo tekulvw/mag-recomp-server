@@ -10,6 +10,8 @@ namespace Server.Medius
     {
         public string Account { get; init; }
         public uint CharacterId { get; init; }
+        public Dictionary<byte, long> CareerStatistics { get; init; }
+        public Dictionary<string, Dictionary<byte, long>> CareerByMode { get; init; }
         public string Name { get; init; }
         public int Faction { get; init; }
         /// <summary>The character's slot on its account (for a deleted character, the slot it last held).</summary>
@@ -170,6 +172,7 @@ namespace Server.Medius
             bool next = catalog != null && r.Level < catalog.MaximumLevel;
             return new MagAdminAccount
             {
+                CareerStatistics = c.CareerStatistics, CareerByMode = c.CareerByMode,
                 Account = c.Account, CharacterId = c.Id, Name = c.Name, Faction = c.Faction, Slot = c.Slot,
                 DeletedAt = c.DeletedAt is long deleted ? DateTimeOffset.FromUnixTimeSeconds(deleted) : null,
                 Level = r.Level, Experience = r.Experience, SkillPoints = r.SkillPoints,

@@ -428,6 +428,18 @@ impl<W: Write> Engine<W> {
             .map(|s| json!({"team":s.team,"points":s.points,"reason":s.reason as u8}))
             .collect();
         self.commit_round_update(next, results, effects, now, wall)?;
+        for reward in &ordinary {
+            if reward.kind == progression::RewardKind::PrimaryObjectiveSecured
+                && let Some(actor) = self
+                    .active
+                    .iter_mut()
+                    .chain(self.peers.values_mut())
+                    .find(|a| a.career_enabled() && a.reservation.id == reward.reservation_id)
+            {
+                let secured = actor.reward_statistics.entry(130).or_default();
+                *secured = secured.saturating_add(1);
+            }
+        }
         self.commit_rewards(ordinary);
         if let Some(packet) = packet {
             for actor in self

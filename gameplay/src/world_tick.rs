@@ -155,6 +155,7 @@ impl<W: Write> Engine<W> {
         self.vehicle_contacts.end_tick();
         match result {
             Ok(messages) => {
+                self.checkpoint_statistics(now);
                 let mut response = self.world_response(request_id, messages);
                 // Only when due: a subscription began or a membership changed.
                 response.voice_groups = self.next_voice_groups();

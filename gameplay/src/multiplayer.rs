@@ -1211,7 +1211,7 @@ impl<W: Write> Engine<W> {
             // instead of failing as an identity mismatch while other peers remain,
             // which would otherwise leave the account's release pending in Horizon.
             self.retire_reservation_id(&id);
-            let removed = self
+            let mut removed = self
                 .peers
                 .remove(&id)
                 .or_else(|| {
@@ -1222,7 +1222,7 @@ impl<W: Write> Engine<W> {
                     }
                 })
                 .unwrap();
-            self.remember_round_participant(&removed);
+            self.remember_round_participant(&mut removed, now);
             if let Some(index) = self.ground_driver_seat_index(&removed) {
                 self.queue_ground_driver_revocation(index, now)?;
             }

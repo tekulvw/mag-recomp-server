@@ -864,6 +864,7 @@ actor_effect_state! {
     static_resupply: Vec<crate::human_static_resupply::Session>,
     last_damage: replication::CharacterDamage,
     healing: Option<progression::HealingSession>,
+    career: crate::career_statistics::Tracking,
     reward_statistics: std::collections::BTreeMap<u8, i32>,
     pending_firearm_assist_rows: std::collections::BTreeMap<u16, firearm_assist_publication::Pending>,
     repair_credit: crate::repair_rewards::State,

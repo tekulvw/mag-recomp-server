@@ -147,6 +147,18 @@ impl<W: Write> Engine<W> {
         &self,
         character: &Character,
     ) -> Result<skill_catalog::OwnedModifiers, &'static str> {
+        if character.career_statistics == Some(true)
+            && (self.v212.is_none()
+                || !matches!(
+                    protocol_v212::live::game_type_to_v212(self.match_profile().game_type),
+                    Some(0..=4)
+                )
+                || character.account_id.is_none()
+                || character.character_id.is_none()
+                || character.progression.is_none())
+        {
+            return Err("career_statistics_requires_authenticated_1793_progression");
+        }
         let modifiers = match character.skills {
             Some(owned) => self
                 .skill_catalog
@@ -268,6 +280,7 @@ impl<W: Write> Engine<W> {
             reward_match_id,
             match_experience: participation.match_experience,
             reward_statistics: participation.statistics,
+            career: participation.career.rejoin(),
             repair_credit: participation.repair_credit,
             next_heal_allowed: Duration::ZERO,
             projectiles: projectile::ProjectileFlights::default(),

@@ -387,6 +387,7 @@ impl<W: Write> Engine<W> {
         }
         if let Some(notice) = notice {
             self.record(json!({"op":"match_terminal","match_terminal":notice}), wall)?;
+            self.result_statistics(now, start.expect("new outcome"));
             self.match_terminal = Some(notice);
             for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
                 actor.pending_spawn_deadline = None;

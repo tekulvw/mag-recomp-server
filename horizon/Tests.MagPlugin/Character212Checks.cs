@@ -307,7 +307,7 @@ internal static class Character212Checks
         var properties = names.Select(name => type.GetProperty(name, BindingFlags.Static | BindingFlags.Public)).ToArray();
         var previous = properties.Select(property => property.GetValue(null)).ToArray();
         fixture.Env["MAG_TRAINING_LEVEL"] = "4"; fixture.Env["MAG_RESPEC_POINTS_FLOOR"] = "3000"; fixture.Env["MAG_RESPEC_FEE_CAP"] = "3000";
-        var variables = fixture.Env.Keys.Concat(new[] {"MAG_WORLD_REGISTRY", "MAG_STARTING_LEVEL"}).Distinct().ToArray();
+        var variables = fixture.Env.Keys.Concat(new[] {"MAG_WORLD_REGISTRY", "MAG_STARTING_LEVEL", "MAG_CAREER_STATISTICS_212"}).Distinct().ToArray();
         var oldEnvironment = variables.ToDictionary(name => name, Environment.GetEnvironmentVariable);
         var settings = Server.Medius.Program.Settings;
         int oldApp = settings.MagApplicationId; uint oldProtocol = settings.MagProtocolVersion;
@@ -321,6 +321,20 @@ internal static class Character212Checks
             Check(store.SkillCatalog?.ParentTreeRules == true && store.TrainingCompletionCatalog?.CompletedFlagMask == 1 && store.TrainingLevel == 4 &&
                 store.RespecPointsFloor == 3000 && store.RespecFeeCap == 3000 && store.StartingLevel == null && store.LoadoutCatalog != null,
                 "Program did not configure the 2.12 character store");
+            Check(!store.CareerStatisticsEnabled, "Statistics must default off");
+            Environment.SetEnvironmentVariable("MAG_CAREER_STATISTICS_212", "1");
+            load.Invoke(null, null);
+            Check(Server.Medius.Program.CreateJsonCharacterStore(Path.Combine(fixture.Directory, "unopened.json")).CareerStatisticsEnabled, "Statistics missing on 1793");
+            settings.MagProtocolVersion = 1740;
+            try {load.Invoke(null, null); throw new Exception("Statistics enabled for 1740");}
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException) { }
+            settings.MagProtocolVersion = 1793;
+            Environment.SetEnvironmentVariable("MAG_CAREER_STATISTICS_212", "true");
+            try {load.Invoke(null, null); throw new Exception("Non-numeric statistics flag accepted");}
+            catch (TargetInvocationException error) when (error.InnerException is InvalidDataException) { }
+            Environment.SetEnvironmentVariable("MAG_CAREER_STATISTICS_212", "0");
+            load.Invoke(null, null);
+            Check(!Server.Medius.Program.CreateJsonCharacterStore(Path.Combine(fixture.Directory, "unopened.json")).CareerStatisticsEnabled, "Statistics stayed on");
             Environment.SetEnvironmentVariable("MAG_TRAINING_LEVEL", "5");
             try {load.Invoke(null, null); throw new Exception("Training level above the catalog's maximum accepted");}
             catch (TargetInvocationException error) when (error.InnerException is InvalidDataException) { }
