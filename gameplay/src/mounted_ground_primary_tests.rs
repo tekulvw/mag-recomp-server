@@ -807,6 +807,36 @@ fn death_notice_bytes(actor: &Active) -> Vec<&[u8]> {
 }
 
 #[test]
+fn career_mounted_primary_counts_only_its_own_turret_class() {
+    for (item, expected) in [(4, 84), (5, 87), (6, 87)] {
+        let mut engine = mounted_notice_fixture(item);
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        engine
+            .active
+            .as_mut()
+            .unwrap()
+            .reservation
+            .character
+            .career_statistics = Some(true);
+        let hit = native_hit(0x0380_0002, 190);
+        dispatch_hit(&mut engine, &hit, Transport::Tcp, 3300).unwrap();
+        dispatch_hit(&mut engine, &hit, Transport::Udp, 3301).unwrap();
+        let totals = &engine.active.as_ref().unwrap().reward_statistics;
+        let mounted: Vec<_> = totals
+            .iter()
+            .filter_map(|(&id, &value)| {
+                let id = protocol_v212::live::stat_to_v212(id)?;
+                matches!(id, 84..=87).then_some((id, value))
+            })
+            .collect();
+        assert_eq!(mounted, [(expected, 1)], "item {item}");
+    }
+}
+
+#[test]
 fn mounted_primary_death_notifies_both_squads_once_using_the_held_weapon() {
     for item in [4, 5, 6] {
         let mut engine = mounted_notice_fixture(item);

@@ -488,6 +488,7 @@ fn refresh_codec_is_strict_and_hello_advertises_both_armory_capabilities() {
     }
     let response = engine.handle(
         Request::Hello {
+            career_statistics: false,
             v: 2,
             request_id: "synthetic-cap".into(),
         },

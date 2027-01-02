@@ -63,6 +63,7 @@ pub(super) fn select(engine: &mut Engine<Vec<u8>>, index: u8, now: u64) -> Respo
 fn hello(engine: &mut Engine<Vec<u8>>, now: u64) -> Value {
     serde_json::to_value(engine.handle(
         Request::Hello {
+            career_statistics: false,
             v: 2,
             request_id: "synthetic-hello".into(),
         },

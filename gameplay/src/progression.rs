@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, time::Duration};
 /// Acknowledgements kept so that a repeated one is answered instead of refused.
 const RETAINED_ACKNOWLEDGEMENTS: usize = 256;
-/// Horizon takes a shorter list as every reward still pending, and may then
+/// Horizon treats a short poll without more_statistics as complete and may
 /// forget players who left. Change `RewardsPerReply` in its
 /// LocalDmeHost.RewardOwners.cs together with this.
 pub const MAX_REWARD_BATCH: usize = 32;
@@ -48,6 +48,7 @@ impl ProgressionSnapshot {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RewardKind {
+    CareerStatistics,
     EnemyKilled,
     EnemyKillAssist,
     EnemyFinished,
@@ -166,6 +167,8 @@ pub struct RewardEvent {
     pub leadership: Option<crate::leadership_progression::AwardContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frago: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub statistics: Option<crate::career_statistics::Sheet>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RewardRecipient {
@@ -262,6 +265,7 @@ impl RewardRecipient {
             units,
             leadership: None,
             frago: None,
+            statistics: None,
         }
     }
 }
@@ -309,6 +313,8 @@ pub(crate) fn round_identity(reservation: &crate::Reservation, ordinal: u64) -> 
 pub(crate) type ParticipantKey = (u32, String, u32);
 #[derive(Clone, Debug, Default)]
 pub(crate) struct RoundParticipation {
+    pub career: crate::career_statistics::Tracking,
+    pub career_mode: Option<i8>,
     pub match_experience: u32,
     pub statistics: std::collections::BTreeMap<u8, i32>,
     pub repair_credit: crate::repair_rewards::State,
@@ -339,6 +345,9 @@ impl RoundParticipation {
                 .saturating_add(pending.units.min(i32::MAX as u32) as i32)
         };
         let mut stats = Vec::new();
+        if self.career_mode.is_some() && pending.kind == RewardKind::TeammateHealed {
+            stats.push((32, add_units(32)));
+        }
         if let Some(stat) = pending.kind.statistic() {
             stats.push((stat, add_units(stat)));
         } else if pending.kind.is_match_result() && match_total > self.match_experience {
@@ -506,7 +515,39 @@ impl<W: Write> Engine<W> {
             }
         }
     }
-    pub(crate) fn remember_round_participant(&mut self, actor: &Active) {
+    /// A nonterminal world can empty before its rewards settle. Keep only
+    /// participants whose acknowledged XP can still advance their statistics.
+    pub(crate) fn detach_statistics(&mut self) {
+        if self.v212.is_none() || self.round_participants.is_empty() {
+            return;
+        }
+        for reward in self.pending_rewards.values() {
+            if self.reward_match_id.as_ref() != Some(&reward.match_id)
+                || reward.kind == RewardKind::CareerStatistics
+            {
+                continue;
+            }
+            let key = (
+                reward.world_id,
+                reward.account_id.clone(),
+                reward.character_id,
+            );
+            if let Some(row) = self.round_participants.get(&key)
+                && row.career_mode.is_some()
+            {
+                let entry = self
+                    .reward_backlog
+                    .detached
+                    .entry((reward.match_id.clone(), reward.character_id))
+                    .or_insert_with(|| (0, row.clone()));
+                entry.0 += 1;
+            }
+        }
+    }
+
+    pub(crate) fn remember_round_participant(&mut self, actor: &mut Active, now: Duration) {
+        self.departing_statistics(actor, now);
+        let game_type = self.match_profile().game_type;
         if self.match_profiles.is_some()
             && self
                 .released_reservations
@@ -528,17 +569,89 @@ impl<W: Write> Engine<W> {
                 RoundParticipation {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
+                    career: actor.career.clone(),
+                    career_mode: (self.v212.is_some() && actor.career_enabled())
+                        .then(|| crate::protocol_v212::live::game_type_to_v212(game_type))
+                        .flatten(),
                     repair_credit: actor.repair_credit,
                 },
             );
         }
     }
 
+    // Discovery also serves old lobbies with strict reward parsers. Only a
+    // negotiated receipt poll may see sheets or advance the retry cursor.
+    pub(crate) fn poll_rewards(&mut self, response: &mut crate::Response, wants_sheets: bool) {
+        let include = wants_sheets && self.v212.is_some();
+        let batch = self.reward_batch(include);
+        if include
+            && batch.len() < MAX_REWARD_BATCH
+            && batch.iter().filter(|r| r.statistics.is_some()).count()
+                < self.reward_backlog.sheets.len()
+        {
+            response.more_statistics = Some(true);
+        }
+        if let Some(last) = batch.last().filter(|r| r.statistics.is_some()) {
+            self.reward_backlog.last_sheet_polled =
+                Some((last.match_id.clone(), last.character_id));
+        }
+        response.rewards = batch;
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
-        self.reward_order
+        self.reward_batch(true)
+    }
+
+    // The host polls the complete batch via hello. During an outage avoid
+    // serializing every pending sheet on every client event and world frame.
+    pub(crate) fn offered_rewards(&mut self, now: Duration) -> Vec<RewardEvent> {
+        let due =
+            !self.reward_backlog.sheets.is_empty() && now >= self.reward_backlog.next_sheet_offer;
+        if due {
+            self.reward_backlog.next_sheet_offer = now + Duration::from_secs(1);
+        }
+        self.reward_batch(due)
+    }
+
+    fn reward_batch(&self, include_sheets: bool) -> Vec<RewardEvent> {
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut batch: Vec<_> = self
+            .reward_order
             .list(MAX_REWARD_BATCH)
-            .filter_map(|id| self.pending_rewards.get(id).cloned())
-            .collect()
+            .filter_map(|id| self.pending_rewards.get(id))
+            .cloned()
+            .collect();
+        if include_sheets && batch.len() < MAX_REWARD_BATCH {
+            // Start strictly after the last offered key even if it was just
+            // retired. Wrap once without repeating a sheet.
+            let sheets = &self.reward_backlog.sheets;
+            let start = self
+                .reward_backlog
+                .last_sheet_polled
+                .as_ref()
+                .map_or(Unbounded, Excluded);
+            let ordered = sheets.range((start, Unbounded)).chain(sheets.iter());
+            let room = MAX_REWARD_BATCH - batch.len();
+            // Leave the legacy envelope to game messages, XP and selections
+            // first. Charge the full encoded reward, its comma and the array
+            // field. Stop at the first deferred sheet so polls resume there.
+            let mut remaining = 32 * 1024 - br#","rewards":[]"#.len();
+            for (_, sheet) in ordered.take(room.min(sheets.len())) {
+                if !self.per_recipient_reply_budget {
+                    let bytes = serde_json::to_vec(sheet)
+                        .expect("serializable reward")
+                        .len()
+                        + 1;
+                    let Some(left) = remaining.checked_sub(bytes) else {
+                        break;
+                    };
+                    remaining = left;
+                }
+                batch.push(sheet.clone());
+            }
+        }
+        batch
     }
     /// Whether a tick of this heal still earns its healer something. One who
     /// came back has a new reservation, but the credit names the old one.
@@ -587,6 +700,10 @@ impl<W: Write> Engine<W> {
                 *participation = RoundParticipation {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
+                    career: actor.career.clone(),
+                    career_mode: (self.v212.is_some() && actor.career_enabled())
+                        .then(|| crate::protocol_v212::live::game_type_to_v212(game_type))
+                        .flatten(),
                     repair_credit: actor.repair_credit,
                 };
             }
@@ -739,6 +856,27 @@ impl<W: Write> Engine<W> {
                 Err("reward_ack_conflict")
             };
         }
+        if reward_id.starts_with("career-") {
+            // A DB commit can race a newer checkpoint. Its ACK may never
+            // remove the replacement. Old or repeated ACKs are harmless.
+            if let Some((key, pending)) = self
+                .reward_backlog
+                .sheets
+                .iter()
+                .find(|(_, e)| e.reward_id == reward_id)
+            {
+                if pending.reservation_id != reservation_id
+                    || pending.world_id != world_id
+                    || pending.player_id != player_id
+                {
+                    return Err("reward_identity_mismatch");
+                }
+                let key = key.clone();
+                self.record(json!({"op":"career_statistics_committed","reward_id":reward_id,"player_id":player_id,"match_id":key.0}),wall)?;
+                self.reward_backlog.sheets.remove(&key);
+            }
+            return Ok(Vec::new());
+        }
         let pending = self
             .pending_rewards
             .get(&reward_id)
@@ -804,6 +942,34 @@ impl<W: Write> Engine<W> {
             }
         }
         self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;
+        let detached_key = (pending.match_id.clone(), pending.character_id);
+        let detached = self
+            .reward_backlog
+            .detached
+            .get_mut(&detached_key)
+            .and_then(|(left, row)| {
+                *left -= 1;
+                row.settle(&pending, &receipt);
+                crate::career_statistics::settled(&pending, row)
+            });
+        if matches!(
+            self.reward_backlog.detached.get(&detached_key),
+            Some((0, _))
+        ) {
+            self.reward_backlog.detached.remove(&detached_key);
+        }
+        // Live counters are sampled on the minute. After departure or
+        // outcome the final XP receipt must still update the old match.
+        let checkpoint = live
+            .participation
+            .as_ref()
+            .filter(|_| {
+                self.match_terminal.is_some()
+                    || !live.subject.as_ref().is_some_and(|s| s.original_actor)
+            })
+            .or_else(|| retained.iter().find_map(|(_, p)| p.participation.as_ref()))
+            .and_then(|p| crate::career_statistics::settled(&pending, p))
+            .or(detached);
         live.install(
             self.peers.values_mut().chain(self.active.iter_mut()),
             &mut self.round_participants,
@@ -813,6 +979,15 @@ impl<W: Write> Engine<W> {
             let cohort = self.results_cohorts.get_mut(&match_id).unwrap();
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);
         }
+        self.retire_reward(pending, receipt);
+        if let Some(event) = checkpoint {
+            self.reward_backlog.queue_statistics(event);
+        }
+        Ok(messages)
+    }
+
+    fn retire_reward(&mut self, pending: RewardEvent, receipt: CommittedReward) {
+        let reward_id = pending.reward_id.clone();
         self.pending_rewards.remove(&reward_id);
         self.reward_order.remove(&pending);
         debug_assert_eq!(self.pending_rewards.len(), self.reward_order.len());
@@ -823,7 +998,6 @@ impl<W: Write> Engine<W> {
                 self.committed_rewards.remove(&id);
             }
         }
-        Ok(messages)
     }
 }
 

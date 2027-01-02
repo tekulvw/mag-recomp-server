@@ -354,6 +354,12 @@ is online, and without --apply they are dry runs too.";
             output.WriteLine($"experience:   {c.Experience}");
             output.WriteLine($"skill points: {c.SkillPoints}");
             output.WriteLine($"respec:       {RespecSummary(c)}");
+            if (c.CareerStatistics != null)
+            {
+                output.WriteLine("career (1793 ID=value) " + string.Join(" ", c.CareerStatistics.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}")));
+                foreach (var row in c.CareerByMode.OrderBy(x => x.Key))
+                    output.WriteLine($"mode/faction {row.Key} " + string.Join(" ", row.Value.OrderBy(x => x.Key).Select(x => $"{x.Key}={x.Value}")));
+            }
             if (c.HasProgressionCatalog)
                 output.WriteLine(c.NextLevel != null
                     ? $"next level:   {c.NextLevel} at {c.NextLevelExperience} XP"

@@ -113,7 +113,7 @@ mod tests {
         net::{Ipv4Addr, TcpListener, TcpStream},
     };
 
-    fn poll_wire(engine: &Engine<Vec<u8>>, worker: &WorkerIdentity, request: Value) -> Value {
+    fn poll_wire(engine: &mut Engine<Vec<u8>>, worker: &WorkerIdentity, request: Value) -> Value {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let address = listener.local_addr().unwrap();
         let mut client = TcpStream::connect_timeout(&address, IO_DEADLINE).unwrap();
@@ -124,10 +124,15 @@ mod tests {
         let line = read_line(&mut stream, IO_DEADLINE).unwrap();
         let mut response = match worker.strip_request_envelope(&line) {
             Ok((body, fenced)) => {
-                let Request::Hello { request_id, .. } = parse_request(&body).unwrap() else {
+                let Request::Hello {
+                    request_id,
+                    career_statistics,
+                    ..
+                } = parse_request(&body).unwrap()
+                else {
                     panic!("expected a receipt poll");
                 };
-                engine.describe_worker(request_id, fenced)
+                engine.describe_worker(request_id, fenced, career_statistics)
             }
             Err(error) => Response::error(error.request_id, error.code),
         };
@@ -161,7 +166,7 @@ mod tests {
         let tick = engine.last_world_tick;
 
         let mut request = json!({"op":"hello","v":2,"request_id":"synthetic-poll"});
-        let discovery = poll_wire(&engine, &identity, request.clone());
+        let discovery = poll_wire(&mut engine, &identity, request.clone());
         assert_eq!(discovery["ok"], true);
         assert_eq!(discovery["worker_identity"], json!(identity));
         assert!(discovery.get("rewards").is_none());
@@ -170,14 +175,14 @@ mod tests {
             "worker_id": &identity.worker_id,
             "incarnation_id": "synthetic-superseded-incarnation"
         });
-        let stale = poll_wire(&engine, &identity, request.clone());
+        let stale = poll_wire(&mut engine, &identity, request.clone());
         assert_eq!(stale["error"], "worker_identity_mismatch");
         assert!(stale.get("rewards").is_none());
         assert!(stale.get("loadout_selections").is_none());
 
         request["worker_identity"] = json!(identity);
         for _ in 0..2 {
-            let reply = poll_wire(&engine, &identity, request.clone());
+            let reply = poll_wire(&mut engine, &identity, request.clone());
             assert_eq!(reply["ok"], true);
             assert_eq!(reply["request_id"], "synthetic-poll");
             assert_eq!(reply["worker_identity"], json!(identity));

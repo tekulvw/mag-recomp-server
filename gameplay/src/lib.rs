@@ -396,6 +396,8 @@ pub struct Character {
     pub repair_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist_rewards_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub career_statistics: Option<bool>,
 }
 fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -523,6 +525,8 @@ pub enum Direction {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Hello {
+        #[serde(default)]
+        career_statistics: bool,
         v: u8,
         request_id: String,
     },
@@ -730,7 +734,7 @@ impl Request {
     }
     fn header(&self) -> (u8, &str) {
         match self {
-            Self::Hello { v, request_id }
+            Self::Hello { v, request_id, .. }
             | Self::ConfigureMatch { v, request_id, .. }
             | Self::SelectMatchProfile { v, request_id, .. }
             | Self::Reserve { v, request_id, .. }
@@ -770,6 +774,9 @@ pub struct Response {
     pub messages: Vec<OutboundMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rewards: Vec<progression::RewardEvent>,
+    /// A negotiated poll hit the byte limit before listing all owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_statistics: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -811,6 +818,7 @@ impl Response {
             error: None,
             messages: Vec::new(),
             rewards: Vec::new(),
+            more_statistics: None,
             loadout_selections: Vec::new(),
             capabilities: Vec::new(),
             match_terminal: None,
@@ -1401,6 +1409,7 @@ struct Active {
     healing_sequence: u64,
     reward_match_id: String,
     match_experience: u32,
+    career: career_statistics::Tracking,
     reward_statistics: std::collections::BTreeMap<u8, i32>,
     repair_credit: repair_rewards::State,
     next_heal_allowed: Duration,
@@ -1570,6 +1579,7 @@ pub struct Engine<W: Write> {
     /// Served bridge workers refuse admission until `configure_match` has been
     /// accepted. In-process harnesses keep the singleton default.
     require_match_configuration: bool,
+    career_statistics_enabled: bool,
     /// The operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in and its explicit
     /// assumptions. Without it a 1793 `configure_match` stays refused.
     v212_enabled: Option<(protocol_v212::OptIn, protocol_v212::live::LiveConfig)>,
@@ -2886,6 +2896,16 @@ impl<W: Write> Engine<W> {
             return Response::error(request_id, code);
         }
         let hello = matches!(&request, Request::Hello { .. });
+        // A legacy single worker can also receive configure_match before
+        // its new control plane binds and discards the previous outbox.
+        let configuring = matches!(&request, Request::ConfigureMatch { .. });
+        let wants_sheets = matches!(
+            &request,
+            Request::Hello {
+                career_statistics: true,
+                ..
+            }
+        );
         let selection = matches!(&request, Request::SelectMatchProfile { .. });
         let terminal_allowed = matches!(
             &request,
@@ -2902,6 +2922,9 @@ impl<W: Write> Engine<W> {
                         .contains(reservation_id)
                         .then_some(None)
                 }),
+            Request::ProgressionCommitted { reward_id, .. } if reward_id.starts_with("career-") => {
+                Some(None)
+            }
             Request::ProgressionCommitted { reward_id, .. } => self
                 .pending_rewards
                 .get(reward_id)
@@ -2915,28 +2938,38 @@ impl<W: Write> Engine<W> {
             _ => None,
         };
         let result = self.apply_shared(request, decoded.as_ref(), now, wall_secs);
+        if result.is_ok() && !self.world_tick_enabled && !hello {
+            self.checkpoint_statistics(now);
+        }
         match result {
             Ok(_) if refresh => Response::success(request_id),
-            Ok(messages) => Response {
-                messages,
-                rewards: self.pending_reward_batch(),
-                loadout_selections: self.pending_loadout_selections(),
-                selected_match: if selection {
-                    self.selected_match.clone()
+            Ok(messages) => {
+                let mut response = Response {
+                    messages,
+                    loadout_selections: self.pending_loadout_selections(),
+                    selected_match: if selection {
+                        self.selected_match.clone()
+                    } else {
+                        None
+                    },
+                    match_terminal: if terminal_allowed {
+                        terminal_context.unwrap_or_else(|| self.match_terminal.clone())
+                    } else {
+                        None
+                    },
+                    ..if hello {
+                        self.discovery_response(request_id)
+                    } else {
+                        Response::success(request_id)
+                    }
+                };
+                if hello || configuring {
+                    self.poll_rewards(&mut response, wants_sheets);
                 } else {
-                    None
-                },
-                match_terminal: if terminal_allowed {
-                    terminal_context.unwrap_or_else(|| self.match_terminal.clone())
-                } else {
-                    None
-                },
-                ..if hello {
-                    self.discovery_response(request_id)
-                } else {
-                    Response::success(request_id)
+                    response.rewards = self.offered_rewards(now);
                 }
-            },
+                response
+            }
             Err(code) => Response::error(request_id, code),
         }
     }
@@ -3065,6 +3098,12 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
+        // The lobby learns the worker's capabilities before configure_match
+        // selects its first protocol. Admission still requires 1793.
+        if self.career_available() {
+            capabilities.push("career_statistics_v1".into());
+            capabilities.push("career_statistics_subscription_v1".into());
+        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }
@@ -3106,13 +3145,18 @@ impl<W: Write> Engine<W> {
 
     /// Configured hello never advances gameplay or settles an outbox receipt.
     /// Only the exact validated fence permits reading the pending batches.
-    pub fn describe_worker(&self, request_id: String, fenced: bool) -> Response {
+    pub fn describe_worker(
+        &mut self,
+        request_id: String,
+        fenced: bool,
+        career_statistics: bool,
+    ) -> Response {
         let mut response = self.discovery_response(request_id);
         response
             .capabilities
             .push(worker_identity::CAPABILITY.into());
         if fenced {
-            response.rewards = self.pending_reward_batch();
+            self.poll_rewards(&mut response, career_statistics);
             response.loadout_selections = self.pending_loadout_selections();
         }
         response
@@ -3173,8 +3217,8 @@ impl<W: Write> Engine<W> {
             let id = self.active.as_ref().unwrap().reservation.id.clone();
             self.record(json!({"op":"expired","reservation_id":id}), wall_secs)?;
             self.retire_reservation_id(&id);
-            let removed = self.active.take().unwrap();
-            self.remember_round_participant(&removed);
+            let mut removed = self.active.take().unwrap();
+            self.remember_round_participant(&mut removed, now);
             if self.peers.is_empty() {
                 self.reset_empty_gameplay_world();
                 self.clear_bot_world();
@@ -3719,8 +3763,8 @@ impl<W: Write> Engine<W> {
                         wall_secs,
                     )?;
                     self.retire_reservation_id(&reservation_id);
-                    let removed = self.active.take().unwrap();
-                    self.remember_round_participant(&removed);
+                    let mut removed = self.active.take().unwrap();
+                    self.remember_round_participant(&mut removed, now);
                     if self.peers.is_empty() {
                         self.reset_empty_gameplay_world();
                         self.clear_bot_world();
@@ -3869,6 +3913,7 @@ mod script_objective_reward_tests;
 #[cfg(test)]
 mod objective_action_timing_event_tests;
 
+mod career_statistics;
 mod inherited_leadership;
 pub mod voice_diagnostics;
 pub mod voice_routing;

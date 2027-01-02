@@ -27,6 +27,7 @@ namespace Server.Medius {
   public uint Units {get;}
   public GameplayLeadershipResult Leadership {get;}
   public bool? Frago {get;}
+  public GameplayStatistics Statistics {get; internal init;}
   internal GameplayReward(string id,string reservation,string match,uint world,ushort player,string account,uint character,string kind,uint units,GameplayLeadershipResult leadership,bool? frago) {
    RewardId=id;ReservationId=reservation;MatchId=match;WorldId=world;PlayerId=player;AccountId=account;CharacterId=character;Kind=kind;Units=units;
    Leadership=leadership;Frago=frago;
@@ -80,6 +81,7 @@ namespace Server.Medius {
   public bool RequestNotSent {get; internal set;}
   public IReadOnlyList<GameplayBridgeMessage> Messages {get;}
   public IReadOnlyList<GameplayReward> Rewards {get;}
+  public bool MoreStatistics {get; internal set;}
   public GameplayMatchTerminal MatchTerminal {get;}
   public IReadOnlyList<GameplayLoadoutSelection> LoadoutSelections {get;}
   public IReadOnlyList<string> Capabilities {get;}
@@ -174,6 +176,7 @@ namespace Server.Medius {
    try {
     using var document=JsonDocument.Parse(line);var root=document.RootElement;
     bool hasRewards=root.TryGetProperty("rewards",out var rewards);
+    bool moreStatistics=root.TryGetProperty("more_statistics",out var more);
     bool hasTerminal=root.TryGetProperty("match_terminal",out var terminal);
     bool hasSelections=root.TryGetProperty("loadout_selections",out var selections);
     bool hasCapabilities=root.TryGetProperty("capabilities",out var capabilities);
@@ -186,6 +189,7 @@ namespace Server.Medius {
     bool hasDraining=root.TryGetProperty("worker_draining",out var draining);
     bool hasAdminKill=root.TryGetProperty("admin_kill",out var adminKill);
     var fields=new List<string>{"v","request_id","ok","error","messages"};if(hasParty)fields.Add("party_reservation");if(hasProfiles)fields.Add("match_profiles");if(hasSelectedMatch)fields.Add("selected_match");if(hasSelections)fields.Add("loadout_selections");if(hasCapabilities)fields.Add("capabilities");if(hasRewards)fields.Add("rewards");if(hasTerminal)fields.Add("match_terminal");if(hasWorkerIdentity)fields.Add("worker_identity");if(hasWorldStream)fields.Add("world_stream");if(hasVoiceGroups)fields.Add("voice_groups");if(hasDraining)fields.Add("worker_draining");if(hasAdminKill)fields.Add("admin_kill");
+    if(moreStatistics)fields.Add("more_statistics");
     if(!ExactFields(root,fields.ToArray())||!root.GetProperty("v").TryGetInt32(out var version)||version!=2||
      root.GetProperty("request_id").ValueKind!=JsonValueKind.String||root.GetProperty("request_id").GetString()!=requestId)return false;
     GameplayWorkerIdentity parsedIdentity=null;
@@ -219,19 +223,44 @@ namespace Server.Medius {
       bool hasLeadership=reward.TryGetProperty("leadership",out var leadershipContext);
       bool hasFrago=reward.TryGetProperty("frago",out var fragoContext);
       var rewardFields=new List<string>{"reward_id","reservation_id","match_id","world_id","player_id","account_id","character_id","kind","units"};
+      bool hasStats=reward.TryGetProperty("statistics",out var stats);
+      if(hasStats)rewardFields.Add("statistics");
       if(hasLeadership)rewardFields.Add("leadership");
       if(hasFrago)rewardFields.Add("frago");
       if(!ExactFields(reward,rewardFields.ToArray()))return false;
       string id=reward.GetProperty("reward_id").GetString(),reservation=reward.GetProperty("reservation_id").GetString(),match=reward.GetProperty("match_id").GetString(),account=reward.GetProperty("account_id").GetString(),kind=reward.GetProperty("kind").GetString();
       if(id==null||id.Length<1||id.Length>128||!id.All(c=>char.IsAsciiLetterOrDigit(c)||c=='-'||c=='_')||!rewardIds.Add(id)||!Identifier(reservation)||!Identifier(match)||!MagDevelopmentAccountPolicy.ValidAccount(account)||
        !reward.GetProperty("world_id").TryGetUInt32(out var world)||!reward.GetProperty("player_id").TryGetUInt16(out var player)||!reward.GetProperty("character_id").TryGetUInt32(out var character)||character==0||
-       !reward.GetProperty("units").TryGetUInt32(out var units)|| (units>int.MaxValue||!MagProgressionCatalog.ValidKindUnits(kind,(int)units))) return false;
+       !reward.GetProperty("units").TryGetUInt32(out var units)|| units>int.MaxValue) return false;
+      GameplayStatistics sheet=null;
+      if(hasStats) {
+       bool hasWeapons=stats.ValueKind==JsonValueKind.Object&&stats.TryGetProperty("weapons",out _);
+       if(kind!="career_statistics"||units!=1||hasFrago||hasLeadership||
+        !(hasWeapons?ExactFields(stats,"mode","values","weapons"):ExactFields(stats,"mode","values"))||
+        !stats.GetProperty("mode").TryGetByte(out byte mode)||stats.GetProperty("values").ValueKind!=JsonValueKind.Object)return false;
+       sheet=new GameplayStatistics(mode,new());
+       foreach(var p in stats.GetProperty("values").EnumerateObject())
+        if(!byte.TryParse(p.Name,out byte stat)||stat.ToString()!=p.Name||!p.Value.TryGetInt32(out int n)||!sheet.Values.TryAdd(stat,n))return false;
+       if(hasWeapons) {
+        var weapons=stats.GetProperty("weapons");
+        if(weapons.ValueKind!=JsonValueKind.Object)return false;
+        sheet=sheet with { Weapons=new() };
+        foreach(var p in weapons.EnumerateObject()) {
+         if(!ushort.TryParse(p.Name,out ushort item)||item.ToString()!=p.Name||p.Value.ValueKind!=JsonValueKind.Array||p.Value.GetArrayLength()!=3)return false;
+         var triple=new int[3];
+         for(int i=0;i<3;i++)if(!p.Value[i].TryGetInt32(out triple[i]))return false;
+         if(!sheet.Weapons.TryAdd(item,triple))return false;
+        }
+       }
+       if(!sheet.Valid)return false;
+      } else if(!MagProgressionCatalog.ValidKindUnits(kind,(int)units))return false;
       GameplayLeadershipResult leadership=null;
       if(hasLeadership&&(!MagProgressionCatalog.IsFinalRewardKind(kind)||!TryParseLeadership(leadershipContext,out leadership)))return false;
       if(hasFrago&&(fragoContext.ValueKind!=JsonValueKind.True||!MagProgressionCatalog.ValidFragoContext(kind,(int)units,true)))return false;
-      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null));
+      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null){Statistics=sheet});
      }
     }
+    if(moreStatistics&&(more.ValueKind!=JsonValueKind.True||!parsedRewards.Any(r=>r.Statistics!=null)))return false;
     var parsedCapabilities=new List<string>();var capabilityNames=new HashSet<string>(StringComparer.Ordinal);
     if(hasCapabilities) {
      if(capabilities.ValueKind!=JsonValueKind.Array||capabilities.GetArrayLength()>32)return false;
@@ -319,7 +348,7 @@ namespace Server.Medius {
     if(hasDraining&&(!success||draining.ValueKind!=JsonValueKind.True))return false;
     GameplayAdminKillOutcome parsedAdminKill=null;
     if(hasAdminKill&&(!success||!eventReply||!TryParseAdminKill(adminKill,out parsedAdminKill)))return false;
-    response=new GameplayBridgeResponse(success,error.ValueKind==JsonValueKind.String?error.GetString():null,parsed.AsReadOnly(),rewards:parsedRewards.AsReadOnly(),matchTerminal:parsedTerminal,loadoutSelections:parsedSelections.AsReadOnly(),capabilities:parsedCapabilities.AsReadOnly(),matchProfiles:parsedProfiles,selectedMatch:parsedMatch,workerIdentity:parsedIdentity,partyReservation:parsedParty){WorldStream=parsedPosition,VoiceGroups=parsedVoiceGroups,WorkerDraining=hasDraining,AdminKill=parsedAdminKill};return true;
+    response=new GameplayBridgeResponse(success,error.ValueKind==JsonValueKind.String?error.GetString():null,parsed.AsReadOnly(),rewards:parsedRewards.AsReadOnly(),matchTerminal:parsedTerminal,loadoutSelections:parsedSelections.AsReadOnly(),capabilities:parsedCapabilities.AsReadOnly(),matchProfiles:parsedProfiles,selectedMatch:parsedMatch,workerIdentity:parsedIdentity,partyReservation:parsedParty){MoreStatistics=moreStatistics,WorldStream=parsedPosition,VoiceGroups=parsedVoiceGroups,WorkerDraining=hasDraining,AdminKill=parsedAdminKill};return true;
    }catch(Exception e)when(e is JsonException||e is InvalidOperationException||e is FormatException||e is ArgumentException||e is KeyNotFoundException){return false;}
   }
  }

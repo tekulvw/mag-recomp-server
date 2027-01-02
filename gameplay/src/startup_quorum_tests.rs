@@ -33,6 +33,7 @@ fn quorum_ready(actor: &mut Active) {
 fn poll_quorum(engine: &mut Engine<Vec<u8>>, now: Duration) {
     let response = engine.handle(
         Request::Hello {
+            career_statistics: false,
             v: 2,
             request_id: "synthetic-poll".into(),
         },

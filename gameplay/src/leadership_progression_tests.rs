@@ -51,6 +51,50 @@ fn reward(e: &Engine<Vec<u8>>, player: u16) -> progression::RewardEvent {
     )
 }
 #[test]
+fn career_result_preview_reaches_gold_command_before_commit_and_matches_every_role() {
+    let mut e = fixture();
+    e.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        Default::default(),
+    ));
+    let now = Duration::from_secs(23);
+    let end = Outcome {
+        winner: 0,
+        major: false,
+        deadline: now + Duration::from_secs(10),
+        finalized: false,
+    };
+    assert!(e.career_result_counters(actor(&e, 5), &end, now).is_empty());
+    for a in e.active.iter_mut().chain(e.peers.values_mut()) {
+        a.reservation.character.career_statistics = Some(true);
+    }
+    e.checkpoint_statistics(Duration::ZERO);
+    let mut previews = Vec::new();
+    for (player, id) in [(0, 103), (1, 101), (2, 99), (3, 102), (4, 100), (5, 98)] {
+        let a = actor(&e, player);
+        let preview = e.career_result_counters(a, &end, now);
+        let wire: std::collections::BTreeMap<_, _> = preview
+            .iter()
+            .map(|(&k, &v)| (protocol_v212::live::stat_to_v212(k).unwrap(), v))
+            .collect();
+        assert_eq!(wire[&id], 1);
+        assert_eq!(wire[&88], 23);
+        assert_eq!(wire[&89], 1);
+        assert_eq!(wire[&if player < 3 { 97 } else { 95 }], 1);
+        if player == 5 {
+            assert_eq!(99 + wire[&98], 100);
+        }
+        assert!(a.reward_statistics.is_empty());
+        previews.push((player, preview));
+    }
+    assert!(e.pending_reward_batch().is_empty());
+    e.result_statistics(now, &end);
+    for (player, preview) in previews {
+        assert_eq!(actor(&e, player).reward_statistics, preview);
+    }
+}
+
+#[test]
 fn terminal_receipts_capture_the_actual_held_native_role_on_both_sides() {
     let e = fixture();
     for (player, role) in [(0, 4), (1, 2), (2, 1), (3, 4), (4, 2), (5, 1)] {

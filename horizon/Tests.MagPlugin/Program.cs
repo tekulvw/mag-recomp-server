@@ -28,6 +28,13 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 career connection warnings", LeadershipProgressionChecks.CareerConnectionWarnings);
+Test("2.12 career statistics login burst", CareerStatisticsChecks.Logins);
+Test("2.12 career statistics download over loopback", CareerStatisticsChecks.Download);
+Test("2.12 career statistics host settlement after release", LeadershipProgressionChecks.CareerAfterRelease);
+Test("2.12 career statistics strict reward envelopes", CareerStatisticsChecks.Bridge);
+Test("2.12 career statistics bounded JSON replay", CareerStatisticsChecks.JsonBound);
+Test("2.12 career statistics replay, restart and isolation", CareerStatisticsChecks.Run);
 Test("2.12 login reply 0x0031 field offsets and round trip", LoginReply212Checks.ReplyOffsets);
 Test("2.12 issued login reply carries the MLS keys at their offsets", LoginReply212Checks.IssuedReply);
 Test("2.12 login request 0x0030 field offsets", LoginReply212Checks.RequestOffsets);
@@ -312,6 +319,10 @@ Test("leadership nomination preference reaches admission", LeadershipProgression
 Test("leadership nomination preference on legacy rows and pending sessions", LeadershipProgressionChecks.NominationPreferenceLegacyAndUnbound);
 Test("selected kit ownership and complete store preservation", LoadoutPreferenceStoreChecks.Run);
 Test("postgres character store matches the JSON store operation for operation", LeadershipProgressionChecks.PostgresMatchesJsonStore);
+Test("postgres 2.12 career purge audit", LeadershipProgressionChecks.CareerPurgeAudit);
+Test("postgres 2.12 career read timeout and recovery", LeadershipProgressionChecks.CareerReadTimeout);
+Test("postgres 2.12 career isolation and XP breaker", LeadershipProgressionChecks.CareerIsolation);
+Test("postgres 2.12 career statistics replay, compatible migration and export", LeadershipProgressionChecks.PostgresCareerStatistics);
 Test("postgres character store migrations refuse altered and newer schemas", LeadershipProgressionChecks.PostgresMigrations);
 Test("postgres character store commits concurrent rewards and creations exactly once", LeadershipProgressionChecks.PostgresConcurrentCommits);
 Test("postgres character store outages surface as deferrable IO failures and fail fast", LeadershipProgressionChecks.PostgresOutageDefers);

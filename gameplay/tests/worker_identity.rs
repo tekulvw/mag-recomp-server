@@ -31,6 +31,14 @@ impl Worker {
     }
 
     fn spawn_with(worker_id: Option<&str>, metrics: Option<SocketAddr>) -> Self {
+        Self::spawn_configured(worker_id, metrics, false)
+    }
+
+    fn spawn_configured(
+        worker_id: Option<&str>,
+        metrics: Option<SocketAddr>,
+        career: bool,
+    ) -> Self {
         let catalogs = SyntheticCatalogs::new();
         let log = catalogs.0.join("worker.jsonl");
         let mut command = Command::new(env!("CARGO_BIN_EXE_mag-gameplay"));
@@ -40,6 +48,12 @@ impl Worker {
             .arg(&log)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
+        if career {
+            command
+                .env("MAG_GAMEPLAY_PROTOCOL_1793", "1")
+                .env("MAG_CAREER_STATISTICS_212", "1")
+                .stderr(Stdio::piped());
+        }
         if let Some(id) = worker_id {
             command.args(["--worker-id", id]);
         }
@@ -319,6 +333,58 @@ fn fenced_requests_keep_the_existing_strict_schema() {
         worker.request(&with_fence(reserve(), &identity))["ok"],
         true
     );
+}
+
+#[test]
+fn career_worker_warns_once_per_world_stream_without_lobby_opt_in() {
+    let mut worker = Worker::spawn_configured(None, None, true);
+    assert!(
+        worker.hello()["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "career_statistics_subscription_v1")
+    );
+    let mut config = configure();
+    config["protocol"] = json!(1793);
+    assert_eq!(worker.request(&config)["ok"], true);
+    let mut subscribe =
+        json!({"op":"subscribe_world","v":2,"request_id":"subscribe","world_id":WORLD});
+    for enabled in [false, true, false] {
+        if enabled {
+            subscribe["career_statistics"] = json!(true);
+        } else {
+            subscribe
+                .as_object_mut()
+                .unwrap()
+                .remove("career_statistics");
+        }
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let mut stream = worker.open(&subscribe.to_string());
+            let ack = frame(&mut stream);
+            if ack["error"] == "world_subscription_exists" && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            assert_eq!(ack["ok"], true, "{ack}");
+            for _ in 0..3 {
+                assert_eq!(frame(&mut stream)["ok"], true);
+            }
+            break;
+        }
+    }
+    worker.child.kill().unwrap();
+    worker.child.wait().unwrap();
+    let mut log = String::new();
+    worker
+        .child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut log)
+        .unwrap();
+    assert_eq!(log.matches("career_statistics_lobby_missing").count(), 2);
 }
 
 #[test]

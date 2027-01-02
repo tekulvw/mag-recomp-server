@@ -40,6 +40,9 @@ pub(super) fn command<W: Write>(
                 })
         })),
     );
+    if runtime.is_some() && ctx.engine.v212.is_some() && ctx.active.career_enabled() {
+        statistics::command(plan, ctx.active, request.ability);
+    }
     plan.active_ability_runtime = runtime;
     Ok(Value::Object(decoded))
 }
@@ -54,6 +57,9 @@ pub(super) fn strategic<W: Write>(
         .plan_strategic_ability(ctx.active, request, ctx.now)?;
     if let Some(next) = &runtime {
         plan.strategic_waves = Some(ctx.engine.plan_strategic_wave_clocks(next, ctx.now)?);
+        if ctx.engine.v212.is_some() && ctx.active.career_enabled() {
+            statistics::strategic(plan, ctx.active, request.ability_code);
+        }
     }
     let Value::Object(mut decoded) = decision else {
         return Err("invalid_strategic_decision");

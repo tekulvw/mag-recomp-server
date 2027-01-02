@@ -207,6 +207,13 @@ fn apply<W: Write>(
         return Ok(());
     };
 
+    if impact.killed
+        && engine.v212.is_some()
+        && active.career_enabled()
+        && victim.team() != active.team()
+    {
+        statistics::increment(plan, active, 80);
+    }
     // Everything is resolved; stage the effects.
     match &victim {
         Victim::Human(peer) => {

@@ -29,7 +29,7 @@ impl<W: Write> Engine<W> {
                         == last.as_millis() / WORLD_TICK_INTERVAL.as_millis()
             })
         {
-            return self.world_response(request_id, Vec::new());
+            return self.world_response(now, request_id, Vec::new());
         }
         self.last_world_tick = Some(now);
         // With one shared navmesh query context (MAG_NAVMESH_SHARED_QUERY=1)
@@ -155,7 +155,8 @@ impl<W: Write> Engine<W> {
         self.vehicle_contacts.end_tick();
         match result {
             Ok(messages) => {
-                let mut response = self.world_response(request_id, messages);
+                self.checkpoint_statistics(now);
+                let mut response = self.world_response(now, request_id, messages);
                 // Only when due: a subscription began or a membership changed.
                 response.voice_groups = self.next_voice_groups();
                 response
@@ -341,10 +342,15 @@ impl<W: Write> Engine<W> {
         }
         Ok(())
     }
-    fn world_response(&self, request_id: String, messages: Vec<OutboundMessage>) -> Response {
+    fn world_response(
+        &mut self,
+        now: Duration,
+        request_id: String,
+        messages: Vec<OutboundMessage>,
+    ) -> Response {
         Response {
             messages,
-            rewards: self.pending_reward_batch(),
+            rewards: self.offered_rewards(now),
             loadout_selections: self.pending_loadout_selections(),
             match_terminal: self.match_terminal.clone(),
             worker_draining: self.draining.then_some(true),

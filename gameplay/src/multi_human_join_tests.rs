@@ -358,6 +358,7 @@ fn per_recipient_reply_budget_gives_each_recipient_its_own_allowance() {
         engine
             .handle(
                 Request::Hello {
+                    career_statistics: false,
                     v: 2,
                     request_id: "synthetic-hello".into(),
                 },

@@ -110,6 +110,7 @@ fn objective_capability_and_character_admission_are_independent() {
     );
     let response = e.handle(
         Request::Hello {
+            career_statistics: false,
             v: BRIDGE_VERSION,
             request_id: "objective-hello".into(),
         },

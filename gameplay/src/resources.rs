@@ -258,6 +258,7 @@ impl<W: Write> Engine<W> {
             match_started: true,
             match_configured: false,
             require_match_configuration: false,
+            career_statistics_enabled: false,
             v212_enabled: None,
             v212: None,
             v212_holds: None,

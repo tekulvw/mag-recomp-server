@@ -25,6 +25,11 @@ impl ResultsCohort {
                 key,
                 progression::RoundParticipation {
                     match_experience: actor.match_experience,
+                    career_mode: actor
+                        .career_enabled()
+                        .then(|| protocol_v212::live::game_type_to_v212(self.game_type))
+                        .flatten(),
+                    career: actor.career,
                     statistics: actor.reward_statistics,
                     repair_credit: actor.repair_credit,
                 },

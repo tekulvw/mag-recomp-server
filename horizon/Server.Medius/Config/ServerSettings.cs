@@ -37,6 +37,7 @@ namespace Server.Medius.Config
         /// <summary>MAG MAS/MLS version selected from the maintained application profile; defaults to accepted prototype.</summary>
         public uint MagProtocolVersion { get; set; } = 1725;
 
+        public const string ReservedCareerUrl = "https://mag-stats.invalid:443/svo/";
         private string _magSvoUrl = string.Empty;
         /// <summary>Optional local statistics HTTPS base URL; empty preserves the prior universe reply.</summary>
         public string MagSvoUrl
@@ -44,11 +45,11 @@ namespace Server.Medius.Config
             get => _magSvoUrl;
             set
             {
-                if (value == string.Empty) { _magSvoUrl = value; return; }
+                if (value == string.Empty || value == ReservedCareerUrl) { _magSvoUrl = value; return; }
                 if (value == null || value != value.Trim() || !value.EndsWith("/") ||
                     !Uri.TryCreate(value, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps ||
                     !uri.IsLoopback || uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-                    throw new ArgumentException("MAG statistics URL must be empty or a loopback HTTPS base URL ending in '/'.", nameof(MagSvoUrl));
+                    throw new ArgumentException("MAG statistics URL must be empty, the reserved 2.12 route or a loopback HTTPS base URL ending in '/'.", nameof(MagSvoUrl));
                 _magSvoUrl = value;
             }
         }

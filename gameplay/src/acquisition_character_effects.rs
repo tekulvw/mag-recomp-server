@@ -864,6 +864,7 @@ actor_effect_state! {
     static_resupply: Vec<crate::human_static_resupply::Session>,
     last_damage: replication::CharacterDamage,
     healing: Option<progression::HealingSession>,
+    career: crate::career_statistics::Tracking,
     reward_statistics: std::collections::BTreeMap<u8, i32>,
     pending_firearm_assist_rows: std::collections::BTreeMap<u16, firearm_assist_publication::Pending>,
     repair_credit: crate::repair_rewards::State,
@@ -1191,6 +1192,17 @@ impl<W: Write> Engine<W> {
                 if let Some(damage) = plan.damage {
                     plan.audit["damage_source_index"] = json!(i32::from(source.item as i16));
                     if plan.expected.health > 0 && damage.health_quarter_points == 0 {
+                        if source.from_bunker
+                            && engine.v212.is_some()
+                            && let Some(shooter) = engine
+                                .active
+                                .iter()
+                                .chain(engine.peers.values())
+                                .find(|a| a.reservation.id == source.reservation)
+                            && let Some(consequences) = &mut plan.consequences
+                        {
+                            consequences.bunker_rocket_kill(shooter);
+                        }
                         plan.notice = Some(engine.plan_rocket_death_notice(
                             source,
                             target.character_id as u16,

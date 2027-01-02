@@ -2483,6 +2483,10 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 );
             }
         }
+        let career = std::env::var_os("MAG_CAREER_STATISTICS_212");
+        engine
+            .configure_career_statistics(career.as_deref().map(|v| v.to_str().unwrap_or("")))
+            .map_err(io::Error::other)?;
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.
             let options =
@@ -2696,8 +2700,12 @@ fn serve(
     let parsed = parse_request(&line);
     let hello = matches!(parsed, Ok(Request::Hello { .. }));
     let mut response = match parsed {
-        Ok(Request::Hello { request_id, .. }) if worker_identity.is_some() => match engine.lock() {
-            Ok(engine) => engine.describe_worker(request_id, fenced),
+        Ok(Request::Hello {
+            request_id,
+            career_statistics,
+            ..
+        }) if worker_identity.is_some() => match engine.lock() {
+            Ok(mut engine) => engine.describe_worker(request_id, fenced, career_statistics),
             Err(_) => Response::error(request_id, "engine_unavailable"),
         },
         Ok(request) => {
@@ -2846,6 +2854,9 @@ struct SubscribeWorld {
     /// Ask for `worker_draining` on frames (worker_drain_v1).
     #[serde(default)]
     drain_notices: bool,
+    /// Negotiated independently of the older receipt poll and admission fields.
+    #[serde(default)]
+    career_statistics: bool,
 }
 fn write_response(
     stream: &mut TcpStream,
@@ -2944,6 +2955,7 @@ fn serve_subscription(
                 worker_identity,
             );
         }
+        let career_statistics = request.career_statistics;
         let voice_groups = request.voice_groups;
         let draining = engine.is_draining();
         let receiver = match register_subscriber(&mut guard, journal, request, generation, draining)
@@ -2959,6 +2971,11 @@ fn serve_subscription(
                 );
             }
         };
+        if engine.career_available() && !career_statistics {
+            eprintln!(
+                "WARN career_statistics_lobby_missing worker has career statistics enabled but the lobby did not request them on this world stream. Check MAG_CAREER_STATISTICS_212 and protocol 1793 on the lobby."
+            );
+        }
         engine.enable_world_ticks();
         // A full relay table follows on the next world frame, after a resume too.
         engine.subscribe_voice_groups(voice_groups);
@@ -3442,6 +3459,7 @@ mod subscription_tests {
             voice_groups,
             control_plane: None,
             drain_notices: false,
+            career_statistics: false,
         };
         register_subscriber(&mut guard, journal, request, generation, false)
     }

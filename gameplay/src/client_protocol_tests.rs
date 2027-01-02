@@ -172,6 +172,71 @@ fn v212_engine() -> Engine<Vec<u8>> {
     engine.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
     engine
 }
+
+#[test]
+fn career_discovery_precedes_protocol_selection() {
+    let advertised = |e: &Engine<Vec<u8>>| {
+        e.discovery_response("startup".into())
+            .capabilities
+            .iter()
+            .any(|c| c == "career_statistics_v1")
+    };
+    assert!(!advertised(&engine()));
+    let mut enabled = v212_engine();
+    assert!(!advertised(&enabled));
+    assert!(configure(&mut enabled, Some(1793)).ok);
+    assert!(!advertised(&enabled));
+    reserve(&mut enabled, 0);
+    let mut character = enabled
+        .active
+        .as_ref()
+        .unwrap()
+        .reservation
+        .character
+        .clone();
+    character.account_id = Some("synthetic".into());
+    character.progression = Some(Default::default());
+    character.career_statistics = Some(true);
+    assert!(enabled.validate_admission_character(&character).is_err());
+    assert!(engine().configure_career_statistics(Some("1")).is_err());
+    let mut enabled = v212_engine();
+    assert!(enabled.configure_career_statistics(Some("yes")).is_err());
+    enabled.configure_career_statistics(Some("0")).unwrap();
+    assert!(!advertised(&enabled));
+    enabled.configure_career_statistics(Some("1")).unwrap();
+    assert!(advertised(&enabled));
+    assert!(configure(&mut enabled, Some(1793)).ok);
+    assert!(advertised(&enabled));
+    assert!(enabled.validate_admission_character(&character).is_ok());
+    assert!(configure(&mut enabled, Some(1740)).ok);
+    assert!(!advertised(&enabled));
+    assert!(enabled.validate_admission_character(&character).is_err());
+}
+
+#[test]
+fn career_single_worker_reconfiguration_before_rebind_keeps_the_legacy_schema() {
+    let mut engine = v212_engine();
+    engine.configure_career_statistics(Some("1")).unwrap();
+    assert!(configure(&mut engine, Some(1793)).ok);
+    reserve(&mut engine, 0);
+    let actor = engine.active.as_mut().unwrap();
+    actor.reservation.character.account_id = Some("synthetic".into());
+    actor.reservation.character.character_id = Some(1);
+    actor.reservation.character.career_statistics = Some(true);
+    actor.reward_statistics.insert(10, 1);
+    engine.checkpoint_statistics(Duration::ZERO);
+    engine.checkpoint_statistics(Duration::from_secs(60));
+    assert_eq!(engine.reward_backlog.sheets.len(), 1);
+    let reply = configure(&mut engine, Some(1793));
+    assert!(reply.ok, "{:?}", reply.error);
+    assert!(
+        reply.rewards.is_empty(),
+        "{}",
+        serde_json::to_string(&reply).unwrap()
+    );
+    assert_eq!(engine.reward_backlog.sheets.len(), 1);
+}
+
 fn payloads(response: &Response) -> Vec<Vec<u8>> {
     assert!(response.ok, "{:?}", response.error);
     response
@@ -989,6 +1054,7 @@ fn v212_successful_release_forgets_the_retired_transcoder_lifecycle() {
     );
     let after = engine.handle(
         Request::Hello {
+            career_statistics: false,
             v: BRIDGE_VERSION,
             request_id: "synthetic-after-release".into(),
         },

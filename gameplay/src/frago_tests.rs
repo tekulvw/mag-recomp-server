@@ -508,6 +508,7 @@ fn hello_negotiates_frago_admission_without_requiring_a_geometry_catalog() {
     e.objective_catalog.as_mut().unwrap().frago = None;
     let r = e.handle(
         Request::Hello {
+            career_statistics: false,
             v: BRIDGE_VERSION,
             request_id: "synthetic-frago-hello".into(),
         },

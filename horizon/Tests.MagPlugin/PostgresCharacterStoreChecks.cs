@@ -35,7 +35,7 @@ internal static partial class LeadershipProgressionChecks
         try
         {
             using var database = new PostgresCharacterDatabase(connectionString) { Clock = () => PostgresNow };
-            Check(database.Migrate() == database.LatestSchemaVersion, "Initial migrations were not applied");
+            Check(database.Migrate() == database.MigrationCount, "Initial migrations were not applied");
             test(database, connectionString);
         }
         finally
@@ -166,6 +166,197 @@ internal static partial class LeadershipProgressionChecks
         Check(differences.Count == 0, "Stores differ after the same operations: " + string.Join("; ", differences));
         Check(pg.Summarize() == json.Summarize(), "Store digests differ");
         Check(pg.BackendName == "postgres" && json.BackendName == "json", "Backend names");
+    }));
+
+    public static void PostgresCareerStatistics() => WithDirectory(directory => WithPostgres("postgres career statistics", (database, connection) =>
+    {
+        Check(Scalar(connection, "SELECT max(version) FROM mag.schema_migrations") == 4 &&
+            Scalar(connection, "SELECT count(*) FROM mag.additive_migrations WHERE version=5") == 1,
+            "An older schema-four reader must still accept the additive migration");
+        Sql(connection, "INSERT INTO mag.additive_migrations (version, name, sha256) VALUES (42, '0042_other.sql', 'x')");
+        Check(database.Migrate() == 0, "an independent additive migration blocked startup");
+        database.RequireCurrentSchema();
+        LocalCharacterStore Open()
+        {
+            var store = LocalCharacterStore.ForPostgres(database);
+            store.CareerStatisticsEnabled = true;
+            return store;
+        }
+        Create(Open(), "alpha", "Alpha");
+        Create(Open(), "alpha", "Bravo");
+        long other = Scalar(connection, "SELECT revision FROM mag.characters WHERE id=2");
+        var sheet = new GameplayStatistics(3, new() { [130] = 1, [14] = 4 });
+        var replies = new ProgressionRewardOutcome[4];
+        Parallel.For(0, replies.Length, i => replies[i] = Open().ApplyStatistics("alpha", 1, "round-z", sheet));
+        Check(replies.All(o => o.Result == MagNetResult.Success) && replies.Count(o => !o.Duplicate) == 1, "concurrent statistics replay");
+        Check(Open().ApplyStatistics("alpha", 1, "round-a", sheet).Result == MagNetResult.Success, "second statistics round");
+        Check(Scalar(connection, "SELECT revision FROM mag.characters WHERE id=2") == other, "statistics rewrote sibling");
+        var json = new LocalCharacterStore(Path.Combine(directory, "export.json"), new Character212Checks.SyntheticCommitter());
+        Open().ExportTo(json, false);
+        json.CareerStatisticsEnabled = true;
+        Check(json.CompareWith(Open()).Count == 0, "career export comparison");
+        Check(json.Summarize() == Open().Summarize(), "career export digest");
+        Check(json.ReadCharacter("alpha", 1).CareerStatistics[14] == 8 &&
+            json.ApplyStatistics("alpha", 1, "round-z", sheet).Duplicate, "career export lost totals or replay state");
+        WithPostgres("career import", (target, _) =>
+        {
+            var copy = LocalCharacterStore.ForPostgres(target);
+            copy.CareerStatisticsEnabled = true;
+            Check(copy.ImportFrom(json).After == json.Summarize() && copy.ApplyStatistics("alpha", 1, "round-z", sheet).Duplicate,
+                "import lost statistics or replay state");
+            copy.ApplyStatistics("alpha", 1, "round-z", new(3, new() { [14] = 8 }));
+            Check(copy.PlanImport(json, new CharacterImportOptions(Replace: true)).ChangedSinceImport,
+                "an import could erase new statistics");
+        });
+        var xp = Open();
+        xp.ProgressionCatalog = Load(directory, Catalog());
+        Sql(connection, """
+            CREATE FUNCTION stall_stats() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN PERFORM pg_advisory_xact_lock(424242); RETURN NEW; END$$;
+            CREATE TRIGGER stall BEFORE UPDATE ON mag.career_totals FOR EACH ROW EXECUTE FUNCTION stall_stats();
+            """);
+        // Opt in to a real two-minute storage stall without slowing ordinary CI.
+        bool longStall = Environment.GetEnvironmentVariable("MAG_TEST_LONG_CAREER_STALL") == "1";
+        using var delayed = longStall ? new PostgresCharacterDatabase(new NpgsqlConnectionStringBuilder(connection) {
+            CommandTimeout = 150
+        }.ConnectionString) : null;
+        var writer = LocalCharacterStore.ForPostgres(delayed ?? database);
+        writer.CareerStatisticsEnabled = true;
+        using (var blocker = new NpgsqlConnection(connection))
+        {
+            blocker.Open();
+            using (var hold = new NpgsqlCommand("SELECT pg_advisory_lock(424242)", blocker)) hold.ExecuteNonQuery();
+            var stalled = Task.Run(() => writer.ApplyStatistics("alpha", 1, "first-write", new(3, new() { [130] = 2 })));
+            try
+            {
+                Check(SpinWait.SpinUntil(() => Scalar(connection, """
+                    SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND NOT granted AND objid=424242
+                        AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                    """) > 0, TimeSpan.FromSeconds(5)), "the statistics write did not block");
+                var reward = Task.Run(() => xp.ApplyRewardForAccount("alpha", 1, "while-stalled", "first-write", "enemy_killed", 1));
+                Check(reward.Wait(TimeSpan.FromSeconds(5)) && reward.Result.Result == MagNetResult.Success,
+                    "XP waited for a blocked statistics transaction");
+                var save = Task.Run(() => xp.SaveNominationsForAccount("alpha", 1, 1));
+                Check(save.Wait(TimeSpan.FromSeconds(2)) && save.Result.Result == MagNetResult.Success,
+                    "nominations waited for a blocked statistics transaction");
+                if (longStall)
+                {
+                    Thread.Sleep(TimeSpan.FromMinutes(2));
+                    Check(!stalled.IsCompleted, "the database stall ended early");
+                }
+            }
+            finally
+            {
+                using var release = new NpgsqlCommand("SELECT pg_advisory_unlock(424242)", blocker);
+                release.ExecuteNonQuery();
+            }
+            Check(stalled.Result.Result == MagNetResult.Success, "statistics did not resume after stall");
+        }
+        Sql(connection, """
+            CREATE FUNCTION reject_stats_write() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN RAISE EXCEPTION 'XP wrote statistics'; END$$;
+            CREATE TRIGGER no_stats_update BEFORE INSERT OR UPDATE ON mag.career_totals FOR EACH ROW EXECUTE FUNCTION reject_stats_write();
+            CREATE TRIGGER no_sheet_update BEFORE INSERT OR UPDATE ON mag.career_sheets FOR EACH ROW EXECUTE FUNCTION reject_stats_write();
+            """);
+        Check(xp.ApplyRewardForAccount("alpha", 1, "new-reward", "round-z", "enemy_killed", 1).Result == MagNetResult.Success &&
+            Scalar(connection, "SELECT revision FROM mag.characters WHERE id=2") == other, "XP wrote sibling");
+        Sql(connection, "UPDATE mag.match_progress SET last_reward_at='2020-01-01'");
+        database.PruneLedger(TimeSpan.FromDays(7));
+        Check(Open().ApplyStatistics("alpha", 1, "round-a", sheet).Reason == "statistics-match-pruned" &&
+            MagAdminOperations.Show(Open(), "alpha", directory, DateTime.UtcNow).CareerStatistics[14] == 8, "pruned match counted again");
+    }));
+
+    public static void CareerPurgeAudit() => WithPostgres("career purge audit", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        store.Clock = () => SlotNow;
+        Create(store, "alpha", "Alpha");
+        Check(store.ApplyStatistics("alpha", 1, "round", new(2, new() { [84] = 3 },
+            new() { [42] = new[] { 3, 7, 4 } })).Result == MagNetResult.Success, "Synthetic statistics");
+        Check(store.DeleteCharacterForAccount("alpha", 1, "Alpha").Result == MagNetResult.Success, "Synthetic delete");
+        store.CareerStatisticsEnabled = false;
+        store.Clock = () => SlotNow.AddHours(1);
+        Check(store.PurgeCharacterForAdmin("alpha", "Alpha", true, null).Applied, "Synthetic purge");
+        Check(Scalar(connection, """
+            SELECT count(*) FROM mag.admin_changes WHERE operation='character-purge' AND character_id=1
+              AND before #>> '{career,modes,2,84}' = '3' AND before #>> '{career,weapons,42,1}' = '7'
+              AND after='{}'::jsonb
+            """) == 1 && Scalar(connection, "SELECT count(*) FROM mag.career_totals") == 0,
+            "Purge omitted career totals or left a live row");
+    });
+
+    public static void CareerReadTimeout() => WithPostgres("career read timeout", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        Create(store, "alpha", "Alpha");
+        Create(store, "bravo", "Bravo");
+        store.ApplyStatistics("alpha", 1, "first-round", new(0, new() { [14] = 3 }));
+        using var blocker = new NpgsqlConnection(connection);
+        blocker.Open();
+        using var tx = blocker.BeginTransaction();
+        using (var hold = new NpgsqlCommand("LOCK TABLE mag.career_totals IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            hold.ExecuteNonQuery();
+        CareerStatisticsChecks.StalledRead(store, tx.Rollback).GetAwaiter().GetResult();
+    });
+
+    public static void CareerIsolation() => WithPostgres("career isolation", (database, connection) => WithDirectory(directory =>
+    {
+        var disabled = LocalCharacterStore.ForPostgres(database);
+        Create(disabled, "alpha", "Alpha");
+        Create(disabled, "bravo", "Bravo");
+        disabled.ProgressionCatalog = Load(directory, Catalog());
+        // Race independent field updates against the same character. Each save
+        // writes the entire row, so a stale read loses the other update.
+        using var start = new Barrier(2);
+        var first = Task.Run(() => {
+            start.SignalAndWait();
+            return disabled.SaveNominationsForAccount("alpha", 1, 2);
+        });
+        var second = Task.Run(() => {
+            start.SignalAndWait();
+            return disabled.ApplyRewardForAccount("alpha", 1, "parallel", "same-match", "enemy_killed", 1);
+        });
+        Task.WaitAll(first, second);
+        var after = disabled.ReadCharacter("alpha", 1);
+        Check(first.Result.Result == MagNetResult.Success && second.Result.Result == MagNetResult.Success &&
+            after.Leadership.Nominations == 2 && after.Experience == second.Result.Experience && after.Experience > 0,
+            "disabled parallel saves lost a character update");
+        using var blocker = new NpgsqlConnection(connection);
+        blocker.Open();
+        using var tx = blocker.BeginTransaction();
+        using (var hold = new NpgsqlCommand("LOCK TABLE mag.career_totals IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            hold.ExecuteNonQuery();
+        try
+        {
+            var ordinary = Task.Run(() => disabled.ReadCharacter("alpha", 1) != null &&
+                disabled.SaveNominationsForAccount("alpha", 1, 1).Result == MagNetResult.Success);
+            Check(ordinary.Wait(TimeSpan.FromSeconds(2)) && ordinary.Result, "disabled store queried career totals");
+            using var fast = new PostgresCharacterDatabase(new NpgsqlConnectionStringBuilder(connection) { CommandTimeout = 1 }.ConnectionString);
+            var store = LocalCharacterStore.ForPostgres(fast);
+            store.ProgressionCatalog = Load(directory, Catalog());
+            store.CareerStatisticsEnabled = true;
+            try
+            {
+                store.ApplyStatistics("alpha", 1, "round-one", new(0, new() { [14] = 1 }));
+                throw new Exception("expected statistics timeout");
+            }
+            catch (CharacterStoreUnavailableException) { }
+            Check(store.ApplyRewardForAccount("bravo", 2, "unrelated", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
+                "statistics timeout tripped XP breaker");
+            Check(store.ReadForAccount("alpha").Single().Id == 1 && store.ReadCharacter("alpha", 1) != null &&
+                store.SaveNominationsForAccount("alpha", 1, 2).Result == MagNetResult.Success,
+                "locked totals blocked sign-in or nominations");
+            Check(store.ApplyRewardForAccount("bravo", 2, "next-reward", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
+                "totals timeout tripped XP breaker");
+        }
+        finally { tx.Rollback(); }
+        disabled.CareerStatisticsEnabled = true;
+        Sql(connection, """INSERT INTO mag.career_totals(character_id, totals) VALUES (1, '{"modes":null}')""");
+        Check(disabled.ReadForAccount("alpha").Single().Id == 1 &&
+            disabled.SaveNominationsForAccount("alpha", 1, 1).Result == MagNetResult.Success &&
+            disabled.ApplyRewardForAccount("alpha", 1, "after-damage", "same-match", "enemy_killed", 1).Result == MagNetResult.Success,
+            "damaged totals blocked character operations");
     }));
 
     public static void PostgresMigrations() => WithPostgres("postgres migrations", (database, connection) =>

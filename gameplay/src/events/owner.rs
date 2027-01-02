@@ -371,6 +371,24 @@ fn plan_owner_report<W: Write>(
                 }
                 if h.sequence > active.latest_owner_sequence && active.life.is_alive() {
                     let current = active.without_replaced_weapons(&fields);
+                    if ctx.accepted_owner_route
+                        && ctx.engine.v212.is_some()
+                        && active.career_enabled()
+                        && !active.is_mounted()
+                    {
+                        statistics::ammunition(
+                            plan,
+                            active,
+                            active.observed_primary,
+                            current.primary,
+                        );
+                        statistics::ammunition(
+                            plan,
+                            active,
+                            active.observed_secondary,
+                            current.secondary,
+                        );
+                    }
                     plan.combat.observed_primary = current.primary;
                     plan.combat.observed_secondary = current.secondary;
                     plan.combat.primary_equipped = current.primary_equipped;

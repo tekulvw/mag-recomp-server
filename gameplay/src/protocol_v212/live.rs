@@ -1882,9 +1882,9 @@ fn mount_seat(seat: live_objects::Seat, echo: SeatMountEcho) -> Vec<u8> {
 /// AutoMatchBonus (8), HappyHourBonus (12), TotalAwardedCash (13),
 /// EnemyVehicleAssists (23) and EnemyTurretAssists (26), and appended IDs
 /// from 127; only None, TotalExperience and BattleExperience keep theirs.
-/// The Escalation statistics (`0x84`..=`0x89`, [`first_match::ESCALATION_STATS`])
+/// Command orders (127–129), Interdiction objectives secured (130) and the Escalation statistics (`0x84`..=`0x89`, [`first_match::ESCALATION_STATS`])
 /// have no v1.0 ID, so the engine names them by their 2.12 number and they
-/// pass unchanged; only an Escalation world credits them. Other v1.0 IDs past
+/// pass unchanged; these are only credited in the relevant 2.12 worlds. Other v1.0 IDs past
 /// 0x78 have no 2.12 number.
 pub fn stat_to_v212(v1: u8) -> Option<u8> {
     Some(match v1 {
@@ -1894,7 +1894,8 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
         0x0a..=0x12 => v1 + 4,
         0x13..=0x14 => v1 + 5,
         0x15..=0x78 => v1 + 6,
-        first_match::ESCALATION_PRIMARY_OBJECTIVE_SECURED..=first_match::ESCALATION_EFK_RIBBONS => {
+        127..=130
+        | first_match::ESCALATION_PRIMARY_OBJECTIVE_SECURED..=first_match::ESCALATION_EFK_RIBBONS => {
             v1
         }
         _ => return None,

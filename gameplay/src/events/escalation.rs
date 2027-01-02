@@ -882,10 +882,10 @@ impl<W: Write> Engine<W> {
         for reward in &objective_rewards {
             self.record(json!({"op":"objective_reward","reward":reward}), wall)?;
         }
-        self.commit_round_update(next, rewards, effects, now, wall)?;
+        self.commit_round_update_with_stats(next, rewards, effects, now, wall, |engine| {
+            engine.credit_escalation_stats(step.stats.iter().chain(&results));
+        })?;
         self.commit_rewards(objective_rewards);
-        self.credit_escalation_stats(&step.stats);
-        self.credit_escalation_stats(&results);
         for packet in packets {
             for recipient in self.peers.values_mut().chain(self.active.iter_mut()) {
                 if recipient.receives_objective_state() {

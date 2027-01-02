@@ -79,10 +79,10 @@ fn two_alive() -> Engine<Vec<u8>> {
 
 #[test]
 fn the_worker_advertises_the_capability() {
-    let engine = engine();
+    let mut engine = engine();
     let hello = engine.discovery_response("synthetic-hello".into());
     assert!(hello.capabilities.iter().any(|c| c == CAPABILITY));
-    let described = engine.describe_worker("synthetic-hello".into(), false);
+    let described = engine.describe_worker("synthetic-hello".into(), false, false);
     assert!(described.capabilities.iter().any(|c| c == CAPABILITY));
 }
 

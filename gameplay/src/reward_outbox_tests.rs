@@ -171,6 +171,7 @@ impl Horizon {
     fn poll(&mut self, engine: &mut Engine<Vec<u8>>, database: Database, now: Duration) {
         let hello = engine.handle(
             Request::Hello {
+                career_statistics: false,
                 v: BRIDGE_VERSION,
                 request_id: "synthetic-poll".into(),
             },

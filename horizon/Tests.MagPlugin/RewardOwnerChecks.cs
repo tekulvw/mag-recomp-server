@@ -72,6 +72,12 @@ internal static partial class LeadershipProgressionChecks
         public JsonObject Answer(JsonObject request, JsonObject response)
         {
             string op = request["op"]!.GetValue<string>();
+            if (op == "hello" && FailHellos == "partial")
+            {
+                response["more_statistics"] = true;
+                response["rewards"] = RewardReply("career_statistics", ""","statistics":{"mode":2,"values":{"14":4}}""")["rewards"]!.DeepClone();
+                return response;
+            }
             if (op == "hello" && FailHellos == "unusable") { response["request_id"] = "synthetic-other-request"; return response; }
             if ((op == "hello" && FailHellos != null) || (op == "release" && RefuseReleases))
             { response["ok"] = false; response["error"] = "synthetic_refusal"; return response; }
@@ -197,7 +203,7 @@ internal static partial class LeadershipProgressionChecks
         // worker is not asked again at once.
         var owner = RewardOwners(host)[Id(left)]!;
         owner.GetType().GetField("ReleaseSettled")!.SetValue(owner, DateTime.UtcNow.AddMinutes(-6));
-        foreach (string failure in new[] { "refused", "unusable" })
+        foreach (string failure in new[] { "refused", "unusable", "partial" })
         {
             outbox.FailHellos = failure;
             hellos = Hellos();
@@ -210,7 +216,9 @@ internal static partial class LeadershipProgressionChecks
             }
             await ((Task)typeof(LocalDmeHost).GetField("_rewardOwnerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
             Check(RewardOwners(host).Contains(Id(left)), $"A player was forgotten without the worker's answer: {failure}");
-            Check(Hellos() == hellos + 1, "The worker was asked again before the next check was due");
+            // A valid partial list also schedules settlement polls for the listed sheet.
+            if (failure != "partial")
+                Check(Hellos() == hellos + 1, "The worker was asked again before the next check was due");
         }
         outbox.FailHellos = null;
 

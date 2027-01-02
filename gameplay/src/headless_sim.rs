@@ -324,6 +324,7 @@ impl<W: Write> Engine<W> {
             },
         };
         let hello = Request::Hello {
+            career_statistics: false,
             v: BRIDGE_VERSION,
             request_id: "headless-sim-hello".into(),
         };

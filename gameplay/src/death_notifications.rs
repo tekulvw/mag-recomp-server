@@ -67,7 +67,7 @@ fn weapon_source(global_equipment_index: u16) -> (u8, i32) {
     // are independent of damage kind, source object and client userdata.
     (2, i32::from(global_equipment_index as i16))
 }
-fn head_flag(
+pub(super) fn head_flag(
     catalog: &retail_combat::RetailCombatCatalog,
     location: u8,
 ) -> Result<protocol::HeadRegionHit, &'static str> {

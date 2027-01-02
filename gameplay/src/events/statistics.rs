@@ -13,19 +13,196 @@ const FRIENDLY_KILLS: u8 = 14;
 
 #[derive(Default)]
 pub(super) struct StatisticsPlan {
+    weapons: BTreeMap<u16, [i32; 3]>,
     increments: BTreeMap<(String, u8), i32>,
     updates: BTreeMap<String, BTreeMap<u8, i32>>,
     /// (killer reservation, killer index, killer team, victim team) of each
     /// kill a human made, for Escalation's Enemy Faction Killer.
     kills: Vec<(String, u16, u8, u8)>,
 }
-fn increment(plan: &mut EventPlan, actor: &Active, stat: u8) {
+pub(super) fn increment(plan: &mut EventPlan, actor: &Active, stat: u8) {
     let value = plan
         .statistics
         .increments
         .entry((actor.reservation.id.clone(), stat))
         .or_default();
     *value = value.saturating_add(1);
+}
+
+// The owner update carries remaining ammunition, not a shot sequence.
+// Compare consecutive observations only within the same on-foot magazine.
+pub(super) fn ammunition(
+    plan: &mut EventPlan,
+    actor: &Active,
+    before: Option<replication::InventoryItem>,
+    after: Option<replication::InventoryItem>,
+) {
+    if let (Some(old), Some(new), Some(kit)) = (before, after, &actor.spawned_loadout)
+        && old.inventory_update_id == new.inventory_update_id
+        && new.inventory_update_id == kit.handle.update_id
+        && old.gear_slot == new.gear_slot
+        && new.gear_slot <= 1
+        && old.ammo_pool == 0
+        && new.ammo_pool == 0
+        && !old.reloading
+        && !new.reloading
+        && old.ammo_count > new.ammo_count
+        && let Some(item) = kit
+            .current_inventory()
+            .and_then(|inv| inv.slots[usize::from(new.gear_slot)])
+    {
+        plan.statistics.weapons.entry(item).or_default()[1] +=
+            i32::from(old.ammo_count - new.ammo_count);
+    }
+}
+
+pub(super) fn weapon_hit(plan: &mut EventPlan, weapon: death_notifications::Weapon, killed: bool) {
+    use death_notifications::Weapon;
+    let item = match weapon {
+        Weapon::Firearm(item) | Weapon::Melee(item) => item,
+        Weapon::MountedPrimary(profile) => profile.item_id(),
+    };
+    let row = plan.statistics.weapons.entry(item).or_default();
+    row[0] += i32::from(killed);
+    row[2] += 1;
+}
+
+pub(super) fn weapon_kill<W: Write>(
+    engine: &Engine<W>,
+    plan: &mut EventPlan,
+    active: &Active,
+    weapon: death_notifications::Weapon,
+    location: u8,
+) -> Result<(), &'static str> {
+    use death_notifications::Weapon;
+    let stat = match weapon {
+        Weapon::Firearm(item) => {
+            if matches!(
+                death_notifications::head_flag(engine.item_catalog.retail_combat()?, location)?,
+                protocol::HeadRegionHit::Head
+            ) {
+                increment(plan, active, 22);
+            }
+            match engine.item_catalog.retail_firearm_category(item) {
+                Some("kWepCategoryAssaultRifle") => Some(65),
+                Some("kWepCategoryMachineGun") => Some(69),
+                Some("kWepCategoryShotgun") => Some(74),
+                Some("kWepCategorySideArm") => Some(75),
+                Some("kWepCategorySniperRifle") => Some(76),
+                Some("kWepCategorySubMachineGun") => Some(77),
+                _ => None,
+            }
+        }
+        Weapon::Melee(_) => Some(68),
+        Weapon::MountedPrimary(_) if active.is_indexed_hospital_gunner() => Some(78),
+        Weapon::MountedPrimary(_) => Some(81),
+    };
+    if let Some(id) = stat {
+        increment(plan, active, id);
+    }
+
+    Ok(())
+}
+
+// Compare admitted before/after images in the owning transaction. A repeated
+// hit on a wreck or damage assigned to another source must never credit us.
+fn vehicle_kills<W: Write>(engine: &Engine<W>, plan: &mut EventPlan, actor: &Active) {
+    let attacker = 0x0380_0000 | u32::from(actor.reservation.player);
+    let mut ids = Vec::new();
+    if let (Some(before), Some(after), Some(catalog)) = (
+        &engine.ground_runtime,
+        &plan.ground_runtime,
+        &engine.ground_vehicles,
+    ) {
+        for vehicle in after
+            .vehicles()
+            .filter(|v| v.is_dead() && v.last_attacker == attacker)
+        {
+            let index = vehicle.key.index;
+            if before
+                .get(index)
+                .is_some_and(|v| v.key == vehicle.key && !v.is_dead())
+                && let Some(creation) = catalog.vehicle(index)
+            {
+                if creation.team == actor.team() {
+                    ids.push(21);
+                } else {
+                    ids.push(18);
+                    if catalog
+                        .vehicle_source(index)
+                        .is_some_and(|s| s.spawn_type == 9)
+                    {
+                        ids.push(19);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(after) = &plan.helo_runtime
+        && let Some(before) = engine
+            .domination_gameplay
+            .as_ref()
+            .and_then(|w| w.state.helo.as_ref())
+    {
+        for (old, new) in before.carriers.iter().zip(&after.carriers) {
+            if old.damage.health_hp() > 0.
+                && new.damage.health_hp() == 0.
+                && new.damage.wire.last_attacker == attacker
+            {
+                if new.creation(0, 0).base.team == actor.team() {
+                    ids.push(21);
+                } else {
+                    ids.extend([18, 23]);
+                }
+            }
+        }
+    }
+    for stat in ids {
+        increment(plan, actor, stat);
+    }
+}
+
+// IDs here are the same engine keys used by progression. Orders introduced
+// with 2.12 use their 1793 IDs directly, like the Escalation counters.
+pub(super) fn command(
+    plan: &mut EventPlan,
+    actor: &Active,
+    ability: crate::active_abilities::Ability,
+) {
+    use crate::active_abilities::Ability::*;
+    let id = match ability {
+        None => return,
+        ClusterBomb => 105,
+        MortarBarrage => 107,
+        PrecisionStrike => 109,
+        ReconUav => 110,
+        Sensor => 111,
+        GasBombardment => 127,
+        StrafingRun => 128,
+        GuidedArtillery => 129,
+    };
+    increment(plan, actor, id);
+}
+pub(super) fn strategic(plan: &mut EventPlan, actor: &Active, code: u16) {
+    use crate::strategic_abilities::StrategicAbility::{self, *};
+    let Ok(ability) = StrategicAbility::from_code(code) else {
+        return;
+    };
+    let id = match ability {
+        SensorSweep => 115,
+        Blockade => 117,
+        SignalsJamming => 112,
+        RapidRedeploy => 119,
+        TacticalStrike => 116,
+    };
+    increment(plan, actor, id);
+}
+
+pub(super) fn healed_self(plan: &mut EventPlan, actor: &Active, units: u32) {
+    plan.statistics.increments.insert(
+        (actor.reservation.id.clone(), 33),
+        units.min(i32::MAX as u32) as i32,
+    );
 }
 
 pub(super) fn firearm_assists(plan: &mut EventPlan, assists: &firearm_assists::Plan) {
@@ -223,6 +400,7 @@ impl BotKilledHuman {
                     && actor.reward_statistics.get(&DEATHS).copied().unwrap_or(0) == self.previous
             })
             .ok_or("stale_bot_victim_statistic")?;
+        victim.career.streak = 0;
         victim.reward_statistics.insert(DEATHS, self.deaths);
         Ok(self.messages)
     }
@@ -272,6 +450,15 @@ fn stage_with_source<W: Write>(
             died(engine, plan, victim, damage, authoritative_source);
         }
     }
+    if engine.v212.is_some() && active.career_enabled() && !authoritative_source {
+        vehicle_kills(engine, plan, active);
+        if plan.replication.spawn_delta.is_some() {
+            increment(plan, active, 102);
+            if plan.parachute_spawn.is_some() {
+                increment(plan, active, 103);
+            }
+        }
+    }
     let actors: Vec<_> = engine.active.iter().chain(engine.peers.values()).collect();
     for ((id, stat), delta) in &plan.statistics.increments {
         let Some(actor) = actors.iter().find(|a| &a.reservation.id == id) else {
@@ -289,13 +476,40 @@ fn stage_with_source<W: Write>(
             .or_default()
             .insert(*stat, value);
     }
+    if engine.v212.is_some() {
+        for actor in &actors {
+            if actor.career_enabled()
+                && let Some(stats) = plan.statistics.updates.get_mut(&actor.reservation.id)
+                && let Some(total) = stats.get(&KILLS)
+            {
+                let best = actor.career.streak.saturating_add(
+                    *total
+                        - actor
+                            .reward_statistics
+                            .get(&KILLS)
+                            .copied()
+                            .unwrap_or_default(),
+                );
+                if best
+                    > actor
+                        .reward_statistics
+                        .get(&15)
+                        .copied()
+                        .unwrap_or_default()
+                {
+                    stats.insert(15, best);
+                }
+            }
+        }
+    }
     let initial = plan.replication.initial_objects.is_some();
     for actor in &actors {
         let changed = plan.statistics.updates.get(&actor.reservation.id);
         // An assist-only change uses the creation-ordered shared reply budget.
         // Existing full rows retain the current absolute assist value.
-        if !initial && changed.is_none_or(|stats| stats.len() == 1 && stats.contains_key(&ASSISTS))
-        {
+        let live =
+            |stat: &u8| matches!(*stat, KILLS | DEATHS | SUICIDES | FRIENDLY_KILLS | 24 | 34);
+        if !initial && changed.is_none_or(|stats| !stats.keys().any(live)) {
             continue;
         }
         if actor.initial_objects.is_none()
@@ -305,7 +519,11 @@ fn stage_with_source<W: Write>(
         }
         let mut stat_ids: BTreeSet<_> = [KILLS, ASSISTS, DEATHS]
             .into_iter()
-            .chain(changed.into_iter().flat_map(|m| m.keys().copied()))
+            .chain(
+                changed
+                    .into_iter()
+                    .flat_map(|m| m.keys().filter(|id| live(id)).copied()),
+            )
             .collect();
         if initial {
             stat_ids.extend(actor.reward_statistics.keys().copied());
@@ -362,8 +580,34 @@ fn stage_with_source<W: Write>(
     Ok(())
 }
 pub(super) fn commit<W: Write>(engine: &mut Engine<W>, plan: StatisticsPlan) {
+    if let Some(a) = engine.active.as_mut()
+        && engine.v212.is_some()
+        && a.career_enabled()
+    {
+        for (&item, delta) in &plan.weapons {
+            let totals = a.career.weapons.entry(item).or_default();
+            for (total, add) in totals.iter_mut().zip(delta) {
+                *total = total.saturating_add(*add);
+            }
+        }
+    }
     for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
         if let Some(stats) = plan.updates.get(&actor.reservation.id) {
+            if engine.v212.is_some() && actor.career_enabled() {
+                if let Some(total) = stats.get(&KILLS) {
+                    let increase = total.saturating_sub(
+                        actor
+                            .reward_statistics
+                            .get(&KILLS)
+                            .copied()
+                            .unwrap_or_default(),
+                    );
+                    actor.career.streak = actor.career.streak.saturating_add(increase);
+                }
+                if stats.contains_key(&DEATHS) {
+                    actor.career.streak = 0;
+                }
+            }
             actor.reward_statistics.extend(stats);
         }
     }
@@ -390,6 +634,22 @@ pub(crate) struct CharacterEffectConsequences {
     denial: Option<&'static str>,
 }
 impl CharacterEffectConsequences {
+    pub(crate) fn bunker_rocket_kill(&mut self, shooter: &Active) {
+        // The staged enemy kill excludes friendly fire, self damage and finishes
+        // for both human and bot victims. Keep the extra counter in the same plan.
+        if shooter.career_enabled()
+            && let Some(updates) = self.statistics.updates.get_mut(&shooter.reservation.id)
+            && updates.contains_key(&KILLS)
+        {
+            let previous = shooter
+                .reward_statistics
+                .get(&79)
+                .copied()
+                .unwrap_or_default();
+            updates.insert(79, previous.saturating_add(1));
+        }
+    }
+
     pub(crate) fn audit(&self) -> Value {
         json!({"rewards":self.rewards,"messages":self.messages,"gameplay_denial":self.denial})
     }
@@ -521,4 +781,63 @@ pub(crate) fn plan_character_effect_consequences<W: Write>(
         messages: plan.messages,
         denial: plan.gameplay_denial,
     })
+}
+
+#[cfg(test)]
+#[test]
+fn career_orders_spawns_healing_and_vehicle_destruction_do_not_broadcast() {
+    use crate::spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::{
+        driver_engine, ready_on_foot,
+    };
+    let mut e = driver_engine(0);
+    ready_on_foot(&mut e, 0, 1);
+    e.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        Default::default(),
+    ));
+    let a = e.active.as_mut().unwrap();
+    a.reservation.character.career_statistics = Some(true);
+    let mut plan = EventPlan::new(a);
+    plan.replication.spawn_delta = Some(vec![]);
+    command(&mut plan, a, crate::active_abilities::Ability::ReconUav);
+    healed_self(&mut plan, a, 7);
+    let mut ground = e.ground_runtime.clone().unwrap();
+    let key = ground.get(0).unwrap().key;
+    ground.apply_lethal(key, 0x0380_0000, true).unwrap();
+    let vehicle = if e.ground_vehicles.as_ref().unwrap().vehicle(0).unwrap().team == a.team() {
+        21
+    } else {
+        18
+    };
+    plan.ground_runtime = Some(ground);
+    stage(&e, &mut plan).unwrap();
+    assert!(plan.messages.is_empty());
+    commit(&mut e, plan.statistics);
+    let stats = &e.active.as_ref().unwrap().reward_statistics;
+    for stat in [102, 110, vehicle] {
+        assert_eq!(stats[&stat], 1);
+    }
+    assert_eq!(stats[&33], 7);
+}
+
+#[cfg(test)]
+#[test]
+fn career_shots_require_a_matching_magazine_and_only_count_decreases() {
+    let e = crate::human_kill_reward_tests::fixture();
+    let a = e.active.as_ref().unwrap();
+    let before = a.observed_primary.unwrap();
+    let mut plan = EventPlan::new(a);
+    for (count, version) in [(6, 1), (20, 1), (3, 2)] {
+        ammunition(
+            &mut plan,
+            a,
+            Some(before),
+            Some(replication::InventoryItem {
+                ammo_count: count,
+                inventory_update_id: version,
+                ..before
+            }),
+        );
+    }
+    assert_eq!(plan.statistics.weapons[&2], [0, 3, 0]);
 }

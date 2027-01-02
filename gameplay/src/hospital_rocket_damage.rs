@@ -217,6 +217,7 @@ mod tests {
         let mut engine = crate::human_kill_reward_tests::fixture();
         let actor = engine.active.as_mut().unwrap();
         let source = LaunchSource {
+            from_bunker: true,
             allocation_sequence: actor.allocation_sequence,
             reservation: actor.reservation.id.clone(),
             world: actor.reservation.world,

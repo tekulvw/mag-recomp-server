@@ -23,7 +23,8 @@ namespace Server.Medius
         void NoteReceipts(GameplayBridgeResponse reply)
         {
             if (!InRegistry || reply == null) return;
-            foreach (var reward in reply.Rewards)
+            // Replaceable statistics snapshots must never fill the XP receipt ledger.
+            foreach (var reward in reply.Rewards.Where(r => r.Statistics == null))
                 _receipts.Observe(GameplayReceiptLedger.RewardKey(reward), new GameplayReceiptLedger.Receipt(
                     reward.Kind, reward.RewardId, reward.AccountId, reward.CharacterId, reward.Units.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     reward.MatchId, true));

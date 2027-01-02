@@ -13,11 +13,17 @@ fn release(e: &mut Engine<Vec<u8>>, id: &str) -> Response {
     )
 }
 fn terminal() -> Engine<Vec<u8>> {
+    terminal_with_career(false)
+}
+fn terminal_with_career(career: bool) -> Engine<Vec<u8>> {
     let mut e = engine();
     reserve(&mut e, 0);
     reserve(&mut e, 1);
     for a in actors(&mut e) {
         ready(a);
+        if career {
+            a.reservation.character.career_statistics = Some(true);
+        }
         a.match_experience = 23;
         a.reservation.character.account_id =
             Some(format!("synthetic-account-{}", a.reservation.player));
@@ -36,13 +42,19 @@ fn terminal() -> Engine<Vec<u8>> {
             },
         });
     }
+    if career {
+        e.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+    }
     let mut next = e.round.clone();
     next.scores = Some([0, 1000].into());
     next.outcome = Some(crate::match_flow::Outcome {
         winner: 1,
         major: true,
         deadline: Duration::from_secs(5),
-        finalized: false,
+        finalized: career,
     });
     e.commit_round_update(next, vec![], vec![], Duration::from_secs(2), 2)
         .unwrap();
@@ -360,6 +372,7 @@ fn terminal_results_are_gated_by_own_rewards_instead_of_other_cohorts() {
         units: 1,
         leadership: None,
         frago: None,
+        statistics: None,
     };
     e.commit_rewards(vec![pending]);
     // A fresh participant is ready in a separately completed round. The pending
@@ -476,6 +489,7 @@ fn released_and_expired_results_keep_match_statistics_for_late_receipts() {
             units: 1,
             leadership: None,
             frago: None,
+            statistics: None,
         }]);
         if expire {
             e.tick_results_cohorts(Duration::from_secs(121), 121, vec![])
@@ -524,6 +538,7 @@ fn final_terminal_release_preserves_receipts_history_and_old_identity_retirement
         units: 1,
         leadership: None,
         frago: None,
+        statistics: None,
     }]);
     assert!(release(&mut e, "synthetic-reservation-0000").ok);
     assert!(release(&mut e, "synthetic-reservation-0001").ok);
@@ -600,6 +615,7 @@ fn duplicate_old_reward_ack_never_announces_successors_terminal() {
         units: 1,
         leadership: None,
         frago: None,
+        statistics: None,
     };
     e.commit_rewards(vec![reward.clone()]);
     roll(&mut e);
@@ -701,4 +717,17 @@ fn a_player_never_ready_before_the_match_was_archived_still_gets_its_waiting_mes
     // Those and nothing else: it cannot take the results yet.
     let owed = sent[200 - left..].iter().map(|m| m.payload_hex.clone());
     assert_eq!(got, owed.collect::<Vec<_>>());
+}
+
+#[test]
+fn career_outcome_is_queued_by_terminal_hook_and_never_holds_results() {
+    let mut e = terminal_with_career(true);
+    assert_eq!(e.pending_reward_batch().len(), 2);
+    for a in actors(&mut e) {
+        assert!(a.results_announced && a.postgame_announced);
+        assert_eq!(a.reward_statistics[&83], 1);
+        assert_eq!(a.reward_statistics[&if a.team() == 1 { 88 } else { 90 }], 1);
+    }
+    assert!(e.pending_rewards.is_empty());
+    e.check_cohort_rollover().unwrap();
 }

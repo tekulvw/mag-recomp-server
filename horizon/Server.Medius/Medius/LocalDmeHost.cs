@@ -23,6 +23,8 @@ namespace Server.Medius
         sealed class Reservation
         {
             public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
+            public long AdmittedAt = DateTimeOffset.UtcNow.UtcTicks;
+            public bool CareerEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
@@ -114,7 +116,7 @@ namespace Server.Medius
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
         AdmissionCapabilities _admissionCapabilities;
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
-            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards, bool CareerStatistics, bool CareerSubscription);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -333,7 +335,8 @@ namespace Server.Medius
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
-                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"));
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("career_statistics_v1"),
+                Lists("career_statistics_subscription_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -754,6 +757,9 @@ namespace Server.Medius
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
         if (capabilities.RepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
+        reservation.CareerEnabled = capabilities.CareerStatistics && _store.CareerStatisticsEnabled && reservation.WireProtocol == 1793;
+        if (reservation.CareerEnabled)
+            admissionCharacter["career_statistics"] = true;
         if (capabilities.AssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);
@@ -856,6 +862,7 @@ namespace Server.Medius
             var cancellation = _worldStreamCancellation.Token;
             bool capabilitiesRead = true; // By the hello that started this world.
             bool withoutRefusedOptions = false;
+            bool careerEnabled = _options.GameplayProtocol == 1793 && _store.CareerStatisticsEnabled;
             while (!cancellation.IsCancellationRequested)
             {
                 await ReleaseExpiredWorldStreamGapAsync();
@@ -883,7 +890,8 @@ namespace Server.Medius
                     resumeAfter = positions && _worldStreamResuming ? _worldStreamPosition : null;
                     voiceGroups = WantsVoiceGroups;
                     options = new GameplayWorldSubscription(positions, resumeAfter, voiceGroups,
-                        _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain);
+                        _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain,
+                        careerEnabled && _admissionCapabilities.CareerStatistics && _admissionCapabilities.CareerSubscription && !withoutRefusedOptions);
                 }
                 bool acknowledged = false, unsupported = false;
                 try
@@ -906,6 +914,8 @@ namespace Server.Medius
                             ApplyVoiceGroups(reply);
                             NoteWorkerDraining(reply, first);
                             _lastWorldFrameTimestamp = _timeProvider.GetTimestamp();
+                            if (first && careerEnabled && !_admissionCapabilities.CareerStatistics)
+                                Logger.Warn($"Gameplay career statistics enabled on lobby but worker lacks career_statistics_v1 {StreamScope}. Check MAG_CAREER_STATISTICS_212 and protocol 1793 on the worker.");
                             if (first) _worldStreamAcknowledged = _lastWorldFrameTimestamp;
                             else if (_timeProvider.GetElapsedTime(_worldStreamAcknowledged, _lastWorldFrameTimestamp) >= _worldStreamProvenAfter)
                                 _worldStreamBreaks = 0;
@@ -1245,6 +1255,11 @@ namespace Server.Medius
         async Task SettleRewardsAsync(GameplayBridgeResponse reply)
         {
             if (reply?.Ok != true || reply.Rewards.Count == 0) return;
+            if (reply.Rewards.Any(r => r.Statistics != null))
+            {
+                ScheduleStatistics(reply);
+                if (reply.Rewards.All(r => r.Statistics != null)) return;
+            }
             await _rewardAcknowledgements.WaitAsync();
             try
             {
@@ -1256,6 +1271,7 @@ namespace Server.Medius
                     // never an account name supplied by a gameplay/client packet alone.
                     foreach (var reward in reply.Rewards)
                     {
+                        if (reward.Statistics != null) continue;
                         // No one is left to credit. It stays with the worker, and the others are settled.
                         if (!_rewardOwners.TryGetValue(reward.ReservationId, out var owner)) unknown.Add(reward.ReservationId);
                         else offered.Add((reward, owner, AdmissionRefusal(reward, owner)));
@@ -1516,7 +1532,7 @@ namespace Server.Medius
             try { await refresh.WaitAsync(TimeSpan.FromSeconds(3)); }
             catch (TimeoutException) { Logger.Error("Gameplay character refresh disposal exceeded its bounded RPC deadline."); }
             _worldStreamCancellation.Cancel(); await _worldStreamWorker;
-            try { await Task.WhenAll(_receiptWorker, _releaseWorker, _worldCleanupWorker, _rewardOwnerWorker).WaitAsync(TimeSpan.FromSeconds(5)); }
+            try { await Task.WhenAll(_receiptWorker, _releaseWorker, _worldCleanupWorker, _rewardOwnerWorker, _careerWorker).WaitAsync(TimeSpan.FromSeconds(5)); }
             catch (TimeoutException) { Logger.Error("Gameplay outbox disposal exceeded its bounded bridge deadline."); }
             _events.Writer.TryComplete(); _resultsEvents.Writer.TryComplete();
             await Task.WhenAll(_worker, _resultsEventWorker);
