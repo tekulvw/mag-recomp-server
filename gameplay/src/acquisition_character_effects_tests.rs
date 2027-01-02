@@ -259,7 +259,7 @@ fn compensated_occupant_damage_exceeds_command_limit_without_forcing_health() {
         )
         .unwrap();
     assert_eq!(plan.audit()["raw_amount_hp"], 4000.0);
-    assert_eq!(plan.audit()["attacker"], t.character_id);
+    assert_eq!(plan.audit()["attacker"], u32::MAX);
     engine
         .commit_acquisition_character_effect(plan, &mut state)
         .unwrap();
@@ -768,6 +768,7 @@ fn structural_effects_preserve_objective_attribution_and_burning_self_source() {
         (
             t,
             Request::StructuralArea {
+                attacker: t.character_id,
                 raw_hp: 1000.,
                 from_direction: [0., 0., 1.],
             },
@@ -897,4 +898,163 @@ fn flash_speculative_lethal_callback_and_refused_record_preserve_facing_witness(
         Err("log_limit_reached")
     ));
     assert_eq!(engine.active.as_ref().unwrap().flash_yaw.unwrap().yaw, 256);
+}
+
+fn leader_finish(mode: u8, gas: bool) {
+    let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+        crate::human_kill_reward_tests::fixture(),
+        0.25,
+    );
+    engine.spawn_catalog =
+        crate::structures::domination_bunker_seat_tests::fixture_for_mode(mode).spawn_catalog;
+    let victim = target(&engine, true);
+    let mut state = states(victim, native(0, false));
+    let hit = |engine: &mut Engine<Vec<u8>>, state: &mut BTreeMap<_, _>, request, second| {
+        let candidate = engine
+            .prepare_acquisition_character_effects(
+                &[(victim, request)],
+                state,
+                Duration::from_secs(second),
+            )
+            .unwrap();
+        engine
+            .install_acquisition_character_effects(candidate, state)
+            .unwrap();
+    };
+    let mut leader = crate::human_kill_reward_tests::fixture()
+        .peers
+        .remove("synthetic-reservation-0000")
+        .unwrap();
+    leader.reservation.id = "new-leader".into();
+    leader.reservation.player = 2;
+    leader.squad_catalog =
+        std::sync::Arc::new(engine.spawn_catalog.as_ref().unwrap().for_squad(1).unwrap());
+    engine.peers.insert(leader.reservation.id.clone(), leader);
+    // A small gas pulse downs the victim. Both original squads drain the row.
+    engine.active.as_mut().unwrap().life = CharacterLife::Alive {
+        generation: 4,
+        health_quarter_points: 4,
+    };
+    hit(
+        &mut engine,
+        &mut state,
+        Request::AirStrikeGas {
+            raw_hp: 12.,
+            from_direction: [1., 0., 0.],
+            attacker: 0x0380_0000,
+        },
+        1,
+    );
+    assert!(matches!(
+        actor(&engine, victim).life,
+        CharacterLife::Incapacitated { .. }
+    ));
+    for recipient in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        if recipient.reservation.player == 2 {
+            crate::death_notifications::assert_notices(recipient, &[]);
+        } else {
+            assert_eq!(notice(recipient)[6], 7);
+            recipient.pending_notifications.clear();
+        }
+    }
+    let finish = if gas {
+        Request::AirStrikeGas {
+            raw_hp: 1000.,
+            from_direction: [1., 0., 0.],
+            attacker: 0x0380_0002,
+        }
+    } else {
+        Request::AirStrikeExplosion {
+            raw_hp: 1000.,
+            from_direction: [1., 0., 0.],
+            attacker: 0x0380_0002,
+        }
+    };
+    hit(&mut engine, &mut state, finish, 2);
+    hit(&mut engine, &mut state, finish, 3);
+    assert!(matches!(
+        actor(&engine, victim).life,
+        CharacterLife::AwaitingRespawn { .. }
+    ));
+    assert_eq!(actor(&engine, victim).reward_statistics.get(&12), Some(&1));
+    assert_eq!(
+        engine.peers["new-leader"].reward_statistics.get(&24),
+        Some(&1)
+    );
+    assert_eq!(
+        engine.peers["synthetic-reservation-0000"]
+            .reward_statistics
+            .get(&10),
+        Some(&1)
+    );
+    assert!(
+        !engine.peers["new-leader"]
+            .reward_statistics
+            .contains_key(&10)
+    );
+    crate::death_notifications::assert_notices(actor(&engine, victim), &[]);
+    crate::death_notifications::assert_notices(&engine.peers["synthetic-reservation-0000"], &[]);
+    let cause = if gas { 7 } else { 4 };
+    crate::death_notifications::assert_notices(
+        &engine.peers["new-leader"],
+        &[[1, 255, 0, 2, 0, 1, cause, 255, 255, 255, 255, 0]],
+    );
+}
+
+#[test]
+fn kill_message_acquisition_leader_finish() {
+    leader_finish(1, false);
+}
+
+#[test]
+fn kill_message_domination_leader_finish() {
+    leader_finish(2, true);
+}
+
+#[test]
+fn kill_message_bot_rifle_down_and_leader_finish_excludes_previous_recipients_and_expiry() {
+    use crate::bot_incapacitation::tests::{generation, shoot, shooting_range};
+    for expired in [false, true] {
+        let (mut engine, id) = shooting_range();
+        shoot(&mut engine, id, 1000);
+        let shooter = engine.active.as_mut().unwrap();
+        assert_eq!(notice(shooter)[6], 2);
+        shooter.pending_notifications.clear();
+        let mut actors = crate::human_kill_reward_tests::enable_incoming_base(
+            crate::human_kill_reward_tests::fixture(),
+            0.25,
+        );
+        engine.character_damage_rules = actors.character_damage_rules;
+        let mut leader = actors.peers.remove("synthetic-reservation-0000").unwrap();
+        leader.reservation.player = 3;
+        engine.peers.insert(leader.reservation.id.clone(), leader);
+        let t = Target {
+            character_id: 0x0380_0000 | u32::from(id),
+            generation: generation(&engine, id),
+            world: 1,
+        };
+        let mut state = native(0, false);
+        let hit = engine
+            .plan_acquisition_character_effect(
+                t,
+                Request::AirStrikeExplosion {
+                    raw_hp: 1000.,
+                    from_direction: [1., 0., 0.],
+                    attacker: 0x0380_0003,
+                },
+                state,
+                Duration::from_secs(if expired { 32 } else { 2 }),
+            )
+            .unwrap();
+        engine
+            .commit_acquisition_character_effect(hit, &mut state)
+            .unwrap();
+        assert!(engine.bot_registry.bots[&id].downed.is_none());
+        crate::death_notifications::assert_notices(engine.active.as_ref().unwrap(), &[]);
+        let row = [[1, 255, 0, 3, 0, id as u8, 4, 255, 255, 255, 255, 0]];
+        crate::death_notifications::assert_notices(
+            engine.peers.values().next().unwrap(),
+            if expired { &[] } else { &row },
+        );
+    }
 }

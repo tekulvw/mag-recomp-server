@@ -899,3 +899,39 @@ fn bot_plant_self_damage_requires_the_exact_allocation_and_life() {
         );
     }
 }
+
+#[test]
+fn kill_message_acquisition_fire_after_charge() {
+    let mut engine = connected_tests::fixture_with_damage_and_area(0., 5., 1000.);
+    start_arm(&mut engine);
+    tick(&mut engine, 130).unwrap();
+    assert_eq!(state(&engine), ObjectiveState::Completed);
+    connected_tests::defender_at(&mut engine, 1, clock(131));
+    engine = with_bot_plant_damage_rules(engine);
+    engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+    let victim = engine.active.as_mut().unwrap();
+    victim.spawned_loadout.as_mut().unwrap().inventories[1].slots[12] = Some(3);
+    victim.tracking.server_position(
+        CharacterPosition {
+            x: 10.,
+            y: 3.,
+            z: 10.,
+        },
+        crate::player_tracking::PositionOrigin::ServerSpawn,
+        131,
+    );
+    tick(&mut engine, 140).unwrap();
+    let victim = engine.active.as_ref().unwrap();
+    assert_eq!(victim.last_damage.last_location_and_type, 0x90);
+    crate::death_notifications::assert_notices(
+        victim,
+        &[[1, 255, 0, 0, 0, 1, 9, 255, 255, 255, 255, 0]],
+    );
+    assert_eq!(victim.last_damage.last_attacker, 0x0380_0000);
+    assert_eq!(
+        engine.peers["synthetic-reservation-0000"]
+            .reward_statistics
+            .get(&10),
+        Some(&1)
+    );
+}

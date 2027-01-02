@@ -888,6 +888,7 @@ impl Runtime {
             .ok_or("acquisition_structural_entry_unbound")?;
         let token = row.token;
         let hook = row.hooks.get(&(state as u8)).cloned();
+        self.area.record_entry(frame.engine, entry);
 
         if let Some(spawn) = row.spawn
             && matches!(
@@ -1403,7 +1404,12 @@ impl Runtime {
                 if spawn.vehicle {
                     frame.stage_vehicle(request, entry.delta.object_index)?;
                 } else {
-                    frame.stage_hospital(request, entry.delta.object_index)?;
+                    let index = entry.delta.object_index;
+                    frame.stage_hospital(
+                        request,
+                        index,
+                        self.area.destroyer(frame.engine, index),
+                    )?;
                 }
             }
             Ok(())
@@ -1438,6 +1444,7 @@ impl<W: Write> Frame<'_, W> {
         &mut self,
         request: fsp::VehicleRequest,
         objective: u16,
+        attacker: u32,
     ) -> Result<(), &'static str> {
         let spawn = request.point.native_id as u16;
         // Stage a copy of the emplacements only once a bound one changes.
@@ -1463,7 +1470,7 @@ impl<W: Write> Frame<'_, W> {
             let previous = self.engine.bunker_world.replace(hospitals.clone());
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
-                damage_id,
+                attacker,
                 self.native,
                 self.now,
             );

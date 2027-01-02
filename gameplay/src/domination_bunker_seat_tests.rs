@@ -923,3 +923,22 @@ fn an_acquisition_profile_with_field_hospitals_still_allows_squad_changes() {
         17
     );
 }
+
+#[test]
+fn kill_message_unknown_destroyer_gives_no_kill_or_suicide() {
+    let (mut engine, mut native) = occupant_fixture();
+    let candidate = engine
+        .prepare_hospital_occupants(5, u32::MAX, &native, Duration::from_secs(1))
+        .unwrap();
+    engine
+        .record_acquisition_character_effects(candidate, &mut native, 1)
+        .unwrap();
+    let victim = engine.active.as_ref().unwrap();
+    assert_eq!(victim.reward_statistics.get(&12), Some(&1));
+    assert!(!victim.reward_statistics.contains_key(&13));
+    assert!(engine.pending_reward_batch().is_empty());
+    crate::death_notifications::assert_notices(
+        victim,
+        &[[1, 255, 255, 255, 0, 1, 5, 255, 255, 255, 255, 64]],
+    );
+}

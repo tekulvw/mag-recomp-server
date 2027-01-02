@@ -1250,6 +1250,7 @@ enum PendingDamageSource {
     Falling,
     Other,
     OrdinaryRetailFrag {
+        item: u16,
         owner: firearm_assists::FragOwner,
         world: u32,
         round: u64,
@@ -1437,6 +1438,8 @@ struct Active {
     match_clock_started: Option<Duration>,
     last_clock_points: i16,
     round_scores: Option<[i16; 2]>,
+    // Most recent published collapse per victim, independent of FIFO drain.
+    notified_deaths: std::collections::BTreeSet<u16>,
     pending_notifications: std::collections::VecDeque<match_flow::Publication>,
     end_announced: bool,
     results_announced: bool,

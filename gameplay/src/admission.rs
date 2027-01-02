@@ -319,6 +319,7 @@ impl<W: Write> Engine<W> {
             match_clock_started: None,
             last_clock_points: self.match_profile().maximum_points[0],
             round_scores: None,
+            notified_deaths: Default::default(),
             pending_notifications: Default::default(),
             end_announced: false,
             results_announced: false,

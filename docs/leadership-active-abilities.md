@@ -58,6 +58,17 @@ Precision Strike admits only an enemy Structural demolition objective from the
 qualified map inventory. At its due time it resolves the sealed native target ID
 again and requests Completed through the normal objective state/callback path.
 It does not apply generic blast damage or make hospitals eligible targets.
+
+When a strike, gas pulse or structural effect finishes an unexpired downed
+character, members of the victim's and finisher's squads who missed the down
+receive the finisher's death notice. The original recipients keep their first
+row, even after it leaves the queue. Kill credit stays with the downing hit.
+The separate finish award follows the existing combat rules.
+
+The structural completion actor supplies credit for subsequent fire and for
+occupants killed when the linked field hospital closes. An unresolved
+destroyer gives no kill or suicide. The initial structural blast and the
+periodic fire retain their distinct damage sources.
 Both modes run the qualified Structural entry callbacks for each intermediate
 state and publish the final state once. Acquisition profiles with the optional
 Structural provider also apply sourced explosions, periodic area damage,

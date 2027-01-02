@@ -191,6 +191,7 @@ impl<W: Write> Engine<W> {
                         user_data,
                     },
                     source: PendingDamageSource::OrdinaryRetailFrag {
+                        item: terminal.item_id,
                         owner: crate::firearm_assists::FragOwner::capture(source),
                         world,
                         round: self.round_number,
@@ -444,6 +445,37 @@ mod tests {
         .unwrap()
     }
 
+    fn lethal_frag(mut engine: Engine<Vec<u8>>) {
+        engine
+            .peers
+            .get_mut("synthetic-rocket-target")
+            .unwrap()
+            .life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 4,
+        };
+        let terminal = update(&engine, 1100, false, true);
+        dispatch(&mut engine, &terminal, 1100).unwrap();
+        let target = &engine.peers["synthetic-rocket-target"];
+        assert_eq!(target.last_damage.health_quarter_points, 0);
+        for actor in [engine.active.as_ref().unwrap(), target] {
+            crate::death_notifications::assert_notices(
+                actor,
+                &[[1, 255, 0, 0, 0, 1, 2, 0, 0, 0, 4, 0]],
+            );
+        }
+    }
+
+    #[test]
+    fn kill_message_acquisition_frag() {
+        lethal_frag(acquisition_fixture());
+    }
+
+    #[test]
+    fn kill_message_domination_frag() {
+        lethal_frag(fixture());
+    }
+
     #[test]
     fn acquisition_frag_uses_the_current_structural_frame_at_fuse() {
         let mut engine = acquisition_fixture();
@@ -584,6 +616,7 @@ mod tests {
         assert_eq!(
             queued.source,
             PendingDamageSource::OrdinaryRetailFrag {
+                item: 4,
                 owner: crate::firearm_assists::FragOwner::capture(actor),
                 world: actor.reservation.world,
                 round: engine.round_number,
