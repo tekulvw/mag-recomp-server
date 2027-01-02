@@ -249,6 +249,43 @@ remote byte, kill feed, XP, persistence through death and round cleanup
 on a real 1793 client.
 Synthetic tests cannot establish client compatibility.
 
+## Crawling past a claymore
+
+With deployables enabled on 1793, use the existing
+`--skill-catalog /data/retail-v212-skills.json` in all five modes.
+In the 2.12 overlay above, `character_skills.zpr` row 59 (Improved
+Explosive Detector II) supplies `kCharModBypassMinesWhileProne` for
+all three factions. Rows 58 and 60 change detection ranges. A rank III
+character retains the benefit through the owned rank II row. A catalog
+without the effect gives no bypass.
+
+The 2.12 ELF binds this modifier to slot 89 at 0x38c928. The skill
+application at 0x755114–0x755170 passes the character's modifier array
+to the owned-row loop at 0x6fa868. On the character path of the mine
+check, 0x67e794–0x67e7b8 rejects a target in state 18 when that slot is
+positive. The authored +0.3 therefore always qualifies. Neither step
+checks the kit for detector 7. The separate manual removal check at
+0x688284 still requires it. The vehicle path at 0x67e64c bypasses the
+character test.
+
+Use the last accepted owner Character field 4. The codec at 0xd0dc5c
+packs state into the low six bits and stance into the upper two.
+0x6910e0–0x691130 updates these separately. The state getter at
+0x6862f8 reads the byte written at 0x68db54. Registrations at
+0x4e082c–0x4e0870 distinguish prone (18) from deployed prone (19).
+Stance alone cannot select the bypass. Position-only updates retain
+the last state. After revival the worker waits for a fresh state.
+
+Keep sampling the crawler's position so standing and moving can trigger
+the same mine on the next check. Other enemies can trigger it while
+the crawler is nearby, and the blast can still hurt the crawler.
+For a two-player check, crawl through an armed mine's front cone above
+the 0.1 m/s floor with rank II and no detector. Check for
+`decoded.owner_fields.state` 18 and accepted movement without a
+`deployable_trigger` for that index. Stand and keep moving inside the
+cone. Expect a trigger for the same index and a `deployable_blast`.
+Repeat with rank I and detector 7. Crawling should trigger that mine.
+
 ## Driver resistance to vehicle mines
 
 On 1793, the worker reads the current driver's owned

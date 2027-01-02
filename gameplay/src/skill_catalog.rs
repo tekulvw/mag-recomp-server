@@ -78,6 +78,7 @@ const MODIFIER_TYPES: &[&str] = &[
     "kCharModSniperRifleBarrelWander",
     "kCharModCloseQuartersReloadTime",
     "kCharModCloseQuartersKnock",
+    "kCharModBypassMinesWhileProne",
     "kCharModVehicleMineResistance",
 ];
 fn invalid(message: &str) -> io::Error {

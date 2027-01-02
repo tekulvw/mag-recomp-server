@@ -1,5 +1,8 @@
 use super::*;
 
+// Character field 4's six-bit state distinguishes prone from deployed prone.
+const PRONE: u8 = 18;
+
 struct Target {
     id: u32,
     generation: u32,
@@ -139,11 +142,11 @@ impl<W: Write> Engine<W> {
         }
         let mut positions = BTreeMap::new();
         let mut targets = Vec::new();
-        let mut add = |key: (u32, u32), vehicle, team, position| {
+        let mut sample_target = |key: (u32, u32), vehicle, team, position| {
             let previous = state.previous.get(&key).copied().unwrap_or(position);
             let speed = length(delta(position, previous)) / elapsed.as_secs_f32();
             positions.insert(key, position);
-            targets.push(Target {
+            Target {
                 id: key.0,
                 generation: key.1,
                 vehicle,
@@ -151,7 +154,7 @@ impl<W: Write> Engine<W> {
                 position,
                 previous,
                 speed,
-            });
+            }
         };
         for a in self.active.iter().chain(self.peers.values()) {
             if a.life.is_alive()
@@ -160,7 +163,7 @@ impl<W: Write> Engine<W> {
                 && !a.is_mounted()
                 && let Some(sample) = a.tracking.sample
             {
-                add(
+                let target = sample_target(
                     (
                         0x0380_0000 | u32::from(a.reservation.player),
                         a.allocation_sequence as u32,
@@ -169,16 +172,26 @@ impl<W: Write> Engine<W> {
                     a.team(),
                     point(sample.position),
                 );
+                // Keep the speed baseline for the next upright sample. On foot
+                // only claymores check proximity. Blast victims are independent.
+                if self.v212.is_some()
+                    && !a.revive_state_pending
+                    && a.owner_fields.state.is_some_and(|s| s.state == PRONE)
+                    && a.modifiers.value("kCharModBypassMinesWhileProne") > 0.
+                {
+                    continue;
+                }
+                targets.push(target);
             }
         }
         for b in self.bot_combat_snapshots() {
             if b.health_quarter_points > 0 {
-                add(
+                targets.push(sample_target(
                     (0x0300_0000 | u32::from(b.object_index), b.generation),
                     false,
                     b.team,
                     point(b.position),
-                );
+                ));
             }
         }
         if let Some(ground) = &self.ground_runtime {
@@ -187,12 +200,12 @@ impl<W: Write> Engine<W> {
                 .filter(|v| v.state == 2 && !v.is_dead() && !v.is_dying())
             {
                 if let Some(row) = self.current_ground_vehicle(v.key.index) {
-                    add(
+                    targets.push(sample_target(
                         (v.key.object_id(), v.key.generation),
                         true,
                         row.team,
                         point(v.pose.position),
-                    );
+                    ));
                 }
             }
         }

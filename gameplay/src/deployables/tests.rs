@@ -1306,3 +1306,6 @@ fn stationary_placement_reports_each_live_player_gate() {
 
 #[path = "resistance_tests.rs"]
 mod resistance;
+
+#[path = "crawl_tests.rs"]
+mod crawl;
