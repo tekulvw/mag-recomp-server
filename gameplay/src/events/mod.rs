@@ -61,10 +61,11 @@ pub(super) struct EventInput {
     pub payload_hex: String,
 }
 
-struct PlanningContext<'a, W: Write> {
+// A tick can use the effect planners with D = () without fabricating a packet.
+struct PlanningContext<'a, W: Write, D = &'a DecodedEvent<'a>> {
     engine: &'a Engine<W>,
     active: &'a Active,
-    decoded: &'a DecodedEvent<'a>,
+    decoded: D,
     now: Duration,
     next_sequence: u32,
     history_available: bool,
@@ -875,87 +876,7 @@ impl<W: Write> Engine<W> {
         if self.has_hospital_turrets() && plan.replication.emplacement_creation.is_some() {
             plan.hospital_late_join = self.hospital_turret_late_join(now)?;
         }
-        self.stage_ground_gunner_revocations(&mut plan, now)?;
-        self.stage_turret_aim_budget(&mut plan);
-        statistics::stage(self, &mut plan)?;
-        if let Some(points) = plan.session.clock_points {
-            let score = protocol::ScoreChange {
-                team: 0,
-                points,
-                reason: protocol::ScoreChangeReason::TimedBleed,
-            };
-            plan.messages.push(OutboundMessage {
-                reservation_id: event.reservation_id.clone(),
-                world_id: event.world_id,
-                player_id: event.player_id,
-                plugin_id: 1,
-                payload_hex: protocol::encode_hex(&score.encode_with_profile(self.wire_profile)?),
-            });
-        }
-        if self.guided_launchers.is_some() {
-            let mut invalidated = plan
-                .combat
-                .peer_lives
-                .iter()
-                .filter(|(_, life)| !life.is_alive())
-                .map(|(id, _)| id.clone())
-                .collect::<Vec<_>>();
-            if plan.combat.new_life.is_some_and(|life| !life.is_alive())
-                || plan.session.new_ground_seat.is_some()
-                || plan.session.new_helo_seat.is_some()
-                || plan.session.new_mounted_seat.is_some()
-                || plan.session.spawn_pose.is_some()
-            {
-                invalidated.push(active.reservation.id.clone());
-            }
-            if plan.guided_warnings.is_none()
-                && (plan.combat.infantry_rocket_launch.is_some() || !invalidated.is_empty())
-            {
-                let state = plan
-                    .combat
-                    .infantry_rocket_launch
-                    .as_ref()
-                    .map(|launch| (active.reservation.id.as_str(), &launch.state));
-                plan.guided_warnings =
-                    Some(self.prepare_guided_warnings(None, state, &invalidated, now)?);
-            }
-            if let Some(candidate) = &plan.guided_warnings {
-                let extra = plan
-                    .ground_gunner_revocations
-                    .iter()
-                    .map(|(_, _, packets)| packets.len())
-                    .sum::<usize>()
-                    + usize::from(plan.ground_damage_relay.is_some())
-                    + usize::from(plan.ground_dynamics_relay.is_some())
-                    + usize::from(
-                        plan.hospital_blast
-                            .as_ref()
-                            .is_some_and(|c| c.packet.is_some()),
-                    )
-                    + usize::from(plan.hospital_redeploy_ownership.is_some())
-                    + plan.replication.domination_sequence_batches.len()
-                    + plan.combat.projectile_publications.len()
-                    + usize::from(plan.replication.projectile_delta.is_some())
-                    + usize::from(plan.replication.seat_transition.is_some())
-                    + plan.hospital_aim_packets.len()
-                    + plan.ground_turret_packets.len()
-                    + plan.helo_damage_relay.len()
-                    + usize::from(plan.replication.ordered_health.is_some())
-                    + usize::from(plan.replication.spawn_delta.is_some())
-                    + usize::from(plan.replication.damage_delta.is_some());
-                self.check_guided_warning_capacity(candidate, extra)?;
-            }
-        }
-        // Capture outgoing bytes with the triggering request before returning them
-        // or committing the claim. A recording failure never releases replies.
-        // The result is already final; grace-period damage does not create new rewards.
-        if self.match_terminal.is_some() {
-            plan.combat.new_rewards.clear();
-        }
-        progression::check_rewards(&plan.combat.new_rewards)?;
-        if let Some(assists) = &plan.combat.firearm_assists {
-            assists.check_before_record(self)?;
-        }
+        self.prepare_commit(&mut plan, now)?;
         let gameplay_denial = plan.gameplay_denial.or_else(|| {
             if decoded_log["type"] == "command_ability" && decoded_log["accepted"] == false {
                 decoded_log["reason"].as_str()
@@ -1039,6 +960,92 @@ impl<W: Write> Engine<W> {
         }
         self.end_void_wheel_pauses(now, wall_secs)?;
         Ok(messages)
+    }
+
+    fn prepare_commit(&self, plan: &mut EventPlan, now: Duration) -> Result<(), &'static str> {
+        let active = self.active.as_ref().ok_or("no_reservation")?;
+        self.stage_ground_gunner_revocations(plan, now)?;
+        self.stage_turret_aim_budget(plan);
+        statistics::stage(self, plan)?;
+        if let Some(points) = plan.session.clock_points {
+            let score = protocol::ScoreChange {
+                team: 0,
+                points,
+                reason: protocol::ScoreChangeReason::TimedBleed,
+            };
+            plan.messages.push(OutboundMessage {
+                reservation_id: active.reservation.id.clone(),
+                world_id: active.reservation.world,
+                player_id: active.reservation.player,
+                plugin_id: 1,
+                payload_hex: protocol::encode_hex(&score.encode_with_profile(self.wire_profile)?),
+            });
+        }
+        if self.guided_launchers.is_some() {
+            let mut invalidated = plan
+                .combat
+                .peer_lives
+                .iter()
+                .filter(|(_, life)| !life.is_alive())
+                .map(|(id, _)| id.clone())
+                .collect::<Vec<_>>();
+            if plan.combat.new_life.is_some_and(|life| !life.is_alive())
+                || plan.session.new_ground_seat.is_some()
+                || plan.session.new_helo_seat.is_some()
+                || plan.session.new_mounted_seat.is_some()
+                || plan.session.spawn_pose.is_some()
+            {
+                invalidated.push(active.reservation.id.clone());
+            }
+            if plan.guided_warnings.is_none()
+                && (plan.combat.infantry_rocket_launch.is_some() || !invalidated.is_empty())
+            {
+                let state = plan
+                    .combat
+                    .infantry_rocket_launch
+                    .as_ref()
+                    .map(|launch| (active.reservation.id.as_str(), &launch.state));
+                plan.guided_warnings =
+                    Some(self.prepare_guided_warnings(None, state, &invalidated, now)?);
+            }
+            if let Some(candidate) = &plan.guided_warnings {
+                let extra = plan
+                    .ground_gunner_revocations
+                    .iter()
+                    .map(|(_, _, packets)| packets.len())
+                    .sum::<usize>()
+                    + usize::from(plan.ground_damage_relay.is_some())
+                    + usize::from(plan.ground_dynamics_relay.is_some())
+                    + usize::from(
+                        plan.hospital_blast
+                            .as_ref()
+                            .is_some_and(|c| c.packet.is_some()),
+                    )
+                    + usize::from(plan.hospital_redeploy_ownership.is_some())
+                    + plan.replication.domination_sequence_batches.len()
+                    + plan.combat.projectile_publications.len()
+                    + usize::from(plan.replication.projectile_delta.is_some())
+                    + usize::from(plan.replication.seat_transition.is_some())
+                    + plan.hospital_aim_packets.len()
+                    + plan.ground_turret_packets.len()
+                    + plan.helo_damage_relay.len()
+                    + usize::from(plan.replication.ordered_health.is_some())
+                    + usize::from(plan.replication.spawn_delta.is_some())
+                    + usize::from(plan.replication.damage_delta.is_some());
+                self.check_guided_warning_capacity(candidate, extra)?;
+            }
+        }
+        // Capture outgoing bytes with the triggering request before returning them
+        // or committing the claim. A recording failure never releases replies.
+        // The result is already final; grace-period damage does not create new rewards.
+        if self.match_terminal.is_some() {
+            plan.combat.new_rewards.clear();
+        }
+        progression::check_rewards(&plan.combat.new_rewards)?;
+        if let Some(assists) = &plan.combat.firearm_assists {
+            assists.check_before_record(self)?;
+        }
+        Ok(())
     }
 
     fn stage_ground_gunner_revocations(
@@ -1167,9 +1174,24 @@ impl<W: Write> Engine<W> {
         &mut self,
         event: &EventInput,
         decoded: &DecodedEvent<'_>,
+        plan: EventPlan,
+        now: Duration,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.commit_plan(Some((event, decoded)), plan, now)
+    }
+
+    fn commit_plan(
+        &mut self,
+        input: Option<(&EventInput, &DecodedEvent<'_>)>,
         mut plan: EventPlan,
         now: Duration,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        let world = self
+            .active
+            .as_ref()
+            .ok_or("no_reservation")?
+            .reservation
+            .world;
         let previously_driving = self.active_ground_drivers();
         let takes_seat = plan.session.takes_seat();
         let respawned = plan.replication.spawn_delta.is_some();
@@ -1260,7 +1282,10 @@ impl<W: Write> Engine<W> {
             if fields.primary.is_some()
                 && let CharacterLife::Alive { generation, .. } = self.active.as_ref().unwrap().life
             {
-                self.alpha_turret_reporter = Some((event.reservation_id.clone(), generation));
+                self.alpha_turret_reporter = Some((
+                    self.active.as_ref().unwrap().reservation.id.clone(),
+                    generation,
+                ));
             }
         }
         let squad_changed = plan.session.squad_catalog.is_some();
@@ -1282,7 +1307,8 @@ impl<W: Write> Engine<W> {
             .flatten();
         let wire_profile = self.wire_profile;
         let active = self.active.as_mut().unwrap();
-        if let Some((update, report)) = decoded.owner_update()
+        if let Some((event, decoded)) = input
+            && let Some((update, report)) = decoded.owner_update()
             && update.header.client_index == 0
             && update.header.nak_sequence == 0
             && update.header.sequence > active.latest_owner_sequence
@@ -1528,7 +1554,9 @@ impl<W: Write> Engine<W> {
         if let Some(deadline) = plan.session.published_wave_deadline {
             active.published_wave_deadline = Some(deadline);
         }
-        active.last_event = now;
+        if input.is_some() {
+            active.last_event = now;
+        }
         if plan.session.new_claim.is_some() {
             active.claimed = plan.session.new_claim;
         }
@@ -1783,7 +1811,7 @@ impl<W: Write> Engine<W> {
                     .peers
                     .values_mut()
                     .chain(self.active.iter_mut())
-                    .filter(|actor| hospital_blast_damage_recipient(actor, event.world_id))
+                    .filter(|actor| hospital_blast_damage_recipient(actor, world))
                 {
                     actor.queue_shared(packet.clone());
                 }
@@ -1797,13 +1825,13 @@ impl<W: Write> Engine<W> {
             world.state.helo = Some(runtime);
         }
         for packet in plan.helo_damage_relay {
-            self.note_missed_helo_damage(event.world_id, &packet);
+            self.note_missed_helo_damage(world, &packet);
             if plan.helo_damage_requires_creation {
                 for actor in self
                     .peers
                     .values_mut()
                     .chain(self.active.iter_mut())
-                    .filter(|actor| source_helo_damage_recipient(actor, event.world_id))
+                    .filter(|actor| source_helo_damage_recipient(actor, world))
                 {
                     actor.queue_shared(packet.clone());
                 }
@@ -1844,6 +1872,9 @@ impl<W: Write> Engine<W> {
                 let packet = view(active.reservation.player);
                 // It waits only to keep its place, and is never sent again: a
                 // full queue must not evict the player for it.
+                if input.is_none() {
+                    active.ordered_health_pending = true;
+                }
                 if respawned {
                     active.queue_respawn(packet, takes_seat);
                 } else {
@@ -1855,11 +1886,16 @@ impl<W: Write> Engine<W> {
                 .values_mut()
                 .filter(|peer| peer.initial_objects.is_some())
             {
+                if input.is_none() {
+                    peer.ordered_health_pending = true;
+                }
                 peer.queue_shared(view(peer.reservation.player));
             }
         }
         // The relay of this event's update to the peers follows the commit.
-        self.split_update = plan.replication.split_update;
+        if input.is_some() {
+            self.split_update = plan.replication.split_update;
+        }
         if let Some((index, turret)) = plan.ground_turret {
             let accepts = !turret.has_grant()
                 || (self.ground_vehicle_is_operational(index)
@@ -1950,7 +1986,7 @@ impl<W: Write> Engine<W> {
                 .iter_mut()
                 .chain(self.peers.values_mut())
                 .filter(|actor| {
-                    actor.reservation.world == event.world_id
+                    actor.reservation.world == world
                         && actor.initial_objects.is_some()
                         && actor.emplacement_creation.is_some()
                 })
@@ -1985,7 +2021,8 @@ impl<W: Write> Engine<W> {
         if let Some(index) = plan.repeated_bunker {
             self.tell_active_whose_gun(index, now)?;
         }
-        if let Some(active) = self.active.as_mut()
+        if input.is_some()
+            && let Some(active) = self.active.as_mut()
             && active.seat_update_waiting()
         {
             // The player's own view of its seat is out of date until then.

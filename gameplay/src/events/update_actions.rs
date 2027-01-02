@@ -1,8 +1,8 @@
 //! Planned damage, healing and physical respawn for owner updates.
 use super::*;
 
-pub(super) fn plan_pending_damage<W: Write>(
-    ctx: &PlanningContext<'_, W>,
+pub(super) fn plan_pending_damage<W: Write, D>(
+    ctx: &PlanningContext<'_, W, D>,
     plan: &mut EventPlan,
     mut grenade_queue: std::collections::VecDeque<PendingDamage>,
 ) -> Result<(), &'static str> {
