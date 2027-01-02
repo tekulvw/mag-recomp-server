@@ -18,6 +18,8 @@ namespace Server.Medius {
   // detects a worker that stopped producing them, because a gap releases every
   // player. Live engine stalls of two to four seconds ended matches at 2/3 s.
   public static readonly TimeSpan RequestDeadline=TimeSpan.FromSeconds(2);
+  // A fresh 2.12 stream cannot admit until both hellos succeed. Allow a short worker stall.
+  public static readonly TimeSpan ReconnectHelloDeadline=TimeSpan.FromSeconds(6);
   public static readonly TimeSpan EventDeadline=TimeSpan.FromSeconds(6);
   public static readonly TimeSpan WorldFrameDeadline=TimeSpan.FromSeconds(12);
   // Each request opens a new connection. Resolving the worker's service name for
@@ -65,8 +67,10 @@ namespace Server.Medius {
   }
   public async Task<bool> RequestAsync(object request) => (await ExchangeAsync(request,false))?.Ok == true;
   public Task<GameplayBridgeResponse> RequestHelloAsync(object request) => ExchangeAsync(request,true);
-  internal Task<GameplayBridgeResponse> RequestHelloAsync(object request,CancellationToken cancellation) =>
-   ExchangeAsync(request,true,RequestDeadline,cancellation);
+  internal Task<GameplayBridgeResponse> RequestHelloAsync(object request,TimeSpan deadline,CancellationToken cancellation) =>
+   ExchangeAsync(request,true,deadline,cancellation);
+  // The reason comes from the worker; keep only a short identifier in logs.
+  internal static string DescribeRefusal(string reason)=>reason!=null&&reason.Length<=64&&reason.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_'||c=='-')?reason:"unspecified";
   public Task<GameplayBridgeResponse> RequestLoadoutSelectionSettlementAsync(object request) => ExchangeAsync(request,true);
   public Task<GameplayBridgeResponse> RequestEventAsync(object request) => ExchangeAsync(request,true,EventDeadline);
   public Task<GameplayBridgeResponse> RequestProgressionAsync(object request) => ExchangeAsync(request,true);
@@ -292,9 +296,7 @@ namespace Server.Medius {
  /// malformed stream, it is never resumed; the worker's validated reason is kept.</summary>
  public sealed class GameplayWorldSubscriptionRefusedException : IOException {
   public string Reason { get; }
-  public GameplayWorldSubscriptionRefusedException(string reason) : base($"Gameplay worker refused the world subscription: {Describe(reason)}.") { Reason=Describe(reason); }
-  // The reason comes from the worker; keep only a short identifier in logs.
-  static string Describe(string reason)=>reason!=null&&reason.Length<=64&&reason.All(c=>char.IsAsciiLetterOrDigit(c)||c=='_'||c=='-')?reason:"unspecified";
+  public GameplayWorldSubscriptionRefusedException(string reason) : base($"Gameplay worker refused the world subscription: {GameplayBridge.DescribeRefusal(reason)}.") { Reason=GameplayBridge.DescribeRefusal(reason); }
  }
  /// <summary>The worker cannot replay the requested frames: it is another process, or
  /// the frames are no longer retained. Sessions that depended on them must end.</summary>

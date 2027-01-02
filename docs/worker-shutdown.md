@@ -96,9 +96,25 @@ Medius needs no restart:
   operator's `draining: true` belongs to the registry row, so it stays in force
   for the new worker until the row is changed.
 
-After a lost stream a single world also reads the worker's capabilities again,
-so a replacement without `worker_drain_v1` is not asked for drain notices, and
-stream positions and voice groups are asked for again when the next worker lists
+When a single world loses its stream and needs a fresh subscription, Medius
+reads the worker's capabilities again. On **protocol 1793 (2.12)** the world
+stays closed until the worker answers `hello` and Medius confirms the same
+capabilities with a second `hello` on subscription acknowledgement. Each read
+has six seconds. A successful numbered resume skips both reads. A draining
+worker still keeps admission closed.
+
+Look for `Gameplay worker capability read failed` with the worker, world,
+`reason` and `closed_seconds`. A refusal includes the worker's `error` code.
+For `missing_required_capabilities`, check that the worker lists both
+`committed_loadout_selection_v1` and `active_loadout_refresh_v1`. Medius logs
+each change of reason and repeats the warning about every 30 seconds while
+the failure continues. When admission reopens after a failed read, Medius logs
+`Gameplay worker capability read recovered` once with the total closure time,
+even if the capabilities stayed the same. `Gameplay worker capabilities changed`
+lists any additions and removals.
+
+A replacement without `worker_drain_v1` is not asked for drain notices. Medius
+asks for stream positions and voice groups again when the next worker lists
 them. Its match profiles, its party support and whether it keeps finished matches
 apart (`independent_match_cohorts_v1`) are read only when the world starts, so a
 replacement that differs in one of those needs a Medius restart.

@@ -86,8 +86,84 @@ internal static partial class LeadershipProgressionChecks
                 gameplay.Count("reserve") == 0, "Discovery failure allowed a subscription or admission");
             Check(await Opens(host), "The world did not reopen after discovery recovered");
             Check(log.Lines("Gameplay worker capability read failed:").Count == 1, "Expected one warning for the outage");
+            Check(log.Lines("Gameplay worker capability read recovered:").Count == 1 &&
+                log.Lines("Gameplay worker capabilities changed:").Count == 0, "Expected one recovery for unchanged capabilities");
         }
         finally { log.Enabled = false; }
+    }, retail212: true);
+
+    sealed class DiscoveryClock : TimeProvider
+    {
+        public volatile int Seconds;
+        public override long GetTimestamp() => Seconds * TimestampFrequency;
+    }
+
+    public static void WorkerDiscoveryWarnings()
+    {
+        var clock = new DiscoveryClock();
+        WithLegacyWorld(Array.Empty<string>(), async (host, gameplay, join) =>
+        {
+            var log = new UdpSourceChecks.CapturedLog();
+            InternalLoggerFactory.DefaultFactory.AddProvider(log);
+            try
+            {
+                gameplay.UnansweredHellos = 1;
+                var times = new Queue<int>(new[] { 4, 33, 34, 35 });
+                gameplay.OnHello = reply =>
+                {
+                    if (times.TryDequeue(out int seconds))
+                    {
+                        clock.Seconds = seconds;
+                        if (seconds < 35) reply["capabilities"]!.AsArray().RemoveAt(1); // No active_loadout_refresh_v1.
+                    }
+                    return Task.CompletedTask;
+                };
+                gameplay.Restart();
+                await WaitUntil(() => gameplay.Count("subscribe_world") > 1 && host.IsReady);
+                var warnings = log.Lines("Gameplay worker capability read failed:");
+                Check(warnings.Count == 3 && warnings[0].Contains("reason=Unavailable") &&
+                    warnings[1].Contains("reason=missing_required_capabilities closed_seconds=4") &&
+                    warnings[2].Contains("reason=missing_required_capabilities closed_seconds=34"),
+                    "Expected the changed reason immediately and again after 30 seconds of the same failure");
+                Check(log.Lines("Gameplay worker capability read recovered:").Single().Contains("closed_seconds=35"),
+                    "Recovery lost the duration across reasons");
+            }
+            finally { log.Enabled = false; }
+        }, retail212: true, clock: clock);
+    }
+
+    public static void WorkerHelloRefused() => WithLegacyWorld(Array.Empty<string>(), async (host, gameplay, join) =>
+    {
+        var log = new UdpSourceChecks.CapturedLog();
+        InternalLoggerFactory.DefaultFactory.AddProvider(log);
+        try
+        {
+            var errors = new Queue<string>(new[] { "worker_busy", "worker_busy", "worker_draining" });
+            gameplay.OnHello = reply =>
+            {
+                if (errors.TryDequeue(out string code))
+                {
+                    reply["ok"] = false;
+                    reply["error"] = code;
+                    reply.Remove("capabilities");
+                }
+                return Task.CompletedTask;
+            };
+            gameplay.Restart();
+            await WaitUntil(() => gameplay.Count("subscribe_world") > 1 && host.IsReady);
+            var warnings = log.Lines("Gameplay worker capability read failed:");
+            Check(warnings.Count == 2 && warnings[0].Contains("reason=refused error=worker_busy") &&
+                warnings[1].Contains("reason=refused error=worker_draining"), "Missing or repeated worker refusal code");
+        }
+        finally { log.Enabled = false; }
+    }, retail212: true);
+
+    public static void SlowWorkerHello() => WithLegacyWorld(Array.Empty<string>(), async (host, gameplay, join) =>
+    {
+        gameplay.OnHello = _ => Task.Delay(GameplayBridge.RequestDeadline + TimeSpan.FromMilliseconds(250));
+        gameplay.Restart();
+        await WaitUntil(() => gameplay.Count("hello") > 3 || (gameplay.Count("subscribe_world") > 1 && host.IsReady));
+        Check(gameplay.Count("hello") == 3 && host.IsReady, "Slow reconnect hello timed out or retried");
     }, retail212: true);
 
     public static void WorkerRefusedOptions() => WithLegacyWorld(Array.Empty<string>(), async (host, gameplay, join) =>
@@ -113,7 +189,7 @@ internal static partial class LeadershipProgressionChecks
         await WaitUntil(() => gameplay.Count("hello") == 3);
         Check(!host.IsReady && (await join()).Result != 0 && gameplay.Count("reserve") == 0,
             "Subscription acknowledgement alone opened admission");
-        // Shutdown interrupts the pending read before its two-second bridge deadline.
+        // Shutdown interrupts the pending read before its bridge deadline.
         await host.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(1));
     }, retail212: true);
 }

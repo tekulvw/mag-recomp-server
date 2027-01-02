@@ -178,7 +178,7 @@ internal static partial class LeadershipProgressionChecks
     }
 
     static void WithLegacyWorld(string[] capabilities, Func<LocalDmeHost, ResumableGameplay, Func<Task<MagJoinGameResponse>>, Task> test,
-        bool retail212 = false) => WithDirectory(directory =>
+        bool retail212 = false, TimeProvider clock = null) => WithDirectory(directory =>
     {
         var store = retail212 ? WorkerCapabilityStore(directory) : AdoptionStore(directory, "legacy", ("alpha", 0));
         var settings = Server.Medius.Program.Settings;
@@ -192,7 +192,9 @@ internal static partial class LeadershipProgressionChecks
         async Task Run()
         {
             await using var gameplay = new ResumableGameplay { Capabilities = capabilities };
-            await using var host = new LocalDmeHost(gameplay.Client, store);
+            await using var host = clock == null ? new LocalDmeHost(gameplay.Client, store) :
+                new LocalDmeHost(gameplay.Client, store, new LocalDmeHostOptions(20231, 0, 1, 8, null, null,
+                    System.Net.IPAddress.Loopback, 10073) { GameplayProtocol = settings.MagProtocolVersion }, clock);
             await OpenLegacyWorld(host, gameplay);
             var session = MakeSession(store, 20231, "alpha", store.ReadForAccount("alpha").Single().Id);
             await test(host, gameplay, () => BeginJoin(host, session).WaitAsync(AdmissionTimeout));

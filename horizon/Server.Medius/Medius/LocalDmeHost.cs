@@ -348,13 +348,15 @@ namespace Server.Medius
 
         async Task<bool> RefreshWorkerCapabilitiesAsync(CancellationToken cancellation, bool confirm = false)
         {
-            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" }, cancellation);
+            var deadline = VerifyWorkerCapabilities ? GameplayBridge.ReconnectHelloDeadline : GameplayBridge.RequestDeadline;
+            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" }, deadline, cancellation);
             cancellation.ThrowIfCancellationRequested();
             if (hello?.Ok != true)
             {
                 if (!VerifyWorkerCapabilities) return false;
                 var failure = hello?.Failure ?? GameplayBridgeFailure.Unavailable;
-                throw new WorkerCapabilityReadException(failure == GameplayBridgeFailure.None ? "refused" : failure.ToString());
+                throw new WorkerCapabilityReadException(failure == GameplayBridgeFailure.None
+                    ? $"refused error={GameplayBridge.DescribeRefusal(hello.Error)}" : failure.ToString());
             }
             if (VerifyWorkerCapabilities && !HasLoadoutSelectionCapability(hello))
                 throw new WorkerCapabilityReadException("missing_required_capabilities");
@@ -884,7 +886,10 @@ namespace Server.Medius
         async Task RunWorldStreamAsync()
         {
             var cancellation = _worldStreamCancellation.Token;
-            bool startup = true, withoutRefusedOptions = false, readFailureLogged = false;
+            bool startup = true, withoutRefusedOptions = false;
+            long? closedSince = null;
+            long lastWarning = 0;
+            string lastReadFailure = null;
             var lastHealthyCapabilities = _workerCapabilityNames;
             while (!cancellation.IsCancellationRequested)
             {
@@ -954,9 +959,15 @@ namespace Server.Medius
                             {
                                 LogWorkerCapabilityChanges(lastHealthyCapabilities);
                                 lastHealthyCapabilities = _workerCapabilityNames;
-                                readFailureLogged = false;
                             }
                             _worldStreamHealthy = true;
+                            if (first && closedSince is long start && ReadyForAdmission)
+                            {
+                                if (lastReadFailure != null)
+                                    Logger.Info($"Gameplay worker capability read recovered: {StreamScope} closed_seconds={(long)_timeProvider.GetElapsedTime(start, _lastWorldFrameTimestamp).TotalSeconds}; admission reopened");
+                                lastReadFailure = null;
+                                closedSince = null;
+                            }
                             if (_worldStreamResuming)
                             {
                                 _worldStreamResuming = false;
@@ -973,9 +984,14 @@ namespace Server.Medius
                     // Only fresh streams reach discovery. Admission is still closed and
                     // there is no resume position or retained session to release.
                     lock (_gate) _gameplayConfigured = false;
-                    if (!readFailureLogged)
-                        Logger.Warn($"Gameplay worker capability read failed: {StreamScope} reason={error.Message}; admission stays closed");
-                    readFailureLogged = true;
+                    long now = _timeProvider.GetTimestamp();
+                    closedSince ??= now;
+                    if (lastReadFailure != error.Message || _timeProvider.GetElapsedTime(lastWarning, now) >= TimeSpan.FromSeconds(30))
+                    {
+                        Logger.Warn($"Gameplay worker capability read failed: {StreamScope} reason={error.Message} closed_seconds={(long)_timeProvider.GetElapsedTime(closedSince.Value, now).TotalSeconds}; admission stays closed");
+                        lastReadFailure = error.Message;
+                        lastWarning = now;
+                    }
                 }
                 catch (GameplayWorldResumeRefusedException)
                 {
@@ -992,6 +1008,8 @@ namespace Server.Medius
                     {
                         // Later attempts to reconnect are the same interruption.
                         if (_worldStreamHealthy) MagMetrics.Shared.WorldStreamInterrupted(MetricsWorld);
+                        // Include the gap before the first failed hello, even across resume attempts.
+                        if (VerifyWorkerCapabilities) closedSince ??= _timeProvider.GetTimestamp();
                         _worldStreamHealthy = false;
                         // The next connection may reach a restarted worker.
                         _gameplayConfigured = false;

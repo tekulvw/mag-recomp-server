@@ -211,6 +211,7 @@ internal static partial class LeadershipProgressionChecks
         public volatile string[] Capabilities = { "world_stream_resume_v1", "event_replay_v1" };
         public int UnansweredHellos;
         public Task HelloAnswered = Task.CompletedTask;
+        public Func<JsonObject, Task> OnHello;
         public volatile bool RefusePositions;
         /// <summary>Optional match profiles; a process then admits only after it selected and configured one.</summary>
         public Func<JsonArray> Profiles;
@@ -379,6 +380,7 @@ internal static partial class LeadershipProgressionChecks
                         response["capabilities"] = new JsonArray(new[] { "committed_loadout_selection_v1", "active_loadout_refresh_v1" }
                             .Concat(Capabilities).Select(capability => (JsonNode)JsonValue.Create(capability)).ToArray());
                         if (Profiles != null) response["match_profiles"] = Profiles();
+                        if (OnHello != null) await OnHello(response);
                     }
                     if (op == "configure_match")
                     {
