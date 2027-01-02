@@ -746,6 +746,36 @@ fn listener_packets(reply: &[OutboundMessage]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+pub(crate) fn assert_refused_blast_impact(
+    engine: &mut Engine<Vec<u8>>,
+    messages: Vec<OutboundMessage>,
+    operation: &str,
+) {
+    let terminals = audit(engine, operation);
+    assert_eq!(terminals.len(), 1);
+    assert_eq!(
+        terminals[0]["damage_denial"],
+        "acquisition_character_damage_rules_missing"
+    );
+    let packets = listener_packets(&engine.drain_world_frame(messages, 1).unwrap());
+    assert_eq!(packets.len(), 1);
+    assert_impact(engine, &packets[0], 3, &terminals[0]["position"], false);
+    assert!(engine.queued_projectile_terminals().is_empty());
+}
+
+#[test]
+fn rocket_timing_1793_infantry_sends_one_terminal_when_blast_refused() {
+    let mut engine = timed_fixture();
+    launch(&mut engine, 3, 64, 1000);
+    engine.drain_world_frame(vec![], 1).unwrap();
+    // Refuse damage after the impact packet has been staged in the candidate.
+    engine.character_damage_rules = None;
+    let messages = engine
+        .tick_infantry_rockets(Duration::from_millis(1500), 1)
+        .unwrap();
+    assert_refused_blast_impact(&mut engine, messages, "infantry_rocket_terminal");
+}
+
 #[test]
 fn rocket_timing_drains_impact_health_and_kill_in_one_reply() {
     for v212 in [true, false] {

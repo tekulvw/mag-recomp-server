@@ -110,16 +110,28 @@ replies. The 500 ms cleanup grace applies to removal only.
 
 In the 2.12 engine, remote projectile update `0x5bcff0` samples position
 using field 2 in milliseconds (`0x5bd568`–`0x5bd594`). The interpolator
-at `0xb53dc8` estimates an interval when this field is zero and includes
-another 100 ms in its speed calculation. State 2 arms a pending explosion
+at `0xb53dc8` estimates an interval when this field is zero. It always adds
+100 ms to the interval when calculating speed (`0xb53e68`), even when the
+server supplies a positive value. State 2 arms a pending explosion
 (`0x5bd468`–`0x5bd47c`). The normal update checks interpolation completion
 before calling the explosion handler (`0x5bd5a0`–`0x5bd5d8`, `0x5bde58`).
 This can leave the projectile visibly flying after the listener sees damage.
 
 The worker sets field 2 to 1 ms only in the terminal update, alongside
-state 2 and the impact position. This is the shortest positive interval,
-chosen to shorten the last approach. Client smoothing and rendering still
-take time. This adds two bytes and no extra message. Keep projectile fields
+state 2 and the impact position. This is the shortest positive interval.
+It gives the speed calculation a 101 ms denominator. The time to reach the
+impact point also depends on earlier position samples.
+
+For the example 2.12 shot of about 36 m, with motion updates at 245 and
+493 ms and impact at 643 ms, the calculated gap from the listener's health
+change to the explosion is about **325–355 ms before** the change and
+**155–190 ms after** it. For a close shot where the terminal is the only
+position sample after launch, the calculated gap is **200–217 ms** with
+the change. These are estimates from the 2.12 interpolation calculation.
+They assume health and impact arrive together. No client footage was used
+to measure these ranges.
+
+The terminal adds two bytes and no extra message. Keep projectile fields
 enabled, including field 6 for guided rotation. This path leaves hand-thrown
 grenades and protocol 1740 unchanged. Check the listener's
 `shared_replication` records alongside `infantry_rocket_terminal` or

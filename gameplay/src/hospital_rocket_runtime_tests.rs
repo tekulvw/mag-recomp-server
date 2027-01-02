@@ -1263,8 +1263,7 @@ mod hospital_blast_terminal {
     }
 }
 
-#[test]
-fn rocket_timing_1793_bunker_impact_precedes_blast_damage() {
+fn timed_fixture() -> Engine<Vec<u8>> {
     let mut engine = crate::domination_structural_world::combined_ground_rocket_fixture(true);
     engine.v212 = Some(protocol_v212::live::Dialect::new(
         protocol_v212::OptIn::from_value(Some("1")).unwrap(),
@@ -1273,6 +1272,26 @@ fn rocket_timing_1793_bunker_impact_precedes_blast_damage() {
             .unwrap(),
     ));
     engine.drain_world_frame(vec![], 1).unwrap();
+    engine
+}
+
+#[test]
+fn rocket_timing_1793_bunker_sends_one_terminal_when_blast_refused() {
+    let mut engine = timed_fixture();
+    engine.character_damage_rules = None;
+    let messages = engine
+        .tick_hospital_rockets(Duration::from_millis(1050), 1)
+        .unwrap();
+    crate::infantry_rocket_runtime::tests::assert_refused_blast_impact(
+        &mut engine,
+        messages,
+        "hospital_rocket_terminal",
+    );
+}
+
+#[test]
+fn rocket_timing_1793_bunker_impact_precedes_blast_damage() {
+    let mut engine = timed_fixture();
     engine
         .tick_hospital_rockets(Duration::from_millis(1050), 1)
         .unwrap();
