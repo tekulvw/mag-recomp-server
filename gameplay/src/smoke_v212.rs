@@ -200,24 +200,12 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::static_world::tests::{ARMED, frag_items, selected_arena_engine};
+    use super::super::static_world::tests::{ARMED, BARE, UNRULED, arena_registry, frag_items};
     use super::*;
-    use crate::protocol_v212::{
-        OptIn,
-        live::{Dialect, LiveConfig},
-    };
+    use crate::protocol_v212::{OptIn, live::LiveConfig};
 
-    #[test]
-    fn v212_grenades_follow_world_protocol_and_require_rules() {
-        let mut e = selected_arena_engine(frag_items(), 1., None, ARMED);
-        let dialect = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
-        e.v212 = Some(dialect);
-        e.configure_depot_grenades();
-        assert!(
-            e.smoke_grenades.is_none() && e.gas_grenades.is_none() && e.flash_grenades.is_none()
-        );
-        let registry = e.match_profiles.as_mut().unwrap();
-        registry.depot_grenades = Some(Catalogs {
+    fn catalogs() -> Catalogs {
+        Catalogs {
             smoke: crate::smoke_runtime_tests::fixture()
                 .smoke_grenades
                 .unwrap(),
@@ -227,13 +215,93 @@ mod tests {
             flash: crate::flash_runtime_tests::fixture()
                 .flash_grenades
                 .unwrap(),
-        });
-        for active in [false, true, false] {
-            e.v212 = active.then_some(dialect);
-            e.configure_depot_grenades();
+        }
+    }
+
+    #[test]
+    fn v212_grenades_follow_selected_world_protocol_and_require_rules() {
+        for (protocol, configured) in [(1793, true), (1740, true), (1793, false)] {
+            let mut registry = arena_registry(1., None);
+            registry.depot_grenades = configured.then(catalogs);
+            let mut e = crate::spawn_progression::engine();
+            e.item_catalog = frag_items();
+            e = e.with_match_profiles(registry).unwrap();
+            e.enable_protocol_1793(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+            e.select_match_profile("synthetic-formation-1".into(), ARMED.into(), 1)
+                .unwrap();
+            let response = e.handle(
+                Request::ConfigureMatch {
+                    v: BRIDGE_VERSION,
+                    request_id: "configure".into(),
+                    minimum_players: 2,
+                    minimum_players_per_team: [1, 1].into(),
+                    maximum_players: 2,
+                    application_id: 20231,
+                    protocol: Some(protocol),
+                },
+                Duration::ZERO,
+                1,
+            );
+            assert!(response.ok, "{:?}", response.error);
+            let active = protocol == 1793 && configured;
             assert_eq!(e.smoke_grenades.is_some(), active);
             assert_eq!(e.gas_grenades.is_some(), active);
             assert_eq!(e.flash_grenades.is_some(), active);
         }
+    }
+
+    #[test]
+    fn v212_grenades_reject_bad_input_duplicate_binding_and_incomplete_worlds() {
+        let mut registry = arena_registry(1., None);
+        let items = frag_items();
+        let opt = OptIn::from_value(Some("1")).unwrap();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        assert_eq!(
+            registry
+                .bind_v212_grenades(&path, &items, true, opt)
+                .unwrap_err()
+                .to_string(),
+            "invalid_v212_grenade_rules"
+        );
+        assert!(registry.depot_grenades.is_none());
+        registry.depot_grenades = Some(catalogs());
+        assert_eq!(
+            registry
+                .bind_v212_grenades(&path, &items, true, opt)
+                .unwrap_err()
+                .to_string(),
+            "v212_grenade_source_conflict"
+        );
+        for (id, reason) in [
+            (BARE, "v212_grenade_collision_required"),
+            (UNRULED, "v212_grenade_world_required"),
+            (ARMED, "v212_grenade_world_required"),
+        ] {
+            assert_eq!(
+                registry.profiles[id].validate_depot_grenades(true, true),
+                Err(reason)
+            );
+        }
+        let profile = registry.profiles.get_mut(ARMED).unwrap();
+        let mut rows = [0; 32];
+        rows[24] = 0x0040_0601;
+        profile.collision = profile
+            .collision
+            .take()
+            .map(|c| c.with_filter_rows(Some(rows)));
+        assert_eq!(
+            profile.validate_depot_grenades(true, true),
+            Err("v212_grenade_supply_required")
+        );
+        profile.summary.game_type = 1;
+        assert_eq!(
+            profile.validate_depot_grenades(true, true),
+            Err("v212_grenade_dynamic_world_required")
+        );
+        profile.gas_grenade_source = Some(Arc::from([]));
+        assert_eq!(
+            profile.validate_depot_grenades(true, true),
+            Err("v212_grenade_source_conflict")
+        );
     }
 }

@@ -56,8 +56,11 @@ only for worlds that negotiate 1793. Protocol 1740 retains its own rules.
 * Observe smoke from a second client and join while it is active. Check
   `smoke_terminals` for `created`, `volume_index` and a 30000 ms duration.
   Verify disappearance and index reuse. Bot sight treats the authored 8 m
-  smoke radius as an opaque sphere. This is a server policy inferred from
-  the effect extent. It does not suppress hearing.
+  smoke radius as opaque beyond 3.5 m, even with overlapping clouds.
+  Rifle bots that have reacted to a hit can return fire at the attacker's
+  remembered position for up to two seconds. They still check cover and
+  whether the shot intersects the target. Smoke does not suppress hearing.
+  The close range and return fire rules are server policy.
 * Face a nearby flash, then repeat looking away and behind solid cover.
   Check `flash_terminals` for the exposed player's positive `duration_s`.
   The server uses accepted yaw and cover to select human recipients.
@@ -67,6 +70,23 @@ only for worlds that negotiate 1793. Protocol 1740 retains its own rules.
   Confirm health loss after warmup and cessation outside the cloud.
   Gas tests distance without a cover ray. Static worlds reuse on-foot
   character samples. Acquisition and Domination use their collision bodies.
+
+Smoke and gas share 32 indices. The 2.12 object registration confirms
+the object size but does not establish a larger pool. At capacity, the
+oldest retained cloud is removed before the replacement is published on
+the same index. Look for `smoke_volume_replaced` in `smoke_terminals`.
+The two pinned lifetimes are equal, so earliest expiry identifies the
+oldest cloud. The lowest index breaks ties. Parent projectiles still
+use the normal cleanup and reliable queue rules.
+
+Gas advances its clock even if a target cannot be evaluated. Check
+`gas_grenade_targets_skipped` for a sample of up to four target IDs and
+reasons per batch. An unavailable snapshot or a failed damage transaction
+skips the batch and records `gas_grenade_pulse_failed` when possible.
+One slow recipient uses the ordinary reliable queue limits independently.
+Flash reports uncertain overlaps in `flash_terminals`. Frag damage records
+invalid target inputs in `native_grenade_character_misses`. An invalid
+queued dose is retired with a `gameplay_denial` on the owner update.
 
 Catalog validation and synthetic packet tests cannot confirm client
 presentation, timing or behavior in a live match.
