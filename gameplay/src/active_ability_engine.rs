@@ -807,7 +807,7 @@ impl<W: Write> Engine<W> {
         let structure_hits = if runtime.structures.has_targets()
             && matches!(
                 source,
-                BlastSource::AirStrike | BlastSource::CommandBomblet(_)
+                BlastSource::AirStrike(_) | BlastSource::CommandBomblet(..)
             ) {
             if (collision.filter_rows[19] | collision.filter_rows[24]) & (1 << 6) != 0 {
                 return Err("structure_phantom_raycast_filter_unqualified");
@@ -1274,6 +1274,7 @@ impl<W: Write> Engine<W> {
         let staged = self.stage_command_work(
             runtime,
             running,
+            Ability::from_code(key.1).map_err(EffectFailure::Contained)?,
             data,
             work,
             targets,
@@ -1299,6 +1300,7 @@ impl<W: Write> Engine<W> {
         &mut self,
         runtime: &mut Runtime,
         running: &Running,
+        ability: Ability,
         data: NativeAbilityData,
         work: Work,
         targets: &[Target],
@@ -1316,6 +1318,7 @@ impl<W: Write> Engine<W> {
             Work::ClusterSample(sample) => {
                 let attacker = self.command_source(running).0;
                 if let Some(work) = self.collect_air_strike_blast(
+                    ability,
                     attacker,
                     sample.xz,
                     runtime.setup.vertical_bounds,
@@ -1401,7 +1404,7 @@ impl<W: Write> Engine<W> {
                         attacker,
                         sample,
                         runtime.setup.vertical_bounds,
-                        true,
+                        ability,
                         collision,
                     )?
                 {
@@ -1427,7 +1430,7 @@ impl<W: Write> Engine<W> {
                     attacker,
                     sample,
                     [-1000., 1000.],
-                    false,
+                    ability,
                     collision,
                 )? {
                     let mut commit = self.stage_command_blast(

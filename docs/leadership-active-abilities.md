@@ -213,6 +213,37 @@ server marks characters only.
 Interdiction has commands in 2.12; the worker does not load rules for that mode, so
 they stay refused.
 
+### 2.12 strike attribution
+
+The 1793 damage audit and death notice use the command's **2.12 wire number**
+as the index of a direct air strike. The internal scheduler numbers differ.
+The replicated health field has no cause/index pair. The kill feed and
+victim obituary choose the same symbols as before.
+
+| Hit | Source / index | Symbol |
+| --- | --- | --- |
+| Cluster Bomb | 4 / 1 | Explosion |
+| Mortar Barrage | 4 / 2 | Explosion |
+| Gas Bombardment bomblet | 4 / 6 | Explosion |
+| Gas Bombardment cloud | 7 / −1 | Gas |
+| Strafing Run | 4 / 7 | Explosion |
+| Guided Artillery through a ground vehicle | 4 / 8 | Explosion |
+| Precision Strike via objective blast or subsequent fire | 6 / −1 or 9 / −1 | Explosion or fire |
+| Destruction of an occupied vehicle or emplacement | 5 / −1 | Explosion |
+
+When a direct strike takes a ground vehicle below 15% health, including
+straight to zero, the driver and gunner receive the triggering strike's
+source on the seat damage. Passengers still aboard at destruction receive
+the vehicle explosion. Guided Artillery has no direct on-foot hit.
+Precision Strike completes its target and produces no independent air blast.
+Tactical Strike resets timers. It produces no damage.
+
+These distinctions follow the 2.12 server's area and occupant callbacks
+and the 2.12 HUD's source selection. The ordinary collapse owns the kill.
+A finish can notify a squad that missed the collapse without issuing
+another kill. The index does not identify an item or grant an award.
+Protocol 1740 keeps its existing air-strike index of −1.
+
 ## Transactions and verification
 
 Command candidates are installed only after durable event recording. Timed effects

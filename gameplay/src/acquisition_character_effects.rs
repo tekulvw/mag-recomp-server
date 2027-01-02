@@ -29,6 +29,12 @@ pub enum Request {
         last_attacker: u32,
         vehicle_vector: [f32; 3],
     },
+    /// A 2.12 strike disabled the vehicle with its operator or gunner aboard.
+    AirStrikeCrew {
+        ability: active_abilities::Ability,
+        last_attacker: u32,
+        vehicle_vector: [f32; 3],
+    },
     /// A qualified radial target after geometry, seat visibility and falloff.
     VehicleExplosion {
         raw_hp: f32,
@@ -51,6 +57,7 @@ pub enum Request {
     },
     /// A leadership strike target after radial falloff and occlusion.
     AirStrikeExplosion {
+        ability: active_abilities::Ability,
         raw_hp: f32,
         from_direction: [f32; 3],
         attacker: u32,
@@ -361,6 +368,11 @@ impl<W: Write> Engine<W> {
             Request::VehicleDeathOccupant {
                 last_attacker,
                 vehicle_vector,
+            }
+            | Request::AirStrikeCrew {
+                last_attacker,
+                vehicle_vector,
+                ..
             } => {
                 let rules = self
                     .character_damage_rules
@@ -383,6 +395,16 @@ impl<W: Write> Engine<W> {
                     same_team,
                     rules.friendly_fire_multiplier(),
                 )?;
+                // With a triggering hit the seat callback keeps the occupant
+                // dose and location, but copies the hit's type and source.
+                if let Request::AirStrikeCrew { ability, .. } = request {
+                    if self.v212.is_none() || !expected.mounted {
+                        return Err("invalid_air_strike_crew_target");
+                    }
+                    damage.damage_type = 10;
+                    damage.source_type = 4;
+                    damage.source_index = i32::from(ability.v212_code());
+                }
                 // An objective handle or missing destroyer is not the occupant.
                 // Keep the original damage calculation and legitimate self kills.
                 if bot_plant.is_some() || (self.v212.is_some() && last_attacker >> 24 != 3) {
@@ -420,6 +442,7 @@ impl<W: Write> Engine<W> {
                 raw_hp,
                 from_direction,
                 attacker,
+                ..
             }
             | Request::AirStrikeGas {
                 raw_hp,
@@ -435,10 +458,18 @@ impl<W: Write> Engine<W> {
                 if !raw_hp.is_finite() || raw_hp <= 0. {
                     return Err("invalid_acquisition_explosion_damage");
                 }
-                let (kind, wire_damage_type) = if matches!(
-                    request,
-                    Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. }
-                ) {
+                // Only direct 2.12 blasts carry the command's wire number.
+                // A cloud or secondary explosion has its own source.
+                let (source_type, source_index) = match request {
+                    Request::AirStrikeExplosion { ability, .. } if self.v212.is_some() => {
+                        (4, i32::from(ability.v212_code()))
+                    }
+                    Request::AirStrikeExplosion { .. } => (4, -1),
+                    Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. } => (7, -1),
+                    Request::StructuralExplosion { .. } => (6, -1),
+                    _ => (5, -1),
+                };
+                let (kind, wire_damage_type) = if source_type == 7 {
                     (damage::DamageKind::Poison, 4)
                 } else {
                     (damage::DamageKind::Explosive, 10)
@@ -453,13 +484,8 @@ impl<W: Write> Engine<W> {
                     kind,
                     wire_damage_type,
                     attacker,
-                    match request {
-                        Request::AirStrikeExplosion { .. } => 4,
-                        Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. } => 7,
-                        Request::StructuralExplosion { .. } => 6,
-                        _ => 5,
-                    },
-                    -1,
+                    source_type,
+                    source_index,
                     [0., -1., 0.],
                     explosion_direction_user_data(from_direction)?,
                     false,
@@ -547,7 +573,10 @@ impl<W: Write> Engine<W> {
             notice: None,
             audit: Value::Null,
             clear_healing: false,
-            vehicle_death: matches!(request, Request::VehicleDeathOccupant { .. }),
+            vehicle_death: matches!(
+                request,
+                Request::VehicleDeathOccupant { .. } | Request::AirStrikeCrew { .. }
+            ),
         };
         // OnCharacterHit precedes the native dead/protection guards. Preserve
         // every pair in the caller's outer audit, including ignored duplicates.
@@ -725,6 +754,7 @@ impl<W: Write> Engine<W> {
                     && matches!(
                         request,
                         Request::AirStrikeExplosion { .. }
+                            | Request::AirStrikeCrew { .. }
                             | Request::AirStrikeGas { .. }
                             | Request::StructuralExplosion { .. }
                             | Request::StructuralArea { .. }
@@ -916,6 +946,7 @@ actor_effect_state! {
     state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
+    terminal_seat: Option<seated_death::SeatIdentity>,
     mounted_seat: Option<u8>,
     mounted_bunker: Option<u16>,
     ground_seat: Option<ground_seats::PassengerSeat>,

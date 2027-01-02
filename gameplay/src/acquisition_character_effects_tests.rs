@@ -801,6 +801,7 @@ fn air_strike_preserves_protection_and_uses_ordinary_enemy_death_attribution() {
     let victim = target(&engine, true);
     let attacker = target(&engine, false);
     let request = Request::AirStrikeExplosion {
+        ability: active_abilities::Ability::ClusterBomb,
         raw_hp: 1000.,
         from_direction: [1., 0., -1.],
         attacker: attacker.character_id,
@@ -901,6 +902,38 @@ fn flash_speculative_lethal_callback_and_refused_record_preserve_facing_witness(
 }
 
 #[test]
+fn kill_message_212_cloud_incapacitation_keeps_the_volume_source() {
+    let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+        crate::human_kill_reward_tests::fixture(),
+        0.25,
+    );
+    engine.v212 = crate::dev_placement::tests::v212();
+    let victim = target(&engine, true);
+    let leader = target(&engine, false);
+    let mut state = native(0, false);
+    let request = Request::AirStrikeGas {
+        raw_hp: 40.,
+        from_direction: [1., 0., 0.],
+        attacker: leader.character_id,
+    };
+    let plan = engine
+        .plan_acquisition_character_effect(victim, request, state, Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(plan.audit()["damage_source_index"], -1);
+    engine
+        .commit_acquisition_character_effect(plan, &mut state)
+        .unwrap();
+    assert!(matches!(
+        actor(&engine, victim).life,
+        CharacterLife::Incapacitated { .. }
+    ));
+    assert_eq!(
+        &notice(actor(&engine, victim))[6..11],
+        &[7, 255, 255, 255, 255]
+    );
+}
+
+#[test]
 fn kill_message_command_finish_is_once_only_and_does_not_add_a_kill() {
     for cause in [4, 6, 7, 9] {
         let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
@@ -925,6 +958,7 @@ fn kill_message_command_finish_is_once_only_and_does_not_add_a_kill() {
         let raw_hp = 1000.;
         let request = match cause {
             4 => Request::AirStrikeExplosion {
+                ability: active_abilities::Ability::GasBombardment,
                 raw_hp,
                 from_direction,
                 attacker,
@@ -967,7 +1001,9 @@ fn kill_message_command_finish_is_once_only_and_does_not_add_a_kill() {
         for recipient in [killer, actor(&engine, v)] {
             let deaths = death_notifications::deaths(recipient);
             assert_eq!(deaths.len(), 1);
-            assert_eq!(&deaths[0][2..11], &[0, 0, 0, 1, cause, 255, 255, 255, 255]);
+            assert_eq!(&deaths[0][2..7], &[0, 0, 0, 1, cause]);
+            let index: i32 = if cause == 4 { 6 } else { -1 };
+            assert_eq!(&deaths[0][7..11], &index.to_be_bytes());
         }
     }
 }
@@ -1047,6 +1083,7 @@ fn kill_message_strike_does_not_repeat_a_delivered_downing_hit() {
     engine.peers.insert(leader.reservation.id.clone(), leader);
     let mut state = native(0, false);
     let request = Request::AirStrikeExplosion {
+        ability: active_abilities::Ability::ClusterBomb,
         raw_hp: 1000.,
         from_direction: [1., 0., 0.],
         attacker: 0x0380_0002,
@@ -1062,7 +1099,7 @@ fn kill_message_strike_does_not_repeat_a_delivered_downing_hit() {
         CharacterLife::AwaitingRespawn { .. }
     ));
     let leader = &engine.peers["synthetic-finisher"];
-    assert_eq!(&notice(leader)[2..7], &[0, 2, 0, 0, 4]);
+    assert_eq!(&notice(leader)[2..11], &[0, 2, 0, 0, 4, 0, 0, 0, 1]);
     assert_eq!(leader.reward_statistics.get(&24), Some(&1));
     assert_eq!(leader.reward_statistics.get(&10), None);
     for a in [actor(&engine, v), engine.active.as_ref().unwrap()] {

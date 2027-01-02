@@ -518,10 +518,17 @@ impl<W: Write> Engine<W> {
         &self,
         request: CharacterEffectNoticeRequest,
     ) -> Result<CharacterEffectNotice, &'static str> {
-        if self.wire_profile.application_id() != 20231
-            || ![4, 5, 6, 7, 9, 10].contains(&request.source_type)
-            || request.source_index != -1
-        {
+        let supported = match (request.source_type, request.source_index) {
+            (4, 1 | 2 | 6 | 7) => self.v212.is_some(),
+            (4, 8) => {
+                self.v212.is_some()
+                    && request.mounted == protocol::VictimWasMounted::AssociatedVehicle
+            }
+            (4, -1) => self.v212.is_none(),
+            (5 | 6 | 7 | 9 | 10, -1) => true,
+            _ => false,
+        };
+        if self.wire_profile.application_id() != 20231 || !supported {
             return Err("unsupported_character_effect_death_source");
         }
         self.character_effect_notice(request)
