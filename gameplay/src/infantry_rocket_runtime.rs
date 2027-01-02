@@ -553,6 +553,7 @@ impl<W: Write> Engine<W> {
                     authored_millis(v.flight.armed_time_seconds)?,
                     anchor,
                     seed,
+                    self.v212.is_some(),
                 )?)
             }
             Variant::Rocket(v) => FlightMotion::Rocket(Motion::launch(

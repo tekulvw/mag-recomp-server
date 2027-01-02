@@ -151,9 +151,19 @@ Unlocked Dumb preserves its initial heading through the strict 2 m cruise bounda
 then samples two signed .005 transverse perturbations in the verified order.
 Even fixed intervals and magnitude bounds consume their random draws.
 
-Replacement stepping uses at most 1,201 substeps of 10 ms. Each original-style
-substep has at most one decision; several substeps can decide within an outer
-world tick. Current-root strict age/range checks precede steering and sweeping.
+Collision sweeps take at most 10 ms each, with a limit of 1,201 per advance.
+For unlocked 1793 shots from guided launchers, the firing client's local
+projectile checks the steering timer once per update and discards overshoot.
+The .01 s interval can expire on every frame. It does not imply 100 turns/s.
+The worker approximates 30 updates/s with launch-relative frames of 33, 34
+and 33 ms, splitting sweeps at frame boundaries. This estimate comes from
+roughly 2 m increments at 60 m/s in 2.12 owner reports. Actual client frame
+timing can vary. A lower-half sign draw selects the positive transverse axis
+on 1793. The worker still simulates the flight independently, rejects owner
+motion reports and sends corrections to the owner, so visible jumps remain
+possible. Locked and 1740 flights retain their per-substep clock.
+
+Current-root strict age/range checks precede steering and sweeping.
 The active guided/unlocked age limit is 10 s; the separate two-second native age
 validator allowance does not extend this active limit. Stock flight timing is
 unchanged. Guided reads the source global 150 m range; Dumb reads its ammo range.

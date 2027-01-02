@@ -111,16 +111,18 @@ fn clock(timer: &mut f64, dt: f64, interval: impl FnOnce() -> f64) -> bool {
         false
     }
 }
-fn dumb(heading: Point, min: f64, max: f64, mut draw: impl FnMut() -> f64) -> Point {
+fn dumb(heading: Point, min: f64, max: f64, v212: bool, mut draw: impl FnMut() -> f64) -> Point {
     let mut transverse = cross(heading, [0., 1., 0.]);
     if dot(transverse, transverse) < 1e-10 {
         transverse = cross(heading, [0., 0., 1.]);
     }
     let first = normalized(cross(transverse, heading));
     let second = normalized(cross(heading, first));
-    let sign1 = if draw() < 0.5 { -1. } else { 1. };
+    // The 2.12 sign branch selects +1 for the lower half of the draw.
+    let sign = |sample: f64| if (sample < 0.5) == v212 { 1. } else { -1. };
+    let sign1 = sign(draw());
     let mag1 = min + (max - min) * draw();
-    let sign2 = if draw() < 0.5 { -1. } else { 1. };
+    let sign2 = sign(draw());
     let mag2 = min + (max - min) * draw();
     normalized(std::array::from_fn(|i| {
         heading[i] + first[i] * sign1 * mag1 + second[i] * sign2 * mag2
@@ -145,6 +147,7 @@ enum Propulsion {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Motion {
+    local_frames: bool,
     origin: Point,
     position: Point,
     velocity: Point,
@@ -187,6 +190,7 @@ impl Motion {
         armed_ms: u64,
         target: Option<Point>,
         seed: u32,
+        v212: bool,
     ) -> Result<Self, &'static str> {
         if !origin
             .into_iter()
@@ -214,6 +218,7 @@ impl Motion {
             Propulsion::Dumb { cruise: true }
         };
         let mut motion = Self {
+            local_frames: v212 && target.is_none(),
             origin,
             position: origin,
             velocity,
@@ -280,7 +285,22 @@ impl Motion {
             if count > MAX_SUBSTEPS {
                 return Err("guided_motion_substep_work_limit");
             }
-            let end = next.advanced.saturating_add(SUBSTEP_MS).min(now);
+            let mut end = next.advanced.saturating_add(SUBSTEP_MS).min(now);
+            // The local projectile checks its timer once per update, not once per
+            // sweep. Approximate the observed 30 Hz with three frames per 100 ms.
+            // Split sweeps on launch-relative boundaries even on a late world tick.
+            let decision_ms = if next.local_frames {
+                let phase = (next.advanced - next.launched) % 100;
+                let (start, stop) = match phase {
+                    0..33 => (0, 33),
+                    33..67 => (33, 67),
+                    _ => (67, 100),
+                };
+                end = end.min(next.advanced.saturating_add(stop - phase));
+                (phase == start).then_some(stop - start)
+            } else {
+                Some(end - next.advanced)
+            };
             let dt = (end - next.advanced) as f64 / 1000.;
             // Original outer-update ordering: strict age, cruise, current-root range, clock.
             if end - next.launched > next.lifetime_ms {
@@ -303,7 +323,8 @@ impl Motion {
                 });
             }
             let mut timer = next.clock;
-            let due = clock(&mut timer, dt, || next.interval());
+            let due = decision_ms
+                .is_some_and(|ms| clock(&mut timer, ms as f64 / 1000., || next.interval()));
             next.clock = timer;
             if due {
                 match next.kind {
@@ -333,6 +354,7 @@ impl Motion {
                             next.heading,
                             f64::from(next.steering.dumb_direction_change_min),
                             f64::from(next.steering.dumb_direction_change_max),
+                            next.local_frames,
                             || f64::from(next.random.draw()),
                         );
                     }
@@ -443,7 +465,7 @@ mod boundary_tests {
             assert_eq!(draws, usize::from(due));
         }
         let mut draws = [0.75, 0.1, 0.1, 0.9].into_iter();
-        let out = dumb([0., 0., 1.], 0.005, 0.005, || draws.next().unwrap());
+        let out = dumb([0., 0., 1.], 0.005, 0.005, false, || draws.next().unwrap());
         for (a, b) in out.into_iter().zip([
             0.004999875004687304,
             0.004999875004687304,
@@ -451,6 +473,14 @@ mod boundary_tests {
         ]) {
             assert!((a - b).abs() < 1e-12);
         }
+        assert_eq!(draws.next(), None);
+    }
+    #[test]
+    fn unlocked_1793_samples_both_signs_and_magnitudes_in_order() {
+        let mut draws = [0.25, 0.0, 0.5, 1.0].into_iter();
+        let heading = dumb([0., 0., 1.], 0.003, 0.005, true, || draws.next().unwrap());
+        assert!((heading[0] / heading[2] - 0.005).abs() < 1e-12);
+        assert!((heading[1] / heading[2] - 0.003).abs() < 1e-12);
         assert_eq!(draws.next(), None);
     }
     #[test]
@@ -476,6 +506,7 @@ mod boundary_tests {
             100,
             Some([0., 0., 10.]),
             1,
+            false,
         )
         .unwrap();
         motion.clock = 0.;
@@ -518,6 +549,7 @@ mod boundary_tests {
             100,
             None,
             1,
+            false,
         )
         .unwrap();
         motion.advanced = 9_990;

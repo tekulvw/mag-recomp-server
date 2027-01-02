@@ -1223,3 +1223,59 @@ fn launcher_sight_keeps_1740_rules_and_does_not_grant_an_unconfigured_weapon() {
     sight_kit(&mut e, 0, stock.item_id, Some(guided.stock_sight_item_id));
     tests::launch(&mut e, 1, 64, 1100);
 }
+
+#[test]
+fn unlocked_1793_turns_once_per_local_frame_across_world_ticks() {
+    let mut engine = turret_fixture("emplacement,turret", false);
+    let flight = fire_1793(&mut engine, u32::MAX);
+    let sample = |flight: &Flight, elapsed: u64| {
+        let mut turns = Vec::new();
+        let mut previous = match &flight.motion {
+            FlightMotion::Guided(m) => m.heading(),
+            _ => panic!("expected guided launcher"),
+        };
+        let Step::Move(FlightMotion::Guided(motion)) = flight
+            .step(1000 + elapsed, None, None, |shape, _| {
+                let heading = shape.rotation.map(|row| row[2]);
+                if previous
+                    .iter()
+                    .zip(heading)
+                    .any(|(a, b)| (a - b).abs() > 1e-8)
+                {
+                    let cosine = previous
+                        .iter()
+                        .zip(heading)
+                        .map(|(a, b)| a * b)
+                        .sum::<f64>();
+                    assert!((cosine - 1. / 1.00005_f64.sqrt()).abs() < 1e-9);
+                    turns.push(heading);
+                }
+                previous = heading;
+                Ok(None)
+            })
+            .unwrap()
+        else {
+            panic!("unexpected terminal")
+        };
+        (motion, turns)
+    };
+    // At 60 m/s the first two frame starts are still in the 2 m cruise.
+    let (single, turns) = sample(&flight, 550);
+    assert_eq!(turns.len(), 15);
+    let mut split = flight;
+    let mut split_turns = Vec::new();
+    for elapsed in [7, 33, 38, 50, 67, 68, 100, 213, 295, 501, 550] {
+        let (motion, changes) = sample(&split, elapsed);
+        split.motion = FlightMotion::Guided(motion);
+        split_turns.extend(changes);
+    }
+    assert_eq!(split_turns, turns);
+    for (a, b) in single.position().into_iter().zip(split.motion.position()) {
+        assert!((a - b).abs() < 1e-10);
+    }
+    let mut legacy = fixture();
+    let w = wire(&legacy, 0, u32::MAX);
+    dispatch(&mut legacy, &w, 1000).unwrap();
+    let slot = &legacy.active.as_ref().unwrap().infantry_rocket_state.slots[0];
+    assert_eq!(sample(&slot.as_ref().unwrap().flight, 550).1.len(), 51);
+}
