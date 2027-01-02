@@ -723,3 +723,167 @@ fn a_refusal_never_releases_a_slot_the_server_still_holds() {
             .all(|packet| !is_removal(&engine, packet, 0))
     );
 }
+
+fn tick(engine: &mut Engine<Vec<u8>>, ms: u64) {
+    let reply = engine.tick_world(std::time::Duration::from_millis(ms), 1, "tick".into());
+    assert!(reply.ok, "{:?}", reply.error);
+}
+
+#[test]
+fn early_frag_report_hits_thrower_and_peer_at_fuse_without_more_packets() {
+    let mut engine = reported_frag();
+    place(engine.active.as_mut().unwrap(), [100., 3., 101.]);
+    tick(&mut engine, 1099);
+    assert_eq!(health(victim(&engine)), 400);
+    assert_eq!(health(engine.active.as_ref().unwrap()), 400);
+    tick(&mut engine, 1100);
+    let after = (
+        health(victim(&engine)),
+        health(engine.active.as_ref().unwrap()),
+    );
+    assert!(after.0 < 400 && after.1 < 400, "{after:?}");
+    tick(&mut engine, 1150);
+    idle(&mut engine, 2100);
+    assert_eq!(
+        after,
+        (
+            health(victim(&engine)),
+            health(engine.active.as_ref().unwrap())
+        )
+    );
+}
+
+fn reported_frag() -> Engine<Vec<u8>> {
+    let mut engine = sabotage(None, 1.);
+    engine.enable_world_ticks();
+    throw(&mut engine, 1000);
+    report_detonation(&mut engine, BLAST, 1099);
+    let flight = engine
+        .active
+        .as_ref()
+        .unwrap()
+        .projectiles
+        .get(SLOT as u8)
+        .unwrap();
+    assert!(flight.terminal_reported && !flight.completed);
+    engine
+}
+
+#[test]
+fn early_frag_report_dies_with_the_reservation() {
+    let mut engine = reported_frag();
+    let id = engine.active.as_ref().unwrap().reservation.id.clone();
+    engine
+        .expire_world_peers_with(std::time::Duration::from_millis(1099), 1, &[id].into())
+        .unwrap();
+    tick(&mut engine, 1100);
+    assert_eq!(health(victim(&engine)), 400);
+}
+
+#[test]
+fn early_frag_report_dies_with_the_thrower_or_a_change_of_life() {
+    for respawn in [false, true] {
+        let mut engine = reported_frag();
+        let owner = engine.active.as_mut().unwrap();
+        if respawn {
+            // Even a stale flight surviving cleanup cannot follow the next life.
+            owner.life = CharacterLife::Alive {
+                generation: 5,
+                health_quarter_points: 400,
+            };
+        } else {
+            let mut lethal = owner.last_damage;
+            lethal.health_quarter_points = 0;
+            owner
+                .apply_peer_damage(4, lethal, std::time::Duration::from_millis(1099))
+                .unwrap();
+            assert!(owner.projectiles.get(SLOT as u8).is_none());
+        }
+        tick(&mut engine, 1100);
+        assert_eq!(health(victim(&engine)), 400);
+    }
+}
+
+#[test]
+fn early_frag_report_from_a_peer_neither_refreshes_its_session_nor_changes_focus() {
+    let mut engine = reported_frag();
+    let owner = engine.active.take().unwrap();
+    let id = owner.reservation.id.clone();
+    let before = (owner.last_event, owner.latest_owner_sequence);
+    engine.peers.insert(id.clone(), owner);
+    engine.active = engine.peers.remove("synthetic-reservation-0000");
+    tick(&mut engine, 1135);
+    assert!(health(engine.active.as_ref().unwrap()) < 400);
+    let owner = &engine.peers[&id];
+    assert_eq!(before, (owner.last_event, owner.latest_owner_sequence));
+    assert!(owner.projectiles.get(SLOT as u8).unwrap().completed);
+}
+
+#[test]
+fn early_frag_report_retries_after_recorder_refusal_without_losing_the_owner() {
+    let mut engine = reported_frag();
+    let limit = engine.max_log;
+    engine.max_log = engine.written;
+    let refused = engine.tick_world(std::time::Duration::from_millis(1100), 1, "tick".into());
+    assert_eq!(refused.error.as_deref(), Some("log_limit_reached"));
+    assert!(
+        !engine
+            .active
+            .as_ref()
+            .unwrap()
+            .projectiles
+            .get(SLOT as u8)
+            .unwrap()
+            .completed
+    );
+    assert_eq!(health(victim(&engine)), 400);
+    engine.max_log = limit;
+    engine.failed = false; // Simulate a repaired recorder.
+    tick(&mut engine, 1150);
+    assert!(health(victim(&engine)) < 400);
+}
+
+#[test]
+fn early_or_on_time_lethal_self_frag_still_damages_the_peer_once() {
+    for report_ms in [1099, 1100] {
+        let mut engine = sabotage(None, 1.);
+        engine.enable_world_ticks();
+        throw(&mut engine, 1000);
+        let owner = engine.active.as_mut().unwrap();
+        place(owner, [100., 3., 101.]);
+        owner.life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 4,
+        };
+        owner.last_damage.health_quarter_points = 4;
+        report_detonation(&mut engine, BLAST, report_ms);
+        assert_eq!(
+            engine.active.as_ref().unwrap().life.is_alive(),
+            report_ms < 1100
+        );
+        tick(&mut engine, 1100);
+        let owner = engine.active.as_ref().unwrap();
+        assert!(!owner.life.is_alive());
+        assert!(owner.grenade_damage.is_empty());
+        let after = health(victim(&engine));
+        assert!(after < 400);
+        idle(&mut engine, 1200);
+        assert_eq!(health(victim(&engine)), after);
+    }
+}
+
+#[test]
+fn no_frag_report_means_no_tick_detonation() {
+    let mut engine = sabotage(None, 1.);
+    engine.enable_world_ticks();
+    throw(&mut engine, 1000);
+    tick(&mut engine, 1100);
+    assert_eq!(health(victim(&engine)), 400);
+    let owner = engine.active.as_ref().unwrap();
+    assert!(!owner.projectiles.get(SLOT as u8).unwrap().completed);
+    report_detonation(&mut engine, BLAST, 1120);
+    let after = health(victim(&engine));
+    assert!(after < 400);
+    tick(&mut engine, 1150);
+    assert_eq!(health(victim(&engine)), after);
+}
