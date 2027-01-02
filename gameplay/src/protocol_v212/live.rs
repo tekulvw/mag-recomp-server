@@ -1894,6 +1894,8 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
         0x0a..=0x12 => v1 + 4,
         0x13..=0x14 => v1 + 5,
         0x15..=0x78 => v1 + 6,
+        crate::firearm_assists::VEHICLE_STAT => 23,
+        crate::firearm_assists::TURRET_STAT => 26,
         first_match::ESCALATION_PRIMARY_OBJECTIVE_SECURED..=first_match::ESCALATION_EFK_RIBBONS => {
             v1
         }

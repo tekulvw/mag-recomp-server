@@ -300,17 +300,22 @@ pub(super) fn hit<W: Write>(
             && let Ok(effect) = &resolved
         {
             let collapsed = effect.is_some_and(|(_, damage)| damage.health_quarter_points == 0);
-            if ordinary_retail_firearm {
-                let target = peer_target
-                    .map(firearm_assists::Fighter::human)
-                    .or_else(|| {
-                        registry_target.map(|bot| firearm_assists::Fighter {
-                            index: bot.object_index,
-                            reservation: None,
-                            generation: bot.generation,
-                        })
-                    });
-                target.and_then(|target| {
+            let extended = ctx.engine.v212.is_some();
+            let target = peer_target
+                .map(firearm_assists::Fighter::human)
+                .or_else(|| {
+                    registry_target.map(|bot| firearm_assists::Fighter {
+                        index: bot.object_index,
+                        reservation: None,
+                        generation: bot.generation,
+                    })
+                });
+            target.and_then(|target| {
+                if ground_primary && (extended || (collapsed && peer_target.is_some())) {
+                    firearm_assists::Plan::prepare_ground_primary(
+                        ctx.engine, active, target, now, collapsed,
+                    )
+                } else if ordinary_retail_firearm || (extended && death_weapon.is_some()) {
                     firearm_assists::Plan::prepare(
                         ctx.engine,
                         active.reservation.world,
@@ -319,27 +324,20 @@ pub(super) fn hit<W: Write>(
                         target,
                         collapsed,
                     )
-                })
-            } else if ground_primary && collapsed {
-                peer_target.and_then(|victim| {
-                    firearm_assists::Plan::prepare_ground_primary(ctx.engine, active, victim, now)
-                })
-            } else {
-                None
-            }
+                } else {
+                    None
+                }
+            })
         } else {
             None
         };
         if let Some(assists) = assists {
-            let frame = plan.frago_frame(ctx.engine);
-            let victim_position = peer_target
-                .and_then(|actor| ctx.engine.frago_character_position(actor, frame))
-                .or_else(|| registry_target.map(|bot| frago::point(bot.position)));
-            plan.combat
-                .new_rewards
-                .extend(assists.rewards(ctx.engine, victim_position, frame));
-            statistics::firearm_assists(plan, &assists);
-            plan.combat.firearm_assists = Some(assists);
+            plan.stage_assists(
+                ctx.engine,
+                assists,
+                peer_target,
+                registry_target.map(|bot| bot.position),
+            );
         }
         match resolved {
             Err(code) => plan.gameplay_denial = Some(code),
@@ -1259,4 +1257,24 @@ pub(super) fn plan_downed_give_up<W: Write>(
     plan.outgoing = Some(update.clone());
     plan.replication.damage_delta = Some(update);
     Ok(Some(generation))
+}
+
+impl EventPlan {
+    pub(super) fn stage_assists<W: Write>(
+        &mut self,
+        engine: &Engine<W>,
+        assists: firearm_assists::Plan,
+        victim: Option<&Active>,
+        bot_position: Option<replication::CharacterPosition>,
+    ) {
+        let frame = self.frago_frame(engine);
+        let position = victim
+            .and_then(|a| engine.frago_character_position(a, frame))
+            .or_else(|| bot_position.map(frago::point));
+        self.combat
+            .new_rewards
+            .extend(assists.rewards(engine, position, frame));
+        statistics::firearm_assists(self, &assists);
+        self.combat.firearm_assists = Some(assists);
+    }
 }

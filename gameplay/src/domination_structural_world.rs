@@ -1373,6 +1373,21 @@ impl DamageOutput<'_> {
             .ok_or("domination_ground_blast_runtime_missing")?
             .apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
         if !changes.is_empty() {
+            if let Some((id, strike_world, side)) = engine.active_ability_damage_team
+                && (id, strike_world) == (attacker, world)
+                && engine.active.iter().chain(engine.peers.values()).any(|a| {
+                    a.reservation.world == world
+                        && a.team() == side
+                        && id == 0x0380_0000 | u32::from(a.reservation.player)
+                })
+                && let Some(vehicle) = engine
+                    .ground_runtime
+                    .as_ref()
+                    .and_then(|r| r.get(key.index))
+            {
+                let hit = firearm_assists::VehicleDamage::ground(vehicle, team);
+                engine.credit_vehicle_hits(world, attacker as u16, vec![hit], self.now);
+            }
             self.ground_changes.insert(key.index);
             self.audit
                 .push(json!({"op":"domination_ground_radial_damage",

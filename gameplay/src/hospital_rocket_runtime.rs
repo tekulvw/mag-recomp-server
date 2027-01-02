@@ -668,6 +668,12 @@ impl<W: Write> Engine<W> {
                 hospital,
             } = effects;
             let messages = self.install_character_effects_after_record(character, &mut native);
+            let hits = self.vehicle_assist_damage(
+                ground.as_ref().and_then(|g| g.after.as_ref()),
+                helo.as_ref().and_then(|h| h.after.as_ref()),
+                hospital.as_ref().map(|b| &b.patch),
+            );
+            self.credit_vehicle_hits(world, flight.source.player, hits, now);
             if let Some(candidate) = ground {
                 if let Some(after) = candidate.after {
                     self.ground_runtime = Some(after);

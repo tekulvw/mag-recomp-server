@@ -87,6 +87,7 @@ pub(crate) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
         bunkers: BTreeMap::from([(
             0,
             Bunker {
+                assist_generation: 0,
                 id: "synthetic-bunker".into(),
                 spawn: 0,
                 faction: 0,

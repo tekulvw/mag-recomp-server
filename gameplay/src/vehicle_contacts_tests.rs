@@ -855,3 +855,86 @@ fn without_collision_rules_it_says_so() {
         );
     }
 }
+
+#[test]
+fn v212_assist_bot_driver_commits_only_with_the_impact() {
+    for refuse in [false, true] {
+        let (engine, driver) = fixture(400);
+        let mut engine = engine
+            .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+            .unwrap();
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        let mate = engine.active.as_ref().unwrap();
+        let victim = engine
+            .peers
+            .values()
+            .find(|a| a.reservation.player == ENEMY)
+            .unwrap();
+        let plan = firearm_assists::Plan::prepare(
+            &engine,
+            mate.reservation.world,
+            Duration::from_millis(900),
+            firearm_assists::Fighter::human(mate),
+            firearm_assists::Fighter::human(victim),
+            false,
+        )
+        .unwrap();
+        plan.install(&mut engine).unwrap();
+        if refuse {
+            engine.max_log = engine.written;
+            assert!(engine.run_over(hit(driver, ENEMY, 9.), NOW, 1).is_err());
+            assert_eq!(actor(&mut engine, MATE).reward_statistics.get(&11), None);
+        } else {
+            assert_eq!(engine.run_over(hit(driver, ENEMY, 9.), NOW, 1), Ok(true));
+            assert_eq!(
+                actor(&mut engine, MATE).reward_statistics.get(&11),
+                Some(&1)
+            );
+        }
+    }
+}
+
+#[test]
+fn v212_assist_human_driver_settles_the_previous_shooter() {
+    let mut engine = scene(2, 40)
+        .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+        .unwrap();
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        Default::default(),
+    ));
+    let mut shooter = crate::human_kill_reward_tests::fixture()
+        .active
+        .take()
+        .unwrap();
+    let driver = engine.active.as_ref().unwrap();
+    let world = driver.reservation.world;
+    shooter.reservation.world = world;
+    shooter.squad_catalog = driver.squad_catalog.clone();
+    shooter.reservation.player = 9;
+    shooter.reservation.id = "synthetic-helper".into();
+    engine.peers.insert(shooter.reservation.id.clone(), shooter);
+    let victim = engine
+        .peers
+        .values()
+        .find(|a| a.reservation.player == ENEMY)
+        .unwrap();
+    let plan = firearm_assists::Plan::prepare(
+        &engine,
+        world,
+        Duration::from_millis(940),
+        firearm_assists::Fighter::human(&engine.peers["synthetic-helper"]),
+        firearm_assists::Fighter::human(victim),
+        false,
+    )
+    .unwrap();
+    plan.install(&mut engine).unwrap();
+    report(&mut engine, 1, APC_ID, 0x0380_0001, 950);
+    assert_eq!(
+        engine.peers["synthetic-helper"].reward_statistics.get(&11),
+        Some(&1)
+    );
+}

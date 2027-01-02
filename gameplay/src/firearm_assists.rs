@@ -3,6 +3,10 @@ use crate::*;
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::Read, path::Path};
 
+#[path = "firearm_assist_vehicles.rs"]
+mod vehicles;
+pub(crate) use vehicles::{Damage as VehicleDamage, TURRET_STAT, VEHICLE_STAT};
+
 const RETAIL_APPLICATION_ID: u32 = 20231;
 const MAX_RULE_BYTES: u64 = 65_536;
 const CONTRIBUTORS: usize = 5;
@@ -15,9 +19,31 @@ pub struct Rules {
     pub schema_version: u8,
     pub application_id: u32,
     pub assist_timeout_ms: u32,
+    pub v212: Option<VehicleRules>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VehicleRules {
+    pub protocol: u32,
+    pub vehicle_timeout_ms: u32,
+    pub turret_timeout_ms: u32,
 }
 
 impl Rules {
+    #[cfg(test)]
+    pub(crate) fn synthetic_1793() -> Self {
+        Self {
+            schema_version: 2,
+            application_id: 20231,
+            assist_timeout_ms: 5000,
+            v212: Some(VehicleRules {
+                protocol: 1793,
+                vehicle_timeout_ms: 20,
+                turret_timeout_ms: 40,
+            }),
+        }
+    }
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
@@ -32,7 +58,12 @@ impl Rules {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.schema_version != 1 || self.application_id != RETAIL_APPLICATION_ID {
+        if self.application_id != RETAIL_APPLICATION_ID
+            || !matches!(
+                (self.schema_version, self.v212),
+                (1, None) | (2, Some(VehicleRules { protocol: 1793, .. }))
+            )
+        {
             return Err("invalid_firearm_assist_rules");
         }
         Ok(())
@@ -49,6 +80,7 @@ enum Allocation {
 struct Actor {
     index: u16,
     allocation: Allocation,
+    team: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +100,7 @@ impl Victim {
                 .find(|human| human.reservation.world == world && human.reservation.player == index)
                 .is_some_and(|human| {
                     human.allocation_sequence == sequence
+                        && self.actor.team.is_none_or(|team| team == human.team())
                         && match human.life {
                             CharacterLife::Alive {
                                 generation,
@@ -85,6 +118,10 @@ impl Victim {
             Allocation::Bot(allocation) => {
                 engine.bot_registry.bots.get(&index).is_some_and(|bot| {
                     bot.allocation_generation == allocation
+                        && self
+                            .actor
+                            .team
+                            .is_none_or(|team| team == bot.target.squad.team())
                         && (bot.health > 0) == alive
                         && bot.target.runtime.is_some_and(|runtime| {
                             runtime.generation == self.generation
@@ -138,10 +175,15 @@ pub(super) struct State {
     rules: Option<Rules>,
     scope: Option<(u32, u64)>,
     victims: BTreeMap<u16, (Victim, Ledger)>,
+    vehicles: BTreeMap<u32, vehicles::Contributors>,
     revision: u64,
 }
 
 impl State {
+    pub(super) fn vehicle_rules(&self) -> Option<VehicleRules> {
+        self.rules?.v212
+    }
+
     pub(super) fn revision(&self) -> u64 {
         self.revision
     }
@@ -155,6 +197,7 @@ impl State {
             self.advance();
         }
         self.victims.clear();
+        self.vehicles.clear();
     }
 
     pub(super) fn forget_victim(&mut self, index: u16) {
@@ -204,7 +247,7 @@ impl<'a> Fighter<'a> {
                         && actor.reservation.player == self.index
                         && actor.reservation.id == reservation
                 })?;
-            if human.is_mounted()
+            if (human.is_mounted() && engine.v212.is_none())
                 || !matches!(human.life, CharacterLife::Alive { generation, health_quarter_points }
                     if generation == self.generation && health_quarter_points > 0)
             {
@@ -214,6 +257,7 @@ impl<'a> Fighter<'a> {
                 Actor {
                     index: self.index,
                     allocation: Allocation::Human(human.allocation_sequence),
+                    team: engine.v212.map(|_| human.team()),
                 },
                 human.team(),
             ));
@@ -230,6 +274,7 @@ impl<'a> Fighter<'a> {
             Actor {
                 index: self.index,
                 allocation: Allocation::Bot(bot.allocation_generation),
+                team: engine.v212.map(|_| bot.target.squad.team()),
             },
             bot.target.squad.team(),
         ))
@@ -243,7 +288,7 @@ struct Award {
     after: i32,
 }
 
-/// Identity of the reservation that accepted and still owns a queued frag dose.
+/// Identity retained across a queued frag or an attributed world effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct FragOwner {
     allocation: u64,
@@ -270,8 +315,11 @@ struct GroundCrew {
 impl GroundCrew {
     fn capture<W: Write>(engine: &Engine<W>, gunner: &Active) -> Option<Self> {
         let seat = gunner.ground_seat?;
+        // An admitted 1793 shot may precede the owner's seated-state echo.
+        // Require the echo for crew sharing and for legacy shots.
+        let confirmed = engine.current_ground_gunner_kind(gunner).is_some();
         if !engine.ground_gunner_authority(gunner, seat.vehicle_index)
-            || engine.current_ground_gunner_kind(gunner).is_none()
+            || (!confirmed && engine.v212.is_none())
         {
             return None;
         }
@@ -281,7 +329,8 @@ impl GroundCrew {
             .iter()
             .chain(engine.peers.values())
             .filter(|driver| {
-                driver.reservation.world == gunner.reservation.world
+                confirmed
+                    && driver.reservation.world == gunner.reservation.world
                     && driver.team() == gunner.team()
                     && driver.reservation.character.faction == vehicle.faction
                     && driver
@@ -295,6 +344,7 @@ impl GroundCrew {
             actor: Actor {
                 index: actor.reservation.player,
                 allocation: Allocation::Human(actor.allocation_sequence),
+                team: engine.v212.map(|_| actor.team()),
             },
             generation: Fighter::human(actor).generation,
         };
@@ -310,7 +360,7 @@ impl GroundCrew {
 enum Source {
     Firearm(Victim),
     GroundPrimary(GroundCrew),
-    QueuedFrag {
+    Retained {
         index: u16,
         owner: FragOwner,
     },
@@ -350,7 +400,7 @@ impl Source {
                         && actor.allocation_sequence == allocation
                         && actor.team() == team
                 }),
-            Self::QueuedFrag { index, owner } => engine
+            Self::Retained { index, owner } => engine
                 .active
                 .iter()
                 .chain(engine.peers.values())
@@ -398,11 +448,46 @@ impl Plan {
         )
     }
 
+    /// The strike/gas collector has checked its retained reservation before
+    /// setting this context. A bare last-attacker slot cannot prove ownership.
+    pub(super) fn prepare_command<W: Write>(
+        engine: &Engine<W>,
+        world: u32,
+        attacker: u32,
+        now: Duration,
+        target: Fighter<'_>,
+        collapsed: bool,
+    ) -> Option<Self> {
+        engine.v212?;
+        let (id, strike_world, team) = engine.active_ability_damage_team?;
+        if (id, strike_world) != (attacker, world) {
+            return None;
+        }
+        let owner = engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|a| {
+                a.reservation.world == world
+                    && a.team() == team
+                    && attacker == (0x0380_0000 | u32::from(a.reservation.player))
+            })?;
+        Self::prepare_retained_hit(
+            engine,
+            now,
+            owner,
+            FragOwner::capture(owner),
+            target,
+            collapsed,
+        )
+    }
+
     pub(super) fn prepare_ground_primary<W: Write>(
         engine: &Engine<W>,
         gunner: &Active,
-        victim: &Active,
+        victim: Fighter<'_>,
         now: Duration,
+        collapsed: bool,
     ) -> Option<Self> {
         let crew = GroundCrew::capture(engine, gunner)?;
         Self::prepare_hit(
@@ -414,17 +499,17 @@ impl Plan {
                 gunner.team(),
                 Source::GroundPrimary(crew),
             ),
-            Fighter::human(victim),
-            true,
+            victim,
+            collapsed,
         )
     }
 
-    pub(super) fn prepare_ordinary_frag<W: Write>(
+    pub(super) fn prepare_retained_hit<W: Write>(
         engine: &Engine<W>,
         now: Duration,
         owner: &Active,
         binding: FragOwner,
-        target: &Active,
+        target: Fighter<'_>,
         collapsed: bool,
     ) -> Option<Self> {
         if FragOwner::capture(owner) != binding {
@@ -434,6 +519,7 @@ impl Plan {
         let actor = Actor {
             index,
             allocation: Allocation::Human(binding.allocation),
+            team: engine.v212.map(|_| binding.team),
         };
         // The queue retains doses owed to peers after its owner dies or respawns.
         Self::prepare_hit(
@@ -443,12 +529,12 @@ impl Plan {
             (
                 actor,
                 binding.team,
-                Source::QueuedFrag {
+                Source::Retained {
                     index,
                     owner: binding,
                 },
             ),
-            Fighter::human(target),
+            target,
             collapsed,
         )
     }
@@ -476,6 +562,7 @@ impl Plan {
                 Actor {
                     index: source.player,
                     allocation: Allocation::Human(source.allocation_sequence),
+                    team: engine.v212.map(|_| source.team),
                 },
                 source.team,
                 identity,
@@ -502,7 +589,9 @@ impl Plan {
             return None;
         }
         let (actor, victim_team) = target.current(engine, world)?;
-        if killer.index == actor.index || (killer_team == victim_team && !collapsed) {
+        if killer.index == actor.index
+            || (killer_team == victim_team && (!collapsed || engine.v212.is_some()))
+        {
             return None;
         }
         let victim = Victim {
@@ -557,6 +646,7 @@ impl Plan {
                         human.reservation.world == world
                             && human.reservation.player == actor.index
                             && human.allocation_sequence == sequence
+                            && actor.team.is_none_or(|team| team == human.team())
                     })?;
                 (
                     Some(human.reservation.id.clone()),
@@ -564,11 +654,12 @@ impl Plan {
                 )
             }
             Allocation::Bot(allocation) => {
-                let bot = engine
-                    .bot_registry
-                    .bots
-                    .get(&actor.index)
-                    .filter(|bot| bot.allocation_generation == allocation)?;
+                let bot = engine.bot_registry.bots.get(&actor.index).filter(|bot| {
+                    bot.allocation_generation == allocation
+                        && actor
+                            .team
+                            .is_none_or(|team| team == bot.target.squad.team())
+                })?;
                 (None, bot.firearm_kd.assists)
             }
         };
@@ -584,6 +675,23 @@ impl Plan {
         self.awards
             .iter()
             .filter_map(|award| award.reservation.as_deref())
+    }
+
+    pub(super) fn stage<W: Write>(
+        self,
+        engine: &Engine<W>,
+        position: Option<[f32; 3]>,
+        audit: &mut Value,
+    ) -> Result<Settlement, &'static str> {
+        self.check_before_record(engine)?;
+        let statistics = events::plan_bot_firearm_assists(engine, &self, position)?;
+        statistics.validate()?;
+        audit["assists"] = json!(self.audit());
+        audit["assist_settlement"] = statistics.audit();
+        Ok(Settlement {
+            plan: self,
+            statistics,
+        })
     }
 
     pub(super) fn rewards<W: Write>(
@@ -707,6 +815,21 @@ impl Plan {
     }
 }
 
+/// A detached damage callback commits both halves on its owned candidate.
+pub(super) struct Settlement {
+    plan: Plan,
+    statistics: events::CharacterEffectConsequences,
+}
+impl Settlement {
+    pub(super) fn commit<W: Write>(
+        self,
+        engine: &mut Engine<W>,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.plan.install(engine)?;
+        Ok(self.statistics.commit(engine))
+    }
+}
+
 impl<W: Write> Engine<W> {
     pub fn with_firearm_assist_rules(mut self, rules: Rules) -> Result<Self, &'static str> {
         rules.validate()?;
@@ -742,10 +865,24 @@ impl<W: Write> Engine<W> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn v212_assist_rejects_incomplete_and_cross_protocol_rules() {
+        let mut rules = Rules::synthetic_1793();
+        assert!(rules.validate().is_ok());
+        rules.v212.as_mut().unwrap().protocol = 1740;
+        assert!(rules.validate().is_err());
+        rules.v212 = None;
+        assert!(rules.validate().is_err());
+        let mut legacy = Rules::synthetic_1793();
+        legacy.schema_version = 1;
+        assert!(legacy.validate().is_err());
+    }
+
     fn bot(index: u16) -> Actor {
         Actor {
             index,
             allocation: Allocation::Bot(1),
+            team: None,
         }
     }
 
@@ -789,6 +926,7 @@ mod tests {
         let replacement = Actor {
             index: 3,
             allocation: Allocation::Human(9),
+            team: None,
         };
         ledger.remember(replacement, 42);
         let awarded: Vec<_> = ledger.eligible(bot(6), 41).collect();

@@ -1,10 +1,10 @@
-# Firearm, frag and rocket assist credit
+# Assist credit
 
 Match assist counters are optional. Pass an explicit external rules file with
-`--firearm-assist-rules /absolute/ASSISTS.json` for application20231. Without
-that option the feature is disabled. Rules contain schema_version1,
-application_id20231 and an unsigned assist_timeout_ms. A zero timeout permits
-credit only at the same instant; it does not disable tracking.
+`--firearm-assist-rules /absolute/ASSISTS.json` for application 20231. Without
+that option the feature is disabled. Protocol 1740 uses schema 1 with
+`application_id` 20231 and unsigned `assist_timeout_ms`. A zero timeout permits
+credit only at the same instant.
 
 The maintained projector consumes the existing neutral retail-rules extraction:
 
@@ -20,6 +20,47 @@ MAGCharacterStats table, verifies the numeric value against its exact source
 literal, and emits a separate input/member provenance receipt. Original files
 and extracted catalogs remain operator-supplied private inputs.
 
+## Protocol 1793
+
+For Sabotage, Acquisition, Domination, Escalation and Interdiction, add
+`--protocol 1793` to the projector command above using the 2.12 extraction.
+Start the existing 1793 worker with `MAG_GAMEPLAY_PROTOCOL_1793=1`,
+`--application-id 20231` and `--firearm-assist-rules /absolute/ASSISTS.json`.
+Use the [matching Horizon lobby catalogs](retail-v212-integration.md).
+Run the same worker arguments with `--validate-catalogs` and check
+`firearm_assists_enabled`. Startup rejects a mismatched rules schema.
+
+Schema 2 keeps the character timeout and requires a `v212` object containing
+`protocol` 1793, `vehicle_timeout_ms` and `turret_timeout_ms`. The projector
+checks all three list sizes and timing literals in the 2.12
+`settings/magrootsettings.lua` table. The following values describe those
+inputs, the 1793 progression catalog and the 2.12 character stat order.
+They are never substituted for missing configuration.
+
+| Target | Timeout (ms) | Award in table.Awards | Base XP | Native stat |
+| --- | ---: | --- | ---: | ---: |
+| Character | 5000 | EnemyKillAssist | 3 | 15 |
+| Vehicle | 15000 | EnemyVehicleAssist | 5 | 23 |
+| Turret | 25000 | EnemyTurretAssist | 5 | 26 |
+
+Character credit also covers admitted mounted hits, melee, driver impacts,
+attributed command strikes and gas, including registered bot victims.
+Launchers using the rocket path share launch attribution. Damage must come
+from a supported runtime with its own inputs. A bare attacker slot cannot
+establish a delayed effect's owner. A confirmed ground crew shares gunner
+credit with its driver. Each contributor's team must still match at settlement.
+
+Human hits on ground vehicles, carriers and bunker turrets use separate
+target ledgers. The server waits for destruction, including critical decay,
+and excludes the responsible attacker. Applying the character replacement
+policy to these five-entry lists and sharing nonlethal crew hits are server
+choices. Horizon negotiates `vehicle_assist_rewards_v1` with both awards
+in a 1793 catalog. Each eligible human receives a single-unit receipt without
+a FRAGO modifier. No separate spotting or support assist was identified
+in the 2.12 award table.
+
+## Character accounting
+
 Each current victim allocation/life has five contributor entries. An admitted
 ordinary firearm hit on a living opposing Character records its attacker even
 if damage absorption leaves HP unchanged. A repeated contributor refreshes its
@@ -34,7 +75,7 @@ current victim's allocation and life. It can drain after the original thrower
 dies or respawns. The assist timeout starts at authoritative damage application.
 
 At the first qualifying firearm, frag or rocket collapse, eligible current contributors
-other than the killer gain one assist (stat11). Incapacitation settles that collapse; finishing
+other than the killer gain one assist (internal stat 11). Incapacitation settles that collapse. Finishing
 or bleed-out cannot settle it again. A revived Character begins a fresh ledger.
 The contributing allocation can respawn and keep eligibility, while a different
 human admission or bot allocation in its slot cannot inherit old credit.
@@ -42,10 +83,10 @@ human admission or bot allocation in its slot cannot inherit old credit.
 Deadlines use wide server-monotonic millisecond stamps and include the expiry instant.
 This replaces the original wrapping network-time arithmetic, preserving normal
 interval behavior without carrying its wraparound anomalies. The timeout comes
-from disk; the implementation embeds no gameplay default.
+from disk. The implementation embeds no gameplay default.
 
 Contribution/counter plans join the existing recorded damage transactions.
-Recorder refusal preserves their prior state. Human assists update the existing match counters and use coalesced stat11-only
+Recorder refusal preserves their prior state. Human assists update the existing match counters and use coalesced assist
 rows in the bounded drain. Selection reads the latest total and preserves the
 queued creation prefix, without waiting for unrelated later traffic. Bot assists join the creation-fenced,
 unsequenced totals stream, retaining reply budgets and reliable FIFO ordering.
@@ -70,5 +111,10 @@ and adds the authored FRAGO bonus. Durable replay acknowledges the same award,
 and the XP acknowledgment does not increment stat 11 again. Older Horizon
 readers cannot open a character store containing this receipt kind.
 
-Native scoreboard and bot final-results presentation remain separate.
+On 1793 the adapter translates internal stat 11 to native 15. Scoreboard
+updates use message 0x0215. The XP acknowledgment publishes battle XP and
+raw battle XP (2 and 3). Human results reuse the totals with the final flag
+before 0x0216. Packet checks cannot establish whether the client renders a
+toast or the intended results labels. Bot final-results presentation remains
+separate.
 Releases require the maintainer's live-match review and manual action.

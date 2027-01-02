@@ -108,6 +108,7 @@ pub(crate) struct Source {
 
 /// What an impact does to its victim, whole and not yet made.
 pub(crate) struct Impact {
+    pub assists: Option<firearm_assists::Plan>,
     pub damage: replication::CharacterDamage,
     /// A human victim's life after it.
     pub life: Option<CharacterLife>,
@@ -285,6 +286,13 @@ fn apply<W: Write>(
             plan.combat.bot_firearm_kd = impact.bot_kd;
         }
     }
+    if let Some(assists) = impact.assists {
+        let (human, bot) = match victim {
+            Victim::Human(peer) => (Some(peer), None),
+            Victim::Bot(bot) => (None, Some(bot.position)),
+        };
+        plan.stage_assists(engine, assists, human, bot);
+    }
     plan.combat.vehicle_impact_notice = impact.notice;
     let packet = plan
         .replication
@@ -404,7 +412,32 @@ pub(crate) fn plan_impact<W: Write>(
         "health_after_quarter_points":damage.health_quarter_points,
         "replication_sequence":source.sequence});
     audit["death_notice"] = json!(notice.as_ref().map(|n| n.audit()));
+    let assists = engine.v212.and_then(|_| {
+        let driver = if let Some(bot) = source.bot_driver {
+            firearm_assists::Fighter {
+                index: bot.index,
+                generation: bot.generation,
+                reservation: None,
+            }
+        } else {
+            let owner = engine.active.as_ref()?;
+            if source.driver != 0x0380_0000 | u32::from(owner.reservation.player) {
+                return None;
+            }
+            firearm_assists::Fighter::human(owner)
+        };
+        let target = match victim {
+            Victim::Human(peer) => firearm_assists::Fighter::human(peer),
+            Victim::Bot(bot) => firearm_assists::Fighter {
+                index: bot.object_index,
+                generation: bot.generation,
+                reservation: None,
+            },
+        };
+        firearm_assists::Plan::prepare(engine, source.world, now, driver, target, killed)
+    });
     Ok(Some(Impact {
+        assists,
         damage,
         life,
         bot_downed,

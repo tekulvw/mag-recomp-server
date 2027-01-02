@@ -1378,6 +1378,7 @@ fn firearm_assist_fixture(timeout_ms: u32) -> (Engine<Vec<u8>>, u16, u16) {
     let (mut engine, shooter, target) = scheduler_bot_opponents();
     engine = engine
         .with_firearm_assist_rules(crate::firearm_assists::Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: timeout_ms,
@@ -1628,6 +1629,7 @@ fn firearm_assists_four_contributors_reach_seven_recipients_within_shared_budget
     let (engine, shooter) = scheduler_fixture();
     let mut engine = engine
         .with_firearm_assist_rules(firearm_assists::Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: 123,
@@ -2274,6 +2276,7 @@ fn mixed_frag_assist_fixture() -> Engine<Vec<u8>> {
 fn configure_mixed_frag_assist_fixture(engine: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
     let mut engine = engine
         .with_firearm_assist_rules(firearm_assists::Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: 5000,
@@ -2852,4 +2855,173 @@ fn human_assist_xp_freezes_context_from_the_accepted_victim_pose() {
         .assignment
         .tagged_object = u32::MAX;
     assert_eq!(engine.pending_rewards[&reward.reward_id], reward);
+}
+
+fn assist_1793(engine: &mut Engine<Vec<u8>>) {
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default(),
+    ));
+}
+
+#[test]
+fn v212_assist_excludes_contributor_who_joined_victims_team() {
+    let mut engine = mixed_frag_assist_fixture();
+    assist_1793(&mut engine);
+    dispatch(&mut engine, &zero_damage_firearm_hit(0), 1000).unwrap();
+    engine.active.as_mut().unwrap().squad_catalog = engine.peers["synthetic-reservation-0000"]
+        .squad_catalog
+        .clone();
+    focus_assist_actor(&mut engine, 1);
+    queue_human_frag(&mut engine, 40.);
+    update(&mut engine, 1500).unwrap();
+    assert_eq!(mixed_frag_assist_count(&engine), 0);
+}
+
+#[test]
+fn v212_assist_frag_on_bot_settles_prior_bot_hit() {
+    for enabled in [false, true] {
+        let (mut engine, shooter, target) = firearm_assist_fixture(901);
+        if enabled {
+            assist_1793(&mut engine);
+        }
+        let ms = bot_first_assist_hit(&mut engine, target);
+        queue_ordinary_frag(&mut engine, target);
+        update(&mut engine, ms + 1).unwrap();
+        assert_eq!(engine.bot_registry.bots[&target].health, 0);
+        assert_eq!(
+            engine.bot_registry.bots[&shooter].firearm_kd.assists,
+            i32::from(enabled)
+        );
+    }
+}
+
+#[test]
+fn v212_assist_chemical_and_command_damage_settles_once() {
+    use acquisition_character_effects::Request as Effect;
+    for kind in 0..3 {
+        let mut engine =
+            crate::human_kill_reward_tests::enable_incoming_base(mixed_frag_assist_fixture(), 0.25);
+        assist_1793(&mut engine);
+        enable_assist_xp(engine.active.as_mut().unwrap());
+        dispatch(&mut engine, &zero_damage_firearm_hit(0), 1000).unwrap();
+        focus_assist_actor(&mut engine, 1);
+        let source = rocket_assist_source(&engine);
+        let attacker = 0x0380_0001;
+        engine.active_ability_damage_team = Some((attacker, source.world, source.team));
+        let target = rocket_assist_dose(&source, 0, 120.).0;
+        let from_direction = [1., 0., 0.];
+        let effect = match kind {
+            0 => Effect::AirStrikeExplosion {
+                attacker,
+                from_direction,
+                raw_hp: 120.,
+            },
+            1 => Effect::AirStrikeGas {
+                attacker,
+                from_direction,
+                raw_hp: 120.,
+            },
+            _ => Effect::GrenadeGasPulse {
+                attacker,
+                from_direction,
+                raw_hp: 120.,
+                projectile_id: source.projectile_id,
+            },
+        };
+        let mut native = engine.owned_acquisition_characters();
+        let candidate = engine
+            .prepare_acquisition_character_effects(
+                &[(target, effect); 2],
+                &native,
+                Duration::from_millis(1200),
+            )
+            .unwrap();
+        assert_eq!(mixed_frag_assist_count(&engine), 0);
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+        assert!(!engine.peers["synthetic-reservation-0000"].life.is_alive());
+        assert_eq!(mixed_frag_assist_count(&engine), 1);
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|reward| reward.kind == progression::RewardKind::EnemyKillAssist)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn v212_assist_xp_ack_replay_and_later_finish_keep_one_assist() {
+    let mut engine = mixed_frag_assist_fixture()
+        .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+        .unwrap();
+    assist_1793(&mut engine);
+    enable_assist_xp(engine.active.as_mut().unwrap());
+    dispatch(&mut engine, &zero_damage_firearm_hit(0), 1000).unwrap();
+    focus_assist_actor(&mut engine, 1);
+    queue_human_frag(&mut engine, 40.);
+    update(&mut engine, 2000).unwrap();
+    let reward = engine
+        .pending_reward_batch()
+        .into_iter()
+        .find(|r| r.player_id == 2)
+        .unwrap();
+    assert_eq!(reward.kind, progression::RewardKind::EnemyKillAssist);
+    engine.reward_match_id = Some(reward.match_id.clone());
+    let ack = || Request::ProgressionCommitted {
+        v: BRIDGE_VERSION,
+        request_id: "synthetic-assist-ack".into(),
+        reservation_id: reward.reservation_id.clone(),
+        world_id: reward.world_id,
+        player_id: 2,
+        reward_id: reward.reward_id.clone(),
+        progression: progression::ProgressionSnapshot {
+            experience: 103,
+            level: 1,
+            skill_points: 0,
+        },
+        match_experience: 3,
+        leadership: None,
+        match_leadership_points: None,
+        match_frago_points: None,
+    };
+    let now = Duration::from_millis(2100);
+    let rows = engine.acknowledge_progression(ack(), now, 1).unwrap();
+    assert!(rows.iter().any(|row| {
+        row.player_id == 2
+            && engine
+                .v212
+                .unwrap()
+                .outbound(&protocol::decode_hex(&row.payload_hex))
+                .messages
+                == [vec![2, 0x15, 0, 2, 2, 2, 3, 3, 3, 0]]
+    }));
+    assert!(
+        engine
+            .acknowledge_progression(ack(), now, 1)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(mixed_frag_assist_count(&engine), 1);
+    focus_assist_actor(&mut engine, 2);
+    queue_human_frag(&mut engine, 120.);
+    update(&mut engine, 2300).unwrap();
+    assert_eq!(
+        engine.active.as_ref().unwrap().reward_statistics.get(&11),
+        Some(&1)
+    );
+    assert!(matches!(
+        engine.peers["synthetic-reservation-0000"].life,
+        CharacterLife::AwaitingRespawn { .. }
+    ));
+    assert!(
+        !engine
+            .pending_reward_batch()
+            .iter()
+            .any(|r| r.kind == progression::RewardKind::EnemyKillAssist)
+    );
 }

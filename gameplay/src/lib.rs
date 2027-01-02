@@ -396,6 +396,8 @@ pub struct Character {
     pub repair_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist_rewards_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_assist_rewards_enabled: Option<bool>,
 }
 fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -3065,6 +3067,9 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
+        if self.firearm_assists.vehicle_rules().is_some() {
+            capabilities.push("vehicle_assist_rewards_v1".into());
+        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }
@@ -3266,6 +3271,11 @@ impl<W: Write> Engine<W> {
                     && dialect.is_none()
                 {
                     return Err("interdiction_requires_protocol_1793");
+                }
+                if self.firearm_assists.enabled()
+                    && self.firearm_assists.vehicle_rules().is_some() != dialect.is_some()
+                {
+                    return Err("firearm_assist_rules_protocol_mismatch");
                 }
                 if self.map_border.is_some() && dialect.is_none() {
                     return Err("map_border_requires_protocol_1793");

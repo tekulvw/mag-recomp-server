@@ -1861,7 +1861,11 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "firearm assists require the retail application profile",
                 ));
             }
-            mag_gameplay::firearm_assists::Rules::load(path)
+            let rules = mag_gameplay::firearm_assists::Rules::load(path)?;
+            if rules.v212.is_some() != mag_gameplay::protocol_v212::OptIn::from_env().is_ok() {
+                return Err(io::Error::other("--firearm-assist-rules protocol mismatch: use schema 2 with MAG_GAMEPLAY_PROTOCOL_1793=1 and schema 1 otherwise"));
+            }
+            Ok(rules)
         })
         .transpose()?;
     let incapacitation_rules = incapacitation_rules_path

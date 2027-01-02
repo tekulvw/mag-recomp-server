@@ -15,6 +15,7 @@ pub(super) enum Statistic {
         slot: u16,
         allocation: u64,
         value: i32,
+        vehicles: [Option<i32>; 2],
     },
 }
 
@@ -36,12 +37,22 @@ impl Statistic {
                 row.totals
                     .encode(row.slot, profile, engine.firearm_assists.enabled())
             }
-            Self::Human { slot, value, .. } => protocol::StatUpdate {
+            Self::Human {
+                slot,
+                value,
+                vehicles,
+                ..
+            } => protocol::StatUpdate {
                 character_index: slot,
-                stats: vec![protocol::StatValue {
-                    stat: firearm_assists::STAT,
-                    value,
-                }],
+                stats: [
+                    firearm_assists::STAT,
+                    firearm_assists::VEHICLE_STAT,
+                    firearm_assists::TURRET_STAT,
+                ]
+                .into_iter()
+                .zip([Some(value), vehicles[0], vehicles[1]])
+                .filter_map(|(stat, value)| value.map(|value| protocol::StatValue { stat, value }))
+                .collect(),
             }
             .encode_with_profile(profile),
         }
@@ -107,6 +118,8 @@ impl<W: Write> Engine<W> {
         Some(Statistic::Human {
             slot,
             allocation: pending.allocation,
+            vehicles: [firearm_assists::VEHICLE_STAT, firearm_assists::TURRET_STAT]
+                .map(|stat| actor.reward_statistics.get(&stat).copied()),
             value: actor
                 .reward_statistics
                 .get(&firearm_assists::STAT)
@@ -192,6 +205,7 @@ mod tests {
     fn fixture() -> Engine<Vec<u8>> {
         let mut engine = crate::human_kill_reward_tests::fixture()
             .with_firearm_assist_rules(firearm_assists::Rules {
+                v212: None,
                 schema_version: 1,
                 application_id: 20231,
                 assist_timeout_ms: 37,
