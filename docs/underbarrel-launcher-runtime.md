@@ -111,6 +111,15 @@ space. An unchanged overlap cannot become a delayed armed impact. An unresolved
 normal retains the projectile without inventing a separation or damage event.
 A newly approaching contact after separation can detonate when armed.
 
+In protocol 1793 a Character can move into a round between world updates.
+A fresh overlap counts at the start of the sweep if its normal points
+against the incoming motion. This applies both to the static map capsule
+and to the Acquisition and Domination scene. Repeated contacts with the
+same body still need a clear sweep first. Substeps starting before arming
+exclude teammates from the body search so they cannot block a shot at
+the muzzle. Walls and vehicles still participate. This replacement rule
+leaves friendly blast damage and armed hits unchanged.
+
 This is a bounded replacement policy. Exact Havok friction, angular motion,
 material mixing and contact manifolds are outside its acceptance. The separate
 authored bounce damping fields are retained in the validated catalog and are

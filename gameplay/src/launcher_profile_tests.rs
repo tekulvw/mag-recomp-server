@@ -82,7 +82,7 @@ fn launcher_items(files: &World) -> Arc<crate::item_catalog::ItemCatalog> {
         "character_damage":{"armor_rating_reduction":0,"armor_prevention_reduction":0,"hit_location":0,"damage_type":10}}));
     Arc::new(
         crate::item_catalog::ItemCatalog::load_for_application(
-            &files.write("items.json", items),
+            files.write("items.json", items),
             &blast,
             20231,
         )

@@ -76,9 +76,10 @@ to f32. This preserves owned state and draw order, not the original per-thread
 PRNG sequence or bit-identical SIMD/Havok scheduling. The existing deterministic
 collision provider chooses earliest represented contacts. Current-root age/range
 checks win before that substep's sweep. Native initial contact timers are .1s
-and zero. Pre-arm contact conservatively retires without damage, bounce or
-unproved Dampen behavior. Existing Character/Ground/Helo/Hospital damage
-qualifiers and record-first terminal cleanup remain authoritative; authored
+and zero. On 1793, substeps starting before arming skip teammate bodies
+so a player at the muzzle cannot consume the shot. A pre-arm contact with
+another obstacle conservatively retires without damage or bounce. Existing
+Character/Ground/Helo/Hospital damage qualifiers and record-first terminal cleanup remain authoritative; authored
 objective damage alone does not enable an unqualified logical objective route.
 
 Native0x0229 is a separate seven-byte authenticated aim warning: opcode, big-endian

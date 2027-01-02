@@ -37,6 +37,7 @@ struct Slot {
 
 #[derive(Clone, Debug)]
 struct Flight {
+    v212: bool,
     source: LaunchSource,
     creation: ProjectileCreation,
     fingerprint: [u8; REQUEST_BYTES],
@@ -655,6 +656,7 @@ impl<W: Write> Engine<W> {
         }
         state.slots[usize::from(slot)] = Some(Box::new(Slot {
             flight: Flight {
+                v212: self.v212.is_some(),
                 source,
                 creation,
                 fingerprint,
@@ -793,24 +795,30 @@ impl Flight {
         now_ms: u64,
         associated_character: Option<TargetKey>,
         target_anchor: Option<[f64; 3]>,
-        mut query: impl FnMut(CapsuleSweep) -> Result<Option<OwnedContact>, &'static str>,
+        mut query: impl FnMut(CapsuleSweep, Option<u8>) -> Result<Option<OwnedContact>, &'static str>,
     ) -> Result<Step, &'static str> {
         let spine = self.variant.spine();
+        // Filter before finding the nearest hit so a teammate at the
+        // muzzle cannot hide a wall in the same unarmed substep.
+        let ignore_team = |prearm: bool| (self.v212 && prearm).then_some(self.source.team);
         if let FlightMotion::Guided(motion) = &self.motion {
             use crate::guided_launcher_motion::{Advance as GuidedAdvance, Terminal as Reason};
             return Ok(
                 match motion.advance(
                     now_ms,
                     || target_anchor,
-                    |start, end, heading| {
-                        query(CapsuleSweep {
-                            start,
-                            end,
-                            radius: self.variant.radius(),
-                            associated_character,
-                            spine: [spine.map(|v| -0.5 * v), spine.map(|v| 0.5 * v)],
-                            rotation: rigid_rotation(heading_quaternion(heading))?,
-                        })
+                    |start, end, heading, prearm| {
+                        query(
+                            CapsuleSweep {
+                                start,
+                                end,
+                                radius: self.variant.radius(),
+                                associated_character,
+                                spine: [spine.map(|v| -0.5 * v), spine.map(|v| 0.5 * v)],
+                                rotation: rigid_rotation(heading_quaternion(heading))?,
+                            },
+                            ignore_team(prearm),
+                        )
                         .map(|hit| {
                             hit.map(|hit| Contact {
                                 fraction: hit.fraction,
@@ -841,19 +849,26 @@ impl Flight {
             );
         }
         if let FlightMotion::Ballistic(motion) = &self.motion {
-            let advance = motion.advance(now_ms, |start, end| {
-                query(CapsuleSweep {
-                    start,
-                    end,
-                    radius: self.variant.radius(),
-                    associated_character,
-                    spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
-                    rotation: self.rotation,
-                })
+            let advance = motion.advance(now_ms, |start, end, prearm| {
+                query(
+                    CapsuleSweep {
+                        start,
+                        end,
+                        radius: self.variant.radius(),
+                        associated_character,
+                        spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
+                        rotation: self.rotation,
+                    },
+                    ignore_team(prearm),
+                )
                 .map(|hit| {
                     hit.map(|obstacle| ballistic_projectile_motion::Contact {
                         fraction: obstacle.fraction,
                         normal: obstacle.normal,
+                        moving_body: self.v212
+                            && matches!(&obstacle.obstacle,
+                            projectile_scene::OwnedObstacleId::Dynamic { key, .. }
+                                if key.id >> 24 == 3),
                         key: obstacle.obstacle.clone(),
                         obstacle,
                     })
@@ -886,14 +901,17 @@ impl Flight {
             return Err("launcher_motion_kind_mismatch");
         };
         let advance = motion.advance(now_ms, |start, end, radius| {
-            query(CapsuleSweep {
-                start,
-                end,
-                radius,
-                associated_character,
-                spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
-                rotation: self.rotation,
-            })
+            query(
+                CapsuleSweep {
+                    start,
+                    end,
+                    radius,
+                    associated_character,
+                    spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
+                    rotation: self.rotation,
+                },
+                None,
+            )
             .map(|hit| {
                 hit.map(|obstacle| Contact {
                     fraction: obstacle.fraction,
@@ -1116,7 +1134,13 @@ impl<W: Write> Engine<W> {
                         .guided_target
                         .as_ref()
                         .and_then(|t| self.guided_anchor(t)),
-                    |query| scene.query(query, &mut budget),
+                    |query, ignore_team| {
+                        if flight.v212 && !matches!(flight.variant, Variant::Rocket(_)) {
+                            scene.query_launcher(query, ignore_team, &mut budget)
+                        } else {
+                            scene.query(query, &mut budget)
+                        }
+                    },
                 )
             })
             .collect())

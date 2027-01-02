@@ -30,6 +30,7 @@ const PHANTOM_VEHICLE_ROOT: &str = "wheel";
 /// One living on-foot Character as a vertical capsule from its feet.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Body {
+    team: u8,
     pub(super) target: Target,
     pub(super) feet: [f64; 3],
     /// Stance-dependent blast anchor height above the feet.
@@ -146,6 +147,7 @@ impl<W: Write> Engine<W> {
             };
             let p = sample.position;
             bodies.push(Body {
+                team: actor.team(),
                 target: Target {
                     character_id: 0x0380_0000 | u32::from(actor.reservation.player),
                     generation,
@@ -166,6 +168,7 @@ impl<W: Write> Engine<W> {
                     continue;
                 };
                 bodies.push(Body {
+                    team: bot.target.squad.team(),
                     target: Target {
                         character_id: 0x0380_0000 | u32::from(id),
                         generation: runtime.generation,
@@ -203,12 +206,13 @@ impl<W: Write> Engine<W> {
                     .guided_target
                     .as_ref()
                     .and_then(|target| self.guided_anchor(target));
-                flight.step(now_ms, None, anchor, |sweep| {
+                flight.step(now_ms, None, anchor, |sweep, ignore_team| {
                     let hit = static_contact(
                         world,
                         &bodies,
                         sweep,
                         flight.variant.is_underbarrel(),
+                        ignore_team,
                         &mut budget,
                     )?;
                     let Some((snapshot, row)) = &vehicles else {
@@ -290,6 +294,7 @@ pub(super) fn static_contact(
     bodies: &[Body],
     sweep: CapsuleSweep,
     ballistic: bool,
+    ignore_team: Option<u8>,
     budget: &mut usize,
 ) -> Result<Option<OwnedContact>, &'static str> {
     let delta = sub(sweep.end, sweep.start);
@@ -331,6 +336,9 @@ pub(super) fn static_contact(
     });
     let reach = sweep.radius + body_radius();
     for body in bodies {
+        if ignore_team == Some(body.team) {
+            continue;
+        }
         let Some(fraction) = first_contact(sweep.start, delta, body.core(), reach) else {
             continue;
         };
@@ -480,6 +488,26 @@ pub(super) fn static_blast(
 /// the segment `core`. The distance is convex in `t`, so the minimum is found
 /// first and the earliest crossing is then bisected before it.
 fn first_contact(start: [f64; 3], delta: [f64; 3], core: [[f64; 3]; 2], reach: f64) -> Option<f64> {
+    // The expanded segment box encloses the capsule. Keep a rounding
+    // margin so an endpoint or tangent still reaches the exact search.
+    let margin = reach + 1e-8;
+    for i in [0, 2, 1] {
+        let end = start[i] + delta[i];
+        if start[i].max(end) < core[0][i].min(core[1][i]) - margin
+            || start[i].min(end) > core[0][i].max(core[1][i]) + margin
+        {
+            return None;
+        }
+    }
+    search_contact(start, delta, core, reach)
+}
+
+fn search_contact(
+    start: [f64; 3],
+    delta: [f64; 3],
+    core: [[f64; 3]; 2],
+    reach: f64,
+) -> Option<f64> {
     let distance = |t: f64| {
         let point: [f64; 3] = std::array::from_fn(|axis| delta[axis].mul_add(t, start[axis]));
         norm(segment_offset(point, core))

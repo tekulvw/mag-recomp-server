@@ -244,6 +244,7 @@ fn splash_stops_at_the_outer_radius_and_behind_static_geometry() {
     let world = arena("synthetic_arena", Some(140.));
     let blast = super::Variant::Rocket(variant(0)).blast();
     let body = |feet: [f64; 3], id: u32| Body {
+        team: 1,
         target: Target {
             character_id: 0x0380_0000 | id,
             generation: 1,
@@ -852,14 +853,258 @@ fn underbarrel_hits_a_back_facing_wall_at_the_leading_radius() {
         rotation: rigid_rotation([0., 0., 0., 1.]).unwrap(),
     };
     let mut budget = QUERY_BUDGET;
-    let hit = static_contact(&world, &[], sweep, true, &mut budget)
+    let hit = static_contact(&world, &[], sweep, true, None, &mut budget)
         .unwrap()
         .unwrap();
     assert!((hit.center[2] - 109.95).abs() < 1e-8);
     assert_eq!(hit.normal, Some([0., 0., -1.]));
     assert!(
-        static_contact(&world, &[], sweep, false, &mut budget)
+        static_contact(&world, &[], sweep, false, None, &mut budget)
             .unwrap()
             .is_none()
     );
+}
+
+fn depot_flight(engine: &mut Engine<Vec<u8>>, gear: u8) -> Flight {
+    depot_launchers(engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default(),
+    ));
+    fire_equipped(engine, LAUNCH, [0., 0., 0., 1.], 0, 1000, (gear, u32::MAX));
+    engine.active.as_mut().unwrap().infantry_rocket_state.slots[0]
+        .take()
+        .unwrap()
+        .flight
+}
+
+fn planned(engine: &Engine<Vec<u8>>, flight: &Flight, elapsed: u64) -> Step {
+    let now = elapsed + 1000;
+    engine
+        .plan_infantry_steps(
+            std::slice::from_ref(flight),
+            Duration::from_millis(now),
+            now,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn v212_launcher_running_victim_always_triggers_armed_contact() {
+    let mut engine = sabotage(0, None);
+    let initial = depot_flight(&mut engine, 17);
+    for speed in [0., 2., 4., 6.] {
+        for offset in 0..20 {
+            for phase in 1..=20 {
+                let mut flight = initial.clone();
+                let mut hit = false;
+                for ms in (phase..=600).step_by(50) {
+                    let z = 109. + offset as f32 * 0.1 - speed * ms as f32 / 1000.;
+                    place_victim(&mut engine, [100., 3., z], 400);
+                    match planned(&engine, &flight, ms) {
+                        Step::Move(motion) => flight.motion = motion,
+                        Step::Explode {
+                            contact:
+                                Some(OwnedContact {
+                                    obstacle: OwnedObstacleId::Dynamic { .. },
+                                    ..
+                                }),
+                            ..
+                        } => {
+                            hit = true;
+                            break;
+                        }
+                        _ => break,
+                    }
+                }
+                assert!(hit, "speed {speed}, offset {offset}, phase {phase}");
+            }
+        }
+    }
+}
+
+#[test]
+fn v212_launcher_unarmed_round_clears_teammate_at_muzzle_and_hits_wall() {
+    for z in [99.9, 100., 100.1, 100.7] {
+        let mut engine = sabotage(0, Some(109.));
+        engine.active.as_mut().unwrap().squad_catalog = Arc::clone(&victim(&engine).squad_catalog);
+        place_victim(&mut engine, [100., 3., z], 400);
+        let mut flight = depot_flight(&mut engine, 17);
+        for ms in (50..=350).step_by(50) {
+            let Step::Move(motion) = planned(&engine, &flight, ms) else {
+                panic!("early impact at {ms}")
+            };
+            flight.motion = motion;
+        }
+        assert!(
+            matches!(
+                planned(&engine, &flight, 450),
+                Step::Explode {
+                    contact: Some(OwnedContact {
+                        obstacle: OwnedObstacleId::Static { .. },
+                        ..
+                    }),
+                    ..
+                }
+            ),
+            "muzzle {z}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "local launcher timing probe"]
+fn v212_launcher_timing() {
+    for domination in [false, true] {
+        let mut engine = if domination {
+            super::super::tests::fixture()
+        } else {
+            sabotage(0, None)
+        };
+        let flight = depot_flight(&mut engine, 3);
+        // Force all other bodies through the bounds check, even during
+        // the first 50 ms when friendly muzzle contacts are excluded.
+        let enemy = engine
+            .peers
+            .values()
+            .find(|peer| peer.team() != flight.source.team)
+            .unwrap();
+        let squad = Arc::clone(&enemy.squad_catalog);
+        engine.peers.clear();
+        for i in 0..255 {
+            let mut peer = human_fixture().active.unwrap();
+            peer.squad_catalog = Arc::clone(&squad);
+            assert_ne!(peer.team(), flight.source.team);
+            peer.reservation.world = flight.source.world;
+            peer.reservation.player = i + 10;
+            peer.tracking.server_position(
+                replication::CharacterPosition {
+                    x: 25. + f32::from(i % 16) * 10.,
+                    y: 3.,
+                    z: 20. + f32::from(i / 16) * 10.,
+                },
+                player_tracking::PositionOrigin::ServerSpawn,
+                1000,
+            );
+            engine.peers.insert(format!("synthetic-{i}"), peer);
+        }
+        if !domination {
+            assert_eq!(engine.static_rocket_bodies(flight.source.world).len(), 256);
+        }
+        let flights = vec![flight; 16];
+        let mut times = Vec::new();
+        for _ in 0..21 {
+            let start = std::time::Instant::now();
+            let steps = engine
+                .plan_infantry_steps(&flights, Duration::from_millis(1050), 1050)
+                .unwrap();
+            times.push(start.elapsed());
+            for step in steps {
+                assert!(matches!(step.unwrap(), Step::Move(_)));
+            }
+        }
+        times.sort();
+        eprintln!(
+            "domination={domination} 16 flights x 256 characters x 50ms: median {:?}, min {:?}",
+            times[10], times[0]
+        );
+    }
+}
+
+#[test]
+fn v212_launcher_scene_overlap_is_an_armed_impact() {
+    let mut engine = super::super::tests::fixture();
+    let mut flight = depot_flight(&mut engine, 17);
+    let Step::Move(motion) = planned(&engine, &flight, 300) else {
+        panic!("free flight")
+    };
+    flight.motion = motion;
+    let [x, y, z] = flight.motion.position().map(|v| v as f32);
+    engine
+        .peers
+        .get_mut("synthetic-rocket-target")
+        .unwrap()
+        .tracking
+        .server_position(
+            replication::CharacterPosition {
+                x,
+                y: y - 1.,
+                z: z + 0.2,
+            },
+            player_tracking::PositionOrigin::ServerSpawn,
+            1300,
+        );
+    assert!(matches!(
+        planned(&engine, &flight, 350),
+        Step::Explode {
+            contact: Some(OwnedContact {
+                obstacle: OwnedObstacleId::Dynamic { .. },
+                fraction: 0.,
+                ..
+            }),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn bounded_launcher_search_preserves_exact_contact_times() {
+    let mut seed = 0x5399_41ac_u32;
+    let mut sample = || {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        f64::from(seed) / f64::from(u32::MAX) - 0.5
+    };
+    let mut hits = 0;
+    for i in 0..10_000 {
+        let start = std::array::from_fn(|_| sample() * 10_000.);
+        let delta: [f64; 3] = std::array::from_fn(|_| sample() * 6.);
+        let reach = 0.4 + sample() * 0.4;
+        let t = sample() + 0.5;
+        let spread = if i % 2 == 0 { 1. } else { 100. };
+        let a: [f64; 3] =
+            std::array::from_fn(|k| delta[k].mul_add(t, start[k]) + sample() * spread);
+        let core = [a, [a[0], a[1] + (sample() + 0.5) * 2., a[2]]];
+        let expected = search_contact(start, delta, core, reach);
+        hits += usize::from(expected.is_some());
+        assert_eq!(
+            first_contact(start, delta, core, reach),
+            expected,
+            "case {i}"
+        );
+    }
+    assert!((1000..5000).contains(&hits));
+}
+
+#[test]
+fn v212_launcher_teammate_at_muzzle_does_not_block_a_catch_up_step() {
+    for domination in [false, true] {
+        for gear in [17, 3] {
+            let mut engine = if domination {
+                super::super::tests::fixture()
+            } else {
+                sabotage(0, None)
+            };
+            let flight = depot_flight(&mut engine, gear);
+            let actor = engine.active.as_ref().unwrap();
+            let peer = engine.peers.values_mut().next().unwrap();
+            peer.squad_catalog = Arc::clone(&actor.squad_catalog);
+            assert_eq!(peer.team(), flight.source.team);
+            peer.tracking.server_position(
+                replication::CharacterPosition {
+                    x: 100.,
+                    y: 3.,
+                    z: 100.1,
+                },
+                player_tracking::PositionOrigin::ServerSpawn,
+                1000,
+            );
+            let Step::Move(motion) = planned(&engine, &flight, 250) else {
+                panic!("muzzle contact")
+            };
+            assert!(motion.position()[2] > 105.);
+        }
+    }
 }

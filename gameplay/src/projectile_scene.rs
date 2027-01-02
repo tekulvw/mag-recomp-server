@@ -65,6 +65,12 @@ fn discovery_error(error: &'static str) -> &'static str {
     }
 }
 
+enum Source<'a> {
+    Ordinary,
+    Hospital(&'a str),
+    Launcher { ignore_team: Option<u8> },
+}
+
 pub(crate) struct Scene<'a> {
     static_world: &'a CollisionWorld,
     overlays: &'a SequenceCollisionState,
@@ -113,7 +119,16 @@ impl<'a> Scene<'a> {
         query: impl Into<Sweep>,
         budget: &mut usize,
     ) -> Result<Option<OwnedContact>, &'static str> {
-        self.query_except(None, query.into(), budget)
+        self.query_except(Source::Ordinary, query.into(), budget)
+    }
+
+    pub(crate) fn query_launcher(
+        &self,
+        query: projectile_contact::CapsuleSweep,
+        ignore_team: Option<u8>,
+        budget: &mut usize,
+    ) -> Result<Option<OwnedContact>, &'static str> {
+        self.query_except(Source::Launcher { ignore_team }, query.into(), budget)
     }
 
     /// Contact of a projectile fired by hospital `hospital`'s own gun. The
@@ -126,12 +141,16 @@ impl<'a> Scene<'a> {
         query: impl Into<Sweep>,
         budget: &mut usize,
     ) -> Result<Option<OwnedContact>, &'static str> {
-        self.query_except(Some(&format!("hospital-{hospital}")), query.into(), budget)
+        self.query_except(
+            Source::Hospital(&format!("hospital-{hospital}")),
+            query.into(),
+            budget,
+        )
     }
 
     fn query_except(
         &self,
-        ignored_placement: Option<&str>,
+        source: Source<'_>,
         query: Sweep,
         budget: &mut usize,
     ) -> Result<Option<OwnedContact>, &'static str> {
@@ -153,7 +172,7 @@ impl<'a> Scene<'a> {
             .map_err(discovery_error)?;
         let surfaces = self.overlays.projectile_surfaces(budget)?;
         for (placement, surface) in &surfaces {
-            if ignored_placement == Some(placement.as_str()) {
+            if matches!(source, Source::Hospital(id) if id == placement.as_str()) {
                 continue;
             }
             triangles.extend(
@@ -167,6 +186,15 @@ impl<'a> Scene<'a> {
             *budget = budget
                 .checked_sub(1)
                 .ok_or("projectile_contact_work_limit")?;
+            // The discovery sphere includes both rotated spine endpoints.
+            // Exclude distant characters before building the convex list.
+            if let Source::Launcher { ignore_team } = source
+                && body.target.kind == TargetKind::Character
+                && (ignore_team == Some(body.target.team)
+                    || !body.sweep_is_near(sweep.start, sweep.end, sweep.radius))
+            {
+                continue;
+            }
             if body.target.kind == TargetKind::GroundVehicle
                 && self.bindings.ground_phantom(&body.root)
             {
@@ -310,6 +338,43 @@ mod tests {
             radius: 0.1,
             associated_character,
         }
+    }
+
+    #[test]
+    fn launcher_scene_bounds_preserve_full_search_results() {
+        let world = static_world(true);
+        let bindings = bindings(&world);
+        let snapshot = snapshot();
+        let overlays = SequenceCollisionState::default();
+        let mut filters = [0; 32];
+        filters[23] = (1 << 0) | (1 << 9) | (1 << 21) | (1 << 22);
+        let mut scene = Scene::new(&world, &overlays, &snapshot, &bindings, filters);
+        scene.dynamic_verified = true;
+        let mut seed = 7_u32;
+        let mut draw = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            f64::from(seed) / f64::from(u32::MAX) - 0.5
+        };
+        let mut body_hits = 0;
+        for _ in 0..1000 {
+            let query = CapsuleSweep {
+                start: [-1., 0.5 + draw() * 4., draw() * 3.],
+                end: [2. + draw() * 3., 0.5 + draw() * 4., draw() * 3.],
+                spine: [[0., 0., -0.25], [0., 0., 0.25]],
+                rotation: Pose::at([0.; 3]).rotation,
+                radius: 0.1,
+                associated_character: None,
+            };
+            let expected = scene.query(query, &mut 10000).unwrap();
+            body_hits += usize::from(
+                matches!(&expected,Some(hit) if matches!(&hit.obstacle, OwnedObstacleId::Dynamic{root,..} if root=="capsule")),
+            );
+            assert_eq!(
+                scene.query_launcher(query, None, &mut 10000).unwrap(),
+                expected
+            );
+        }
+        assert!((50..950).contains(&body_hits));
     }
 
     #[test]

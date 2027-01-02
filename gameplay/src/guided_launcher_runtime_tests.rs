@@ -457,7 +457,11 @@ fn guided_steering_loss_preserves_flight_warning_and_aim_cannot_retarget_it() {
         panic!()
     };
     let crate::guided_launcher_motion::Advance::Flying(lost) = motion
-        .advance(1100, || None, |_, _, _| Ok(None::<Contact<OwnedContact>>))
+        .advance(
+            1100,
+            || None,
+            |_, _, _, _| Ok(None::<Contact<OwnedContact>>),
+        )
         .unwrap()
     else {
         panic!()
@@ -560,7 +564,7 @@ fn guided_capsule_and_snapshot_rotation_use_current_heading() {
         .flight
         .clone();
     let step = flight
-        .step(1100, None, Some([20., 2.5, 30.]), |shape| {
+        .step(1100, None, Some([20., 2.5, 30.]), |shape, _| {
             let forward = [
                 shape.rotation[0][2],
                 shape.rotation[1][2],

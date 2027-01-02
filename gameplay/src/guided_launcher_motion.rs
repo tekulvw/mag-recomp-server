@@ -266,6 +266,7 @@ impl Motion {
             Point,
             Point,
             Point,
+            bool,
         )
             -> Result<Option<crate::projectile_motion::Contact<T>>, &'static str>,
     ) -> Result<Advance<T>, &'static str> {
@@ -343,7 +344,12 @@ impl Motion {
             if !destination.into_iter().all(f64::is_finite) {
                 return Err("guided_motion_position_overflow");
             }
-            if let Some(hit) = query(next.position, destination, next.heading)? {
+            if let Some(hit) = query(
+                next.position,
+                destination,
+                next.heading,
+                next.advanced - next.launched < next.armed_ms,
+            )? {
                 if !(0. ..=1.).contains(&hit.fraction) {
                     return Err("invalid_guided_contact_fraction");
                 }
@@ -477,7 +483,7 @@ mod boundary_tests {
             .advance(
                 10,
                 || None,
-                |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
+                |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
             )
             .unwrap()
         else {
@@ -489,7 +495,7 @@ mod boundary_tests {
             .advance(
                 20,
                 || Some([1., 0., 10.]),
-                |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
+                |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
             )
             .unwrap()
         else {
@@ -520,7 +526,7 @@ mod boundary_tests {
             .advance(
                 10_000,
                 || None,
-                |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
+                |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>),
             )
             .unwrap()
         else {
@@ -530,7 +536,7 @@ mod boundary_tests {
             at.advance(
                 10_001,
                 || None,
-                |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
+                |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
             )
             .unwrap(),
             Advance::Terminal {
@@ -545,7 +551,7 @@ mod boundary_tests {
                 .advance(
                     1,
                     || None,
-                    |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
+                    |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
                 )
                 .unwrap(),
             Advance::Flying(_)
@@ -556,7 +562,7 @@ mod boundary_tests {
                 .advance(
                     1,
                     || None,
-                    |_, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
+                    |_, _, _, _| Ok(None::<crate::projectile_motion::Contact<()>>)
                 )
                 .unwrap(),
             Advance::Terminal {
@@ -571,7 +577,7 @@ mod boundary_tests {
                 .advance(
                     time,
                     || None,
-                    |_, _, _| {
+                    |_, _, _, _| {
                         Ok(Some(crate::projectile_motion::Contact {
                             fraction: 1.,
                             obstacle: (),

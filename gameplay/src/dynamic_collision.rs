@@ -407,15 +407,20 @@ impl Body {
     /// Whether the line from `start` to `end` meets the box around the body:
     /// if not, it does not meet the body.
     pub(crate) fn ray_is_near(&self, start: [f64; 3], end: [f64; 3]) -> bool {
-        // Rounding must not hide a body that is just touched.
-        const MARGIN_M: f64 = 0.01;
+        self.sweep_is_near(start, end, 0.)
+    }
+
+    /// Expand the local box by a swept sphere's radius before testing
+    /// the centre line. Rounding must not hide a body just touched.
+    pub(crate) fn sweep_is_near(&self, start: [f64; 3], end: [f64; 3], radius: f64) -> bool {
+        let margin = radius + 0.01;
         let own = |point| {
             let from_center = geometry::sub(point, self.pose.translation);
             geometry::local_direction(self.pose, from_center)
         };
         let around = Bounds {
-            min: self.bounds.min.map(|v| v - MARGIN_M),
-            max: self.bounds.max.map(|v| v + MARGIN_M),
+            min: self.bounds.min.map(|v| v - margin),
+            max: self.bounds.max.map(|v| v + margin),
         };
         crate::bot_firearms::intersects(own(start), own(end), around)
     }
