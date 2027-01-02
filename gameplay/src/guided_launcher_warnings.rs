@@ -148,6 +148,42 @@ impl Candidate {
     }
 }
 impl<W: Write> Engine<W> {
+    pub(crate) fn depot_locks(&self) -> bool {
+        self.v212.is_some()
+            && self
+                .guided_launchers
+                .as_ref()
+                .is_some_and(|rules| rules.is_v212())
+    }
+
+    /// Both reports and shots must resolve to an enemy vehicle. Occupancy
+    /// never owns the lock: swapping gunners leaves the same target.
+    pub(crate) fn guided_enemy(&self, actor: &Active, packed: u32) -> Result<Target, &'static str> {
+        let target = self.guided_target(actor.reservation.world, packed)?;
+        if self.depot_locks() {
+            let team = match target.family {
+                1 => self
+                    .ground_vehicles
+                    .as_ref()
+                    .and_then(|c| c.vehicle(target.index))
+                    .map(|v| v.team),
+                // Domination carriers belong to the attacking squads.
+                2 => Some(0),
+                13 => self
+                    .bunker_world
+                    .as_ref()
+                    .and_then(|w| w.hospital(target.index))
+                    .map(|b| b.team),
+                _ => None,
+            }
+            .ok_or("guided_target_team_unavailable")?;
+            if team == actor.team() || team == u8::MAX {
+                return Err("guided_target_not_enemy");
+            }
+        }
+        Ok(target)
+    }
+
     pub(crate) fn guided_target(&self, world: u32, packed: u32) -> Result<Target, &'static str> {
         let first = self
             .active
@@ -179,6 +215,7 @@ impl<W: Write> Engine<W> {
             .as_ref()
             .and_then(|s| s.source_sha256())
             .ok_or("guided_target_source_required")?;
+        let depot = self.depot_locks();
         let (generation, source) = match family {
             1 => {
                 let v = self
@@ -186,6 +223,13 @@ impl<W: Write> Engine<W> {
                     .as_ref()
                     .and_then(|r| r.get(index))
                     .ok_or("guided_target_unavailable")?;
+                if depot
+                    && (self.v212_ground_hidden(index)
+                        || !self.ground_vehicle_is_operational(index)
+                        || v.is_dying())
+                {
+                    return Err("guided_ground_unavailable");
+                }
                 (
                     v.key.generation,
                     format!("{spawn}:ground:{}:{}", v.vehicle_type_token, v.faction),
@@ -198,6 +242,13 @@ impl<W: Write> Engine<W> {
                     .and_then(|w| w.state.helo.as_ref())
                     .and_then(|f| f.carriers.iter().find(|c| c.source.object_index == index))
                     .ok_or("guided_target_unavailable")?;
+                if depot
+                    && (self.v212_helo_hidden()
+                        || c.current_pose.is_none()
+                        || !c.damage.accepts_damage(c.published_state))
+                {
+                    return Err("guided_helo_unavailable");
+                }
                 (
                     0,
                     format!(
@@ -212,8 +263,11 @@ impl<W: Write> Engine<W> {
                     .as_ref()
                     .and_then(|w| w.hospital(index))
                     .ok_or("guided_target_unavailable")?;
+                if depot && (self.v212_mount_hidden(true) || !b.turret_operational || b.critical) {
+                    return Err("guided_emplacement_unavailable");
+                }
                 (
-                    0,
+                    if depot { b.turret_generation } else { 0 },
                     format!("{spawn}:hospital:{}:{}", b.spawn_index, b.properties_source),
                 )
             }
@@ -366,15 +420,23 @@ impl<W: Write> Engine<W> {
             }
             if let Some(before) = before {
                 for target in before.keys().filter(|t| !values.contains_key(*t)) {
+                    // A wreck still exists on the client. Clear its byte
+                    // even though it no longer qualifies as a new lock.
+                    let clear_wreck = self.depot_locks()
+                        && !values.keys().any(|t| {
+                            (t.world, t.family, t.index)
+                                == (target.world, target.family, target.index)
+                        });
                     if known(target)
-                        && self
-                            .guided_target(
-                                target.world,
-                                (u32::from(target.family) << 24) | u32::from(target.index),
-                            )
-                            .ok()
-                            .as_ref()
-                            == Some(target)
+                        && (clear_wreck
+                            || self
+                                .guided_target(
+                                    target.world,
+                                    (u32::from(target.family) << 24) | u32::from(target.index),
+                                )
+                                .ok()
+                                .as_ref()
+                                == Some(target))
                     {
                         rows.push((target.family, target.index, 0));
                     }
@@ -463,7 +525,7 @@ impl<W: Write> Engine<W> {
         }
         let owner = Owner::capture(actor, self.round_number)
             .ok_or("rocket_lock_requires_current_living_owner")?;
-        let target = self.guided_target(actor.reservation.world, report.target)?;
+        let target = self.guided_enemy(actor, report.target)?;
         self.prepare_guided_warnings(Some((owner, target, report.state)), None, &[], now)
     }
 }

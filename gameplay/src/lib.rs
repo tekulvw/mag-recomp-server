@@ -240,6 +240,7 @@ mod ground_exits;
 mod ground_seats;
 mod ground_turrets;
 pub mod ground_vehicles;
+mod guided_emplacements;
 pub mod guided_launcher_motion;
 mod guided_launcher_warnings;
 pub mod guided_launchers;
@@ -2409,7 +2410,16 @@ impl<W: Write> Engine<W> {
                 Err(code) => return Err(Box::new(Response::error(request_id.clone(), code))),
             }
         }
-        match dialect.inbound(&bytes) {
+        let guided = matches!(wire, 0x0222 | 0x023d)
+            && self.depot_locks()
+            && (wire == 0x023d
+                || self
+                    .reservation_actor(reservation_id)
+                    .zip(self.guided_launchers.as_deref())
+                    .is_some_and(|(actor, catalog)| {
+                        guided_launchers::equipped(actor, catalog).is_some()
+                    }));
+        match dialect.inbound_with_guidance(&bytes, guided) {
             Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
                 // NAKs and correction acknowledgements name 2.12 sequences.
                 if let Some(map) = self.v212_sequences.get(reservation_id.as_str())

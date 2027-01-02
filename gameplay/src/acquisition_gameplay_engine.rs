@@ -34,6 +34,7 @@ pub struct Setup {
     pub ground_damage: Option<acquisition_ground_damage::Policy>,
     pub frag_character_blast: bool,
     pub(crate) human_static_resupply: Option<Arc<human_static_resupply::Catalog>>,
+    pub(crate) guided_emplacements: Option<Arc<crate::guided_emplacements::Assets>>,
     pub(crate) projectile_contacts:
         Option<Arc<crate::domination_projectile_collision::ContactBindings>>,
     pub(crate) frag_ground_areas: Option<Arc<acquisition_frag_ground::Catalog>>,
@@ -879,6 +880,11 @@ impl<W: Write> Engine<W> {
             let mut audit = std::mem::take(&mut capture_audit);
             let mut messages = Vec::new();
             let mut delivery_rewards = BTreeMap::new();
+            if engine.guided_emplacements().is_some() {
+                let (rows,output)=engine.stage_guided_turret_wrecks(&mut hospitals,&mut hospital_packets,native,now)?;
+                audit.extend(rows);
+                messages.extend(output);
+            }
             let (rows, output) = engine.stage_acquisition_vehicle_waves(&mut runtime, &mut ground, now, native, &mut ground_changes)?;
             audit.extend(rows);
             messages.extend(output);

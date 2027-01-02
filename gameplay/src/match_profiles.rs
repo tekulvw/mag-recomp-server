@@ -965,7 +965,8 @@ impl Registry {
                 let runtime = acquisition_ground_runtime::Runtime::from_catalog(ground)
                     .map_err(io::Error::other)?;
                 let config = acquisition_gameplay_config::Configuration::load(path)?;
-                let setup = config.build(&spawns, catalog, &runtime)?;
+                let setup =
+                    config.build_with_bunkers(&spawns, catalog, &runtime, bunkers.as_ref())?;
                 setup
                     .validate_projectile_contact_static(Some(world))
                     .map_err(io::Error::other)?;

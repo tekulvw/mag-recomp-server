@@ -186,30 +186,36 @@ impl<W: Write> Engine<W> {
                 .push(json!({"skipped":"blast_filter_row_excludes_hospital_layer"}));
             return Ok(candidate);
         }
-        let state = &self
-            .domination_gameplay
-            .as_ref()
-            .ok_or("domination_hospital_blast_world_required")?
-            .state;
-        let rules = state
-            .hospital_blast_areas
-            .as_deref()
-            .ok_or("domination_hospital_blast_areas_required")?;
+        let (rules, assets, guided_field) = if let Some(world) = &self.domination_gameplay {
+            let state = &world.state;
+            (
+                state
+                    .hospital_blast_areas
+                    .as_deref()
+                    .ok_or("domination_hospital_blast_areas_required")?,
+                state
+                    .hospital_hulks
+                    .as_deref()
+                    .ok_or("domination_hospital_blast_requires_body_sources")?,
+                false,
+            )
+        } else {
+            let field = self
+                .guided_emplacements()
+                .ok_or("domination_hospital_blast_world_required")?;
+            (field.areas.as_ref(), field.bodies.as_ref(), true)
+        };
         let bunkers = self
             .bunker_world
             .as_ref()
             .ok_or("domination_hospital_blast_bunkers_required")?;
-        let targets: Vec<_> = bunkers.damageable_domination_hospitals().collect();
+        let targets: Vec<_> = bunkers.damageable_hospitals(guided_field).collect();
         if targets.is_empty() {
             candidate
                 .audit
                 .push(json!({"skipped":"no_damageable_hospitals"}));
             return Ok(candidate);
         }
-        let assets = state
-            .hospital_hulks
-            .as_deref()
-            .ok_or("domination_hospital_blast_requires_body_sources")?;
         let row = collision.filter_rows[6];
         let snapshot = match owner_view {
             Some(view) => self.owner_collision_snapshot(row, view)?,
@@ -238,7 +244,7 @@ impl<W: Write> Engine<W> {
                 let index = target.index;
                 if after
                     .as_ref()
-                    .is_some_and(|current| !current.hospital_damageable(index))
+                    .is_some_and(|current| !current.blast_damageable(index, guided_field))
                 {
                     continue;
                 }
@@ -316,6 +322,7 @@ impl<W: Write> Engine<W> {
                     .apply_classified_hospital_blast(
                         index,
                         HospitalBlastDose {
+                            guided_field,
                             damage: blast.damage,
                             radial_scale: scale,
                             source_team: credit.team,

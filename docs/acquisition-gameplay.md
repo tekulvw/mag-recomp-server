@@ -332,9 +332,10 @@ occupants die through the shared vehicle-occupant death rule, and a family-13
 update reaches every client that has the emplacement
 (`acquisition_hospital_cycle`). The FSP activation that follows a repair
 restores the body. No hulk or destruction blast is bound for Acquisition; the
-Structural objective's own sequence supplies the wreck. Direct hits on the
-emplacement do not damage it in Acquisition: the Structural objective's damage
-governs the bunker. Seat 0, the turret, is refused
+Structural objective's own sequence supplies the wreck. The Structural objective governs the bunker.
+On 1793 the optional [guided launcher inputs](guided-launcher-runtime.md#acquisition-damage-inputs)
+also allow a guided round to damage the gun and kill its gunner without
+disabling the forward spawn or killing passengers. Seat 0, the turret, is refused
 (`bunker_turret_authority_unavailable`) unless the profile binds hospital
 turrets, as described below.
 

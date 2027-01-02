@@ -497,8 +497,22 @@ impl<W: Write> Engine<W> {
             rotation[axis][2] * f64::from(speed) + f64::from(request.initial_velocity[axis])
         });
         let maximum_speed = velocity.into_iter().fold(0.0_f64, f64::hypot) * (1.0 + 1e-12);
+        let mut fallback = None;
         let target = if matches!(variant, Variant::Guided(_)) && request.target_id != u32::MAX {
-            Some(self.guided_target(actor.reservation.world, request.target_id)?)
+            match self.guided_enemy(actor, request.target_id) {
+                Ok(target) => Some(target),
+                Err(reason)
+                    if self.depot_locks()
+                        && !matches!(
+                            reason,
+                            "guided_target_world_mismatch" | "guided_target_world_unavailable"
+                        ) =>
+                {
+                    fallback = Some(reason);
+                    None
+                }
+                Err(reason) => return Err(reason),
+            }
         } else {
             None
         };
@@ -635,6 +649,9 @@ impl<W: Write> Engine<W> {
             "motion_authority":if variant.is_underbarrel() { "server_bounded_ballistic" } else if matches!(variant,Variant::Guided(_)){"server_guided_or_unlocked_dumb"}else { "server_straight" },
             "launch_target":request.target_id,
             "rounds_remaining":rounds.remaining()});
+        if let Some(reason) = fallback {
+            audit["guided_fallback"] = json!({"motion":"unguided","reason":reason});
+        }
         if before.remaining() == 0 {
             audit
                 .as_object_mut()
@@ -1105,22 +1122,39 @@ impl<W: Write> Engine<W> {
             })
             .ok_or("infantry_rocket_collision_required")?;
         let snapshot = self.dynamic_collision_snapshot(collision.filter_rows[6])?;
-        let scene = Scene::new(
-            self.collision_world
-                .as_ref()
-                .ok_or("infantry_rocket_static_world_required")?,
-            collision.sequences,
-            &snapshot,
-            self.projectile_contacts
-                .as_deref()
-                .ok_or("infantry_rocket_contact_bindings_required")?,
-            *collision.filter_rows,
-        )
-        .with_dynamic_catalog(self)?;
+        let make_scene = |overlays| {
+            Scene::new(
+                self.collision_world
+                    .as_ref()
+                    .ok_or("infantry_rocket_static_world_required")?,
+                overlays,
+                &snapshot,
+                self.projectile_contacts
+                    .as_deref()
+                    .ok_or("infantry_rocket_contact_bindings_required")?,
+                *collision.filter_rows,
+            )
+            .with_dynamic_catalog(self)
+        };
+        let scene = make_scene(collision.sequences)?;
+        let overlays = if flights
+            .iter()
+            .any(|f| matches!(f.variant, Variant::Guided(_)))
+        {
+            self.guided_hospital_scene(collision.sequences)?
+        } else {
+            None
+        };
+        let guided_scene = overlays.as_ref().map(make_scene).transpose()?;
         let mut budget = QueryLimits::default().max_support_points;
         Ok(flights
             .iter()
             .map(|flight| {
+                let scene = if matches!(flight.variant, Variant::Guided(_)) {
+                    guided_scene.as_ref().unwrap_or(&scene)
+                } else {
+                    &scene
+                };
                 let attacker = self.infantry_attacker(flight)?;
                 let associated = snapshot.bodies().iter().find_map(|body| {
                     (body.target.kind == TargetKind::Character
@@ -1495,12 +1529,29 @@ impl<W: Write> Engine<W> {
                 packet: ground.packet,
                 audit: ground.audit,
             });
+            let hospital = if matches!(flight.variant, Variant::Guided(_))
+                && let Some(overlays) = self.guided_hospital_scene(collision.sequences)?
+            {
+                Some(self.prepare_equipment_hospital_blast(
+                    &flight.source,
+                    position,
+                    vehicle_damage,
+                    blast,
+                    BlastCollision {
+                        sequences: &overlays,
+                        ..collision
+                    },
+                    now,
+                )?)
+            } else {
+                None
+            };
             Ok(Effects {
                 character,
                 native,
                 ground,
                 helo: None,
-                hospital: None,
+                hospital,
             })
         }
     }

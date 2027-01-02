@@ -108,6 +108,7 @@ pub(crate) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
                 vehicle_state: VehicleState::Operational,
                 turret_destruction_started: false,
                 turret_wrecked: false,
+                turret_generation: 0,
             },
         )]),
         vehicle_token: 1,

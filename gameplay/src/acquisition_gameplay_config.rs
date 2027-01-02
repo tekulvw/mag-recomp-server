@@ -60,6 +60,7 @@ pub struct Configuration {
     projectile_contacts: Option<PathBuf>,
     infantry_rockets: Option<PathBuf>,
     guided_launchers: Option<PathBuf>,
+    guided_emplacements: Option<crate::guided_emplacements::Files>,
     /// Retired: smoke rules come only from the worker's `--smoke-grenade-rules`.
     smoke_grenades: Option<serde::de::IgnoredAny>,
     gas_grenades: Option<PathBuf>,
@@ -255,6 +256,10 @@ impl Configuration {
             }
             *source = directory.join(&*source);
         }
+        if let Some(files) = &mut result.guided_emplacements {
+            crate::resources::resolve_manifest_path(directory, &mut files.hospital_hulks)?;
+            crate::resources::resolve_manifest_path(directory, &mut files.hospital_blast_areas)?;
+        }
         if let Some(source) = &mut result.guided_launchers {
             if source.as_os_str().is_empty() {
                 return Err(io::Error::other(
@@ -310,6 +315,16 @@ impl Configuration {
             .is_some_and(|path| path.as_os_str().is_empty())
         {
             return Err("empty_acquisition_hospital_rocket_source_path");
+        }
+        if self.guided_emplacements.is_some()
+            && (self.guided_launchers.is_none()
+                || self.hospital_turrets.is_none()
+                || self.projectile_contacts.is_none()
+                || [6, 23]
+                    .iter()
+                    .any(|&row| self.filter_rows[row] & (1 << 22) == 0))
+        {
+            return Err("guided_emplacements_require_launcher_turrets_and_contacts");
         }
         if self.hospital_rockets.is_some()
             && (self.hospital_turrets.is_none() || self.projectile_contacts.is_none())
@@ -533,6 +548,16 @@ impl Configuration {
         objective_catalog: &ObjectiveCatalog,
         ground: &Runtime,
     ) -> io::Result<Setup> {
+        self.build_with_bunkers(spawns, objective_catalog, ground, None)
+    }
+
+    pub(crate) fn build_with_bunkers(
+        &self,
+        spawns: &SpawnCatalog,
+        objective_catalog: &ObjectiveCatalog,
+        ground: &Runtime,
+        bunkers: Option<&crate::structures::BunkerWorld>,
+    ) -> io::Result<Setup> {
         let controller = Catalog::load(&self.controller_path, spawns)?;
         let mut setup = self
             .build_profile(controller, spawns, objective_catalog, ground)
@@ -555,7 +580,7 @@ impl Configuration {
             File::open(path)?
                 .take(512 * 1024 + 1)
                 .read_to_end(&mut raw)?;
-            let contacts =
+            let mut contacts =
                 crate::domination_projectile_collision::ContactBindings::from_acquisition_json(
                     &raw,
                 )
@@ -568,6 +593,15 @@ impl Configuration {
                     structural.projectile_sequence_assets(),
                 )
                 .map_err(io::Error::other)?;
+            if let Some(files) = &self.guided_emplacements {
+                let assets = files.load(
+                    spawns.map_name(),
+                    &objective_catalog.source().source_image_sha256,
+                    bunkers,
+                )?;
+                contacts.bind_guided_emplacements(assets.bodies.projectile_bindings());
+                setup.guided_emplacements = Some(std::sync::Arc::new(assets));
+            }
             setup.projectile_contacts = Some(std::sync::Arc::new(contacts));
         }
         if let Some(path) = &self.frag_ground_areas {
@@ -869,6 +903,7 @@ impl Configuration {
             frag_ground_areas: None,
             human_static_resupply: None,
             projectile_contacts: None,
+            guided_emplacements: None,
             vehicle_reinforcement_intervals_ms: self.vehicle_reinforcement_intervals_ms,
             structural: None,
         })

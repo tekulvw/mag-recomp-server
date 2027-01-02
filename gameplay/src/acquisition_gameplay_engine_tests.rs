@@ -416,6 +416,7 @@ fn acquisition_setup_fixture(
             frag_ground_areas: None,
             human_static_resupply: None,
             projectile_contacts: None,
+            guided_emplacements: None,
         },
     )
 }

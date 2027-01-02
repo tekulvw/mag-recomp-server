@@ -368,9 +368,8 @@ struct HospitalAccess {
     mount_radii: Vec<f32>,
     max_occupancy: u8,
     passenger_seats: u8,
-    /// Domination hospitals take direct vehicle damage and decay. An
-    /// Acquisition field hospital follows only its structural objective's
-    /// forward spawn, so direct hits never change its body.
+    /// General vehicle damage applies in Domination. Acquisition only
+    /// opts into the separate guided weapon dose for its turret.
     direct_damage: bool,
 }
 
@@ -381,6 +380,8 @@ pub struct IndexedHospital<'a> {
     pub faction: u8,
     pub(crate) properties_source: &'a str,
     pub(crate) turret_qualified: bool,
+    pub(crate) turret_generation: u32,
+    pub(crate) critical: bool,
     /// In action: spawns and passenger seats (also with a wrecked turret).
     pub operational: bool,
     /// The turret (gunner seat) is usable.
@@ -586,6 +587,7 @@ struct Bunker {
     /// (spawns and passenger seats) and goes out as Destroyed (f5 4) until a
     /// repair or its objective cycle restores it.
     turret_wrecked: bool,
+    turret_generation: u32,
 }
 
 impl Bunker {
@@ -598,9 +600,12 @@ impl Bunker {
         }
     }
     fn domination_damageable(&self) -> bool {
+        self.blast_damageable(false)
+    }
+    fn blast_damageable(&self, guided_field: bool) -> bool {
         self.hospital
             .as_ref()
-            .is_some_and(|access| access.direct_damage)
+            .is_some_and(|access| access.direct_damage || guided_field)
             && self.vehicle_state == VehicleState::Operational
             && !self.health.destroyed
             && self.health.conditions() & 4 == 0
@@ -745,6 +750,7 @@ pub(crate) struct HospitalDamagePatch {
 }
 
 pub(crate) struct HospitalBlastDose {
+    pub guided_field: bool,
     pub(crate) damage: item_catalog::TargetDamageParameters,
     pub(crate) radial_scale: f32,
     pub(crate) source_team: u8,
@@ -932,6 +938,7 @@ impl BunkerWorld {
                     hospital: None,
                     vehicle_state: VehicleState::Operational,
                     turret_wrecked: false,
+                    turret_generation: 0,
                     turret_destruction_started: false,
                 },
             );
@@ -1042,6 +1049,7 @@ impl BunkerWorld {
                     }),
                     vehicle_state: VehicleState::Operational,
                     turret_wrecked: false,
+                    turret_generation: 0,
                     turret_destruction_started: false,
                 },
             );
@@ -1162,26 +1170,35 @@ impl BunkerWorld {
             }))
     }
 
-    pub(crate) fn hospital_damageable(&self, index: u16) -> bool {
-        self.bunkers
-            .get(&index)
-            .is_some_and(Bunker::domination_damageable)
-    }
-
     pub(crate) fn hospitals(&self) -> impl Iterator<Item = IndexedHospital<'_>> {
         self.bunkers
             .keys()
             .filter_map(|&index| self.hospital(index))
     }
 
-    pub(crate) fn damageable_domination_hospitals(
+    pub(crate) fn damageable_hospitals(
         &self,
+        guided_field: bool,
     ) -> impl Iterator<Item = IndexedHospital<'_>> {
-        self.bunkers.iter().filter_map(|(&index, bunker)| {
+        self.bunkers.iter().filter_map(move |(&index, bunker)| {
             bunker
-                .domination_damageable()
+                .blast_damageable(guided_field)
                 .then(|| self.hospital(index))
                 .flatten()
+        })
+    }
+
+    pub(crate) fn blast_damageable(&self, index: u16, guided_field: bool) -> bool {
+        self.bunkers
+            .get(&index)
+            .is_some_and(|b| b.blast_damageable(guided_field))
+    }
+    pub(crate) fn needs_turret_update(&self) -> bool {
+        self.bunkers.values().any(|b| {
+            b.hospital.is_some()
+                && b.vehicle_state == VehicleState::Operational
+                && !b.turret_wrecked
+                && b.health.conditions() & 12 != 0
         })
     }
 
@@ -1196,7 +1213,7 @@ impl BunkerWorld {
             .get_mut(&index)
             .filter(|bunker| bunker.hospital.is_some())
             .ok_or("unknown_domination_hospital_blast_target")?;
-        if !bunker.domination_damageable() {
+        if !bunker.blast_damageable(dose.guided_field) {
             return Ok(None);
         }
         // A v1.0 area indexes only the v1.0 body table, a 2.12 area only the
@@ -1284,7 +1301,7 @@ impl BunkerWorld {
             if !bunker
                 .hospital
                 .as_ref()
-                .is_some_and(|access| access.direct_damage)
+                .is_some_and(|access| access.direct_damage || turret_only)
                 || bunker.vehicle_state != VehicleState::Operational
                 || bunker.turret_wrecked
             {
@@ -1301,6 +1318,7 @@ impl BunkerWorld {
                 bunker.damage.conditions = bunker.health.conditions();
             }
             if bunker.health.destroyed && turret_only {
+                bunker.turret_generation = bunker.turret_generation.wrapping_add(1);
                 bunker.turret_wrecked = true;
                 bunker.damage.health_quarter_points = bunker.health.wire_health();
                 bunker.damage.conditions = bunker.health.conditions();
@@ -1365,6 +1383,8 @@ impl BunkerWorld {
             faction: bunker.faction,
             properties_source: &bunker.profile.properties_source,
             turret_qualified: self.hospital_turrets.contains_key(&index),
+            turret_generation: bunker.turret_generation,
+            critical: bunker.health.conditions() & 4 != 0,
             operational: bunker.vehicle_state == VehicleState::Operational
                 && (!bunker.health.destroyed || bunker.turret_wrecked),
             turret_operational: bunker.vehicle_state == VehicleState::Operational
@@ -1408,6 +1428,9 @@ impl BunkerWorld {
         };
         let was_wrecked = std::mem::take(&mut bunker.turret_wrecked);
         let state_changed = bunker.vehicle_state != state || (enabled && was_wrecked);
+        if !enabled && state_changed {
+            bunker.turret_generation = bunker.turret_generation.wrapping_add(1);
+        }
         let destroys_turret = !enabled && !bunker.turret_destruction_started;
         let restores_turret = enabled && bunker.turret_destruction_started;
         if enabled {
@@ -2763,7 +2786,7 @@ mod domination_placement_tests {
         }
         assert!(WreckWire::parse(Some("operational-turret-f8:300")).is_err());
         // A wreck takes no more damage or bleed.
-        assert!(!world.hospital_damageable(11));
+        assert!(!world.blast_damageable(11, false));
         assert!(
             world
                 .advance_domination_hospital_damage_with(Duration::from_secs(9), true)

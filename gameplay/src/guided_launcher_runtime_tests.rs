@@ -633,3 +633,280 @@ fn guided_capsule_and_snapshot_rotation_use_current_heading() {
         assert!((value - expected).abs() < 0.01);
     }
 }
+
+fn turret_fixture(families: &str, friendly: bool) -> Engine<Vec<u8>> {
+    let mut e = fixture();
+    e.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some(families), None, Some("5=11"))
+            .unwrap(),
+    ));
+    e.guided_launchers = Some(Arc::new(crate::guided_launchers::Catalog::synthetic_v212(
+        synthetic_variants(),
+    )));
+    let hospital = e.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+    let team = hospital.team ^ u8::from(!friendly);
+    e.active.as_mut().unwrap().squad_catalog = Arc::new(
+        e.spawn_catalog
+            .as_ref()
+            .unwrap()
+            .for_squad(u16::from(team) * 16)
+            .unwrap(),
+    );
+    assert_eq!(e.active.as_ref().unwrap().team(), team);
+    e
+}
+
+fn inbound_1793(e: &mut Engine<Vec<u8>>, wire: &[u8]) -> Vec<u8> {
+    let actor = e.active.as_ref().unwrap();
+    let request = Request::Event {
+        v: BRIDGE_VERSION,
+        request_id: "synthetic-lock".into(),
+        reservation_id: actor.reservation.id.clone(),
+        world_id: actor.reservation.world,
+        player_id: actor.reservation.player,
+        transport: Transport::Udp,
+        direction: Direction::ClientToServer,
+        rt_type: 0x3d,
+        plugin_id: Some(1),
+        payload_hex: protocol::encode_hex(wire),
+    };
+    let Ok(Request::Event { payload_hex, .. }) =
+        e.v212_inbound(e.v212.unwrap(), request, Duration::from_millis(900), 1)
+    else {
+        panic!("event lost at bridge")
+    };
+    protocol::decode_hex(&payload_hex)
+}
+
+fn fire_1793(e: &mut Engine<Vec<u8>>, target: u32) -> Flight {
+    let mut w = wire(e, 0, target);
+    w[..2].copy_from_slice(&0x0222u16.to_be_bytes());
+    let bytes = inbound_1793(e, &w);
+    dispatch(e, &bytes, 1000).unwrap();
+    let slot = &e.active.as_ref().unwrap().infantry_rocket_state.slots[0];
+    assert!(slot.is_some(), "{}", String::from_utf8_lossy(&e.writer));
+    slot.as_ref().unwrap().flight.clone()
+}
+
+fn assert_emplacement_warning(e: &mut Engine<Vec<u8>>, expected: u64) {
+    use crate::protocol_v212::live_objects::{BitIn, V212_TYPE_BITS};
+    let observer = e.peers.values_mut().next().unwrap();
+    let wire = observer
+        .pending_shared
+        .iter()
+        .find(|wire| {
+            replication::ObjectUpdate::decode_with_profile(wire, e.wire_profile)
+                .is_ok_and(|u| u.header.object_type_mask == 1 << 13)
+        })
+        .unwrap();
+    let packet = e.v212.unwrap().outbound(wire);
+    observer.pending_shared.clear();
+    assert_eq!(packet.messages.len(), 1);
+    let mut reader = BitIn::new(&packet.messages[0]);
+    assert_eq!(reader.read(16).unwrap(), 8);
+    reader.read(64).unwrap();
+    reader.read(16).unwrap();
+    assert_eq!(reader.read(V212_TYPE_BITS).unwrap(), 1 << 14);
+    reader.read(32).unwrap();
+    assert_eq!(reader.read(17).unwrap(), (1 << 16) | 11);
+    assert_eq!(reader.read(15).unwrap(), 1);
+    assert_eq!(reader.read(8).unwrap(), expected);
+    assert_eq!(reader.read(2).unwrap(), 0);
+}
+
+#[test]
+fn guided_1793_emplacement_uses_same_mapped_parent_for_aim_and_launch() {
+    for flag in [0, 0x0080_0000] {
+        let mut e = turret_fixture("emplacement,turret", false);
+        let observer = e.peers.values_mut().next().unwrap();
+        observer.emplacement_creation = Some(vec![]);
+        observer.pending_shared.clear();
+        let id = 0x0e00_000b_u32 | flag;
+        let mut w = vec![2, 0x3d];
+        w.extend(id.to_be_bytes());
+        w.push(1);
+        let bytes = inbound_1793(&mut e, &w);
+        let report = crate::guided_launcher_warnings::LockReport::decode(&bytes).unwrap();
+        let warning = e
+            .plan_guided_lock(
+                e.active.as_ref().unwrap(),
+                report,
+                Duration::from_millis(900),
+            )
+            .unwrap();
+        e.commit_guided_warnings(warning);
+        assert_emplacement_warning(&mut e, 1);
+        let target = e.guided_target(1, report.target).unwrap();
+        assert_eq!((target.family, target.index), (13, 5));
+        let flight = fire_1793(&mut e, id);
+        assert_emplacement_warning(&mut e, 2);
+        assert_eq!(flight.guided_target.as_ref(), Some(&target));
+        let b = e.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+        assert_eq!(
+            e.guided_anchor(&target),
+            Some([
+                f64::from(b.position.x),
+                f64::from(b.position.y) + 1.,
+                f64::from(b.position.z)
+            ])
+        );
+        let spawn = b.spawn_index;
+        e.bunker_world
+            .as_mut()
+            .unwrap()
+            .apply_hospital_cycle(spawn, false, 0)
+            .unwrap();
+        assert_eq!(e.guided_anchor(&target), None);
+        e.tick_guided_warnings(Duration::from_millis(1100), 1)
+            .unwrap();
+        assert_emplacement_warning(&mut e, 0);
+        e.bunker_world
+            .as_mut()
+            .unwrap()
+            .apply_hospital_cycle(spawn, true, 0)
+            .unwrap();
+        assert_ne!(e.guided_target(1, report.target).unwrap(), target);
+    }
+}
+
+#[test]
+fn guided_1793_unrepresented_shots_use_dumb_with_reason_and_no_flight_warning() {
+    let mut unlocked = turret_fixture("emplacement,turret", false);
+    let dumb = fire_1793(&mut unlocked, u32::MAX);
+    assert!(!String::from_utf8_lossy(&unlocked.writer).contains("guided_fallback"));
+    for target in [
+        0x1580_000a,
+        0x1680_0002,
+        0x2100_0001,
+        0x2580_0001,
+        0x0780_0000,
+        0x0e80_000f,
+        0x0d00_0005,
+        0x0e80_0005,
+        0x0e91_000b,
+    ] {
+        let mut e = turret_fixture("emplacement,turret", false);
+        let f = fire_1793(&mut e, target);
+        assert!(f.guided_target.is_none(), "{target:x}");
+        assert_eq!(f.motion, dumb.motion);
+        let log = String::from_utf8_lossy(&e.writer);
+        assert!(log.contains("guided_fallback"), "{log}");
+    }
+}
+
+#[test]
+fn guided_1793_own_hidden_or_destroyed_guns_do_not_warn_or_steer() {
+    for (families, friendly, wreck) in [
+        ("emplacement,turret", true, false),
+        ("ground", false, false),
+        ("emplacement,turret", false, true),
+    ] {
+        let mut e = turret_fixture(families, friendly);
+        if wreck {
+            let world = e.bunker_world.as_mut().unwrap();
+            world
+                .apply_hospital_cycle(world.hospital(5).unwrap().spawn_index, false, 0)
+                .unwrap();
+        }
+        let report = crate::guided_launcher_warnings::LockReport {
+            target: 0x0d80_0005,
+            state: 2,
+        };
+        assert!(
+            e.plan_guided_lock(e.active.as_ref().unwrap(), report, Duration::ZERO)
+                .is_err()
+        );
+        assert!(fire_1793(&mut e, 0x0e80_000b).guided_target.is_none());
+    }
+}
+
+#[test]
+fn guided_1793_vehicle_dose_wrecks_only_acquisition_gun_and_kills_its_gunner() {
+    use crate::domination_structural_world::domination_hospital_blast::tests::install_hospital_fixture;
+    use crate::structures::domination_bunker_seat_tests::{fixture_for_mode, occupant_fixture};
+    let mut e = turret_fixture("emplacement,turret", false);
+    e.bunker_world = fixture_for_mode(1).bunker_world;
+    install_hospital_fixture(&mut e, true);
+    e.bunker_world
+        .as_mut()
+        .unwrap()
+        .damage_catalog_mut()
+        .truncate_body_rows(crate::vehicle_hit_areas::V212_ROWS);
+    let mut variants = synthetic_variants();
+    for v in &mut variants {
+        v.blast.vehicle_hp = 1300.;
+    }
+    e.guided_launchers = Some(Arc::new(crate::guided_launchers::Catalog::synthetic_v212(
+        variants,
+    )));
+    let f = fire_1793(&mut e, 0x0e80_000b);
+    assert!(f.guided_target.is_some());
+    let state = &mut e.domination_gameplay.as_mut().unwrap().state;
+    let assets = crate::guided_emplacements::Assets {
+        bodies: state.hospital_hulks.take().unwrap(),
+        areas: Arc::new(crate::hospital_blast_areas::Catalog::synthetic_v212()),
+    };
+    let mut acq = crate::acquisition_structural::connected_tests::fixture()
+        .acquisition_gameplay
+        .unwrap();
+    Arc::get_mut(&mut acq.setup).unwrap().guided_emplacements = Some(Arc::new(assets));
+    e.acquisition_gameplay = Some(acq);
+    let dom = e.domination_gameplay.take().unwrap();
+    let now = Duration::from_secs(2);
+    let collision = dom.frag_blast_collision();
+    let overlays = e
+        .guided_hospital_scene(collision.sequences)
+        .unwrap()
+        .unwrap();
+    let candidate = e
+        .prepare_equipment_hospital_blast(
+            &f.source,
+            [2.5, 2.5, 1.],
+            f.variant.vehicle_damage(),
+            f.variant.blast(),
+            BlastCollision {
+                sequences: &overlays,
+                ..collision
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(
+        candidate.audit[0]["health_after_quarter_points"], 0,
+        "{:?}",
+        candidate.audit
+    );
+    assert!(
+        e.bunker_world
+            .as_ref()
+            .unwrap()
+            .hospital(5)
+            .unwrap()
+            .turret_operational
+    );
+    candidate.patch.install(e.bunker_world.as_mut().unwrap());
+    let (mut seats, mut native) = occupant_fixture();
+    seats.bunker_world = e.bunker_world.take();
+    seats.v212 = e.v212;
+    let gunner = seats.peers.values_mut().next().unwrap();
+    gunner.mounted_bunker = Some(5);
+    gunner.mounted_seat = Some(0);
+    let mut hospitals = None;
+    let mut packets = Vec::new();
+    let (audit, _) = seats
+        .stage_guided_turret_wrecks(&mut hospitals, &mut packets, &mut native, now)
+        .unwrap();
+    assert!(!packets.is_empty());
+    let world = hospitals.unwrap();
+    let b = world.hospital(5).unwrap();
+    assert!(b.operational && !b.turret_operational);
+    assert!(seats.active.as_ref().unwrap().life.is_alive());
+    assert!(!seats.peers.values().next().unwrap().life.is_alive());
+    assert!(
+        audit
+            .iter()
+            .any(|row| row["op"] == "hospital_occupant_damage" && row["seat"] == 0)
+    );
+}

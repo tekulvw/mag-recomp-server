@@ -277,7 +277,11 @@ world only. The worker logs
   Resuscitate, FireGrenade, rocket lock and command ability bodies move back
   to v1.0 numbering, and a command ability's own number to the engine's; a handle to a Deployable, Turret or GroundDrone is
   refused, except that a Repair or Hit aimed at a Turret goes to its parent
-  vehicle (see the ground vehicles below). Two entity families past the
+  vehicle (see the ground vehicles below). The optional [guided launcher](guided-launcher-runtime.md#retail-212-turret-lock)
+  admits a gear-3 launch with an unrepresentable target as logged
+  unguided fire. The shooter still has to resolve. Both aim and launch use
+  the mapped family 14 parent for a defensive emplacement.
+  Two entity families past the
   replication types were renumbered too and move back the same way: spawn
   points (2.12 family 39, v1.0 35) and static supply providers (2.12 45,
   v1.0 42), so a Resupply target reaches the engine as `0x2A80_0000 | slot`.

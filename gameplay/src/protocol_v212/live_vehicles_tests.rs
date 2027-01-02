@@ -1559,7 +1559,10 @@ fn the_emplacement_index_map_stays_in_the_pool_and_never_doubles_an_index() {
 #[test]
 fn v212_ground_lock_warning_reaches_an_interdiction_observer() {
     use crate::{
-        escalation_engine_tests::{World, interdiction_ground::started},
+        escalation_engine_tests::{
+            World,
+            interdiction_ground::{SIDES, started},
+        },
         guided_launcher_warnings::LockReport,
         infantry_rocket_runtime::guided_tests::synthetic_variants,
         protocol_v212::live::Inbound,
@@ -1574,9 +1577,24 @@ fn v212_ground_lock_warning_reaches_an_interdiction_observer() {
     observer.ground_vehicle_batch = batches;
     observer.pending_shared.clear();
     let dialect = engine.v212.unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    let team = usize::from(actor.team());
+    let enemy = SIDES[1 - team].0;
+    assert!(matches!(
+        engine.plan_guided_lock(
+            actor,
+            LockReport {
+                target: 0x0180_0000 | u32::from(SIDES[team].0),
+                state: 1
+            },
+            std::time::Duration::ZERO
+        ),
+        Err("guided_target_not_enemy")
+    ));
     for state in [1, 2, 0] {
-        // The synthetic second APC is ground index 3.
-        let Inbound::Forward(bytes) = dialect.inbound(&[2, 0x3d, 1, 0x80, 0, 3, state]).unwrap()
+        let Inbound::Forward(bytes) = dialect
+            .inbound(&[2, 0x3d, 1, 0x80, 0, enemy as u8, state])
+            .unwrap()
         else {
             panic!("lock report dropped");
         };
@@ -1593,7 +1611,7 @@ fn v212_ground_lock_warning_reaches_an_interdiction_observer() {
         assert!(done.notes.is_empty(), "{:?}", done.notes);
         assert_eq!(done.messages.len(), 1);
         let (index, fields) = ground_fields(&done.messages[0]);
-        assert_eq!(index, 3);
+        assert_eq!(index, enemy);
         assert_eq!(fields[14], Some(u64::from(state)));
         assert_eq!(fields.iter().flatten().count(), 1);
     }
