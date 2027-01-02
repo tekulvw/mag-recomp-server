@@ -75,7 +75,7 @@ namespace Server.Medius
                 }
                 return result;
             }
-            catch (Exception error) { throw pg.Database.Translate(error, statistics: true); }
+            catch (Exception error) { throw pg.Database.TranslateFailure(error, statistics: true); }
         }
 
         static T ReadStatistics<T>(NpgsqlDataReader reader, string column) where T : class

@@ -119,7 +119,9 @@ namespace Server.Medius
         }
 
         /// <summary>Maps a driver or server failure onto the store's exception contract.</summary>
-        internal Exception Translate(Exception e, bool statistics = false)
+        internal Exception Translate(Exception e) => TranslateFailure(e, statistics: false);
+
+        internal Exception TranslateFailure(Exception e, bool statistics)
         {
             switch (e)
             {

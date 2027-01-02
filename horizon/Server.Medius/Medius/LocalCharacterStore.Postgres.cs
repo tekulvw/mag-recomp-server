@@ -112,7 +112,7 @@ namespace Server.Medius
                     foreach (var character in characters) Store.PrepareLoaded(character);
                     return characters;
                 }
-                catch (Exception e) { throw Database.Translate(e, statistics); }
+                catch (Exception e) { throw Database.TranslateFailure(e, statistics); }
             }
 
             public StoreSession Open(StoreScope scope) => new PostgresSession(this, scope);
