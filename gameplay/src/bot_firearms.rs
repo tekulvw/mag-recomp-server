@@ -772,14 +772,17 @@ impl<W: Write> Engine<W> {
             {
                 state.target = None;
             }
+            let recent = self.bot_perception.threat_view(id, now);
+            let aim = |actor: &Actor| screens.aim(from, actor.torso(), actor.life.id, recent);
             let mut blocked = None;
             let mut threat = bot_resupply::Threat::Deferred;
             if state.target.as_ref().is_some_and(|life| {
                 !actors.iter().any(|a| {
                     a.life == *life
                         && a.health > 0
-                        && policy.within_range(length(from, a.torso()), metadata.max_range)
-                        && !screens.blocks(from, a.torso())
+                        && aim(a).is_some_and(|p| {
+                            policy.within_range(length(from, p), metadata.max_range)
+                        })
                 })
             }) {
                 state.target = None;
@@ -797,7 +800,14 @@ impl<W: Write> Engine<W> {
                             && a.armor.is_some()
                             && policy.can_acquire(
                                 from,
-                                a.torso(),
+                                // Only the recent attacker may have a remembered
+                                // aim point. Keep smoke checks for other targets
+                                // inside the bounded candidate loop below.
+                                if recent.is_some_and(|t| t.damaged && t.enemy == Some(a.life.id)) {
+                                    aim(a).unwrap_or_else(|| a.torso())
+                                } else {
+                                    a.torso()
+                                },
                                 f64::from(self.bot_registry.bots[&id].yaw) * std::f64::consts::TAU
                                     / 1024.,
                                 metadata.max_range,
@@ -813,16 +823,16 @@ impl<W: Write> Engine<W> {
                 let mut selected = None;
                 let mut confirmed_quiet = true;
                 for candidate in candidates.into_iter().take(policy.max_candidates_per_bot) {
-                    if screens.blocks(from, candidate.torso()) {
+                    let Some(point) = aim(candidate) else {
                         blocked = Some("smoke_blocked");
                         continue;
-                    }
+                    };
                     match visible(
                         self.collision_world.as_ref(),
                         self.bot_sight_structures(),
                         &map,
                         from,
-                        candidate.torso(),
+                        point,
                         id,
                         candidate.life.id,
                         &actors,
@@ -898,9 +908,9 @@ impl<W: Write> Engine<W> {
                 .as_ref()
                 .and_then(|life| actors.iter().find(|a| a.life == *life && a.health > 0))
                 .cloned()
+                && let Some(to) = aim(&target)
             {
                 threat = bot_resupply::Threat::Enemy;
-                let to = target.torso();
                 let moving = !paused
                     && matches!(
                         self.bot_registry.bots[&id].target.runtime.unwrap().phase,
@@ -936,7 +946,7 @@ impl<W: Write> Engine<W> {
                     && policy.within_range(length(from, to), metadata.max_range)
                     && error <= policy.aim_tolerance_degrees.to_radians()
                     && pitch_error <= policy.aim_tolerance_degrees.to_radians()
-                    && intersects(from, aimed_end, target.bounds())
+                    && (to != target.torso() || intersects(from, aimed_end, target.bounds()))
                     && now.saturating_sub(state.acquired)
                         >= Duration::from_millis(policy.reaction_ms)
                     && state.magazine > 0
@@ -1001,7 +1011,7 @@ impl<W: Write> Engine<W> {
                                     0,
                                     target.health,
                                 )?;
-                                shot = Some((target, hit, resolved, shot_end));
+                                shot = Some((target, hit, resolved, shot_end, to));
                             }
                         }
                         Err(reason) => {
@@ -1021,7 +1031,7 @@ impl<W: Write> Engine<W> {
                 || shot.is_some()
                 || ((state.target.is_some() || attending.is_some())
                     && yaw != self.bot_registry.bots[&id].yaw);
-            let fired_path = shot.as_ref().map(|(_, _, _, end)| *end);
+            let fired_path = shot.as_ref().map(|(_, _, _, end, _)| *end);
             let mut receipts = Vec::new();
             if let Some(reason) = blocked
                 && state
@@ -1037,12 +1047,12 @@ impl<W: Write> Engine<W> {
 
             // Record before committing ammunition, health, or outgoing packets.
             let mut planned = None;
-            if let Some((target, hit, (calculation, amount, resolved), aimed_end)) = shot {
+            if let Some((target, hit, (calculation, amount, resolved), aimed_end, to)) = shot {
                 let mut receipt = json!({"op":"bot_firearm_shot","timestamp_ms":now.as_millis() as u64,"object_index":id,"generation":me.life.generation,
                     "target":target.life.id,"target_generation":target.life.generation,"weapon_item":profile.item_id(),"magazine":state.magazine,"reserve":state.reserve,
-                    "origin":from,"destination":target.torso(),"aim_endpoint":aimed_end,"yaw_radians":state.yaw,"pitch_radians":state.pitch,"hit":hit,"amount_hp":if hit {amount} else {0.},"damage_calculation":calculation,
+                    "origin":from,"destination":to,"aim_endpoint":aimed_end,"yaw_radians":state.yaw,"pitch_radians":state.pitch,"hit":hit,"amount_hp":if hit {amount} else {0.},"damage_calculation":calculation,
                     "recoil_pitch_degrees":state.recoil.pitch_degrees,"recoil_yaw_degrees":state.recoil.yaw_degrees,"spread_degrees":state.recoil.width_degrees(recoil_profile),"recoil_compensation_per_mille":policy.recoil_compensation_per_mille,
-                    "distance_m":length(from,target.torso()),"accuracy_per_mille":policy.accuracy_at(length(from,target.torso()),metadata.max_range),
+                    "distance_m":length(from,to),"accuracy_per_mille":policy.accuracy_at(length(from,to),metadata.max_range),
                     "health_before":target.health,"health_after":if hit {resolved.map_or(target.health,|d|d.health_quarter_points)} else {target.health}});
                 let mut more = Vec::new();
                 if hit {

@@ -60,6 +60,19 @@ impl PulseTiming {
         }
     }
 
+    /// Depot grenades consume missed intervals instead of replaying a burst
+    /// on successive frames after a stall. Preserve the fractional remainder.
+    pub(crate) fn advance_depot(&mut self, now: Duration) -> Pulse {
+        let result = self.advance(now);
+        if self.accumulated >= self.interval {
+            // Validated intervals and volume lifetimes are at most 300 s.
+            self.accumulated = Duration::from_nanos(
+                (self.accumulated.as_nanos() % self.interval.as_nanos()) as u64,
+            );
+        }
+        result
+    }
+
     pub(crate) fn advance(&mut self, now: Duration) -> Pulse {
         if now > self.expires {
             return Pulse::Expired;
@@ -231,6 +244,8 @@ impl<W: Write> Engine<W> {
             .retain(|_, cooldown| now < cooldown.expires);
         let mut audit = Vec::new();
         let mut messages = Vec::new();
+        let mut snapshot = None;
+        let mut skipped = Vec::new();
         for GasPulse {
             projectile_id,
             origin,
@@ -253,8 +268,18 @@ impl<W: Write> Engine<W> {
             } else {
                 u32::MAX
             };
+            let depot = projectile_id.is_some() && self.depot_grenades_enabled();
             let observations = if let Some(collision) = collision {
-                self.collect_gas_pulse_characters(origin, falloff, raw_hp, collision)?
+                if depot {
+                    let bodies = match &snapshot {
+                        Some(bodies) => bodies,
+                        None => snapshot
+                            .insert(self.dynamic_collision_snapshot(collision.filter_rows[6])?),
+                    };
+                    self.depot_gas_pairs(bodies, collision, origin, falloff, &mut skipped)
+                } else {
+                    self.collect_gas_pulse_characters(origin, falloff, raw_hp, collision)?
+                }
             } else if projectile_id.is_some() && self.static_frag_world().is_some() {
                 self.static_character_anchors(source.world, Default::default())
                     .into_iter()
@@ -290,59 +315,81 @@ impl<W: Write> Engine<W> {
                     let BlastTarget::Character(target) = pair.target else {
                         return Err("invalid_gas_volume_target");
                     };
-                    if target.world != source.world {
-                        return Err("invalid_gas_volume_world");
-                    }
-                    let allocation = self
-                        .active
-                        .iter()
-                        .chain(self.peers.values())
-                        .find(|actor| {
-                            actor.reservation.world == target.world
-                                && actor.reservation.player == target.character_id as u16
-                        })
-                        .map(|actor| {
-                            TargetAllocation::Human(
-                                actor.allocation_sequence,
-                                actor.reservation.id.clone(),
-                            )
-                        })
-                        .or_else(|| {
-                            self.bot_registry
-                                .bots
-                                .get(&(target.character_id as u16))
-                                .map(|bot| TargetAllocation::Bot(bot.allocation_generation))
-                        })
-                        .ok_or("gas_volume_target_allocation_missing")?;
-                    if self
-                        .gas_cooldowns
-                        .cooling_down(self.round_number, target, &allocation, now)
-                    {
-                        continue;
-                    }
-                    let displacement: [f32; 3] =
-                        std::array::from_fn(|axis| pair.sample_position[axis] - origin[axis]);
-                    let [x, y, z] = displacement;
-                    let scale = native_command_falloff(falloff, ((x * x + y * y) + z * z).sqrt())?;
+                    let prepare = || {
+                        if target.world != source.world {
+                            return Err("invalid_gas_volume_world");
+                        }
+                        let allocation = self
+                            .active
+                            .iter()
+                            .chain(self.peers.values())
+                            .find(|actor| {
+                                actor.reservation.world == target.world
+                                    && actor.reservation.player == target.character_id as u16
+                            })
+                            .map(|actor| {
+                                TargetAllocation::Human(
+                                    actor.allocation_sequence,
+                                    actor.reservation.id.clone(),
+                                )
+                            })
+                            .or_else(|| {
+                                self.bot_registry
+                                    .bots
+                                    .get(&(target.character_id as u16))
+                                    .map(|bot| TargetAllocation::Bot(bot.allocation_generation))
+                            })
+                            .ok_or("gas_volume_target_allocation_missing")?;
+                        if self.gas_cooldowns.cooling_down(
+                            self.round_number,
+                            target,
+                            &allocation,
+                            now,
+                        ) {
+                            return Ok(None);
+                        }
+                        let displacement: [f32; 3] =
+                            std::array::from_fn(|axis| pair.sample_position[axis] - origin[axis]);
+                        let [x, y, z] = displacement;
+                        let scale =
+                            native_command_falloff(falloff, ((x * x + y * y) + z * z).sqrt())?;
+                        let state = native
+                            .get(&target.character_id)
+                            .ok_or("gas_volume_native_state_missing")?;
+                        let raw_hp = raw_hp * scale;
+                        let request = match projectile_id {
+                            Some(projectile_id) => Request::GrenadeGasPulse {
+                                raw_hp,
+                                from_direction: displacement,
+                                attacker,
+                                projectile_id,
+                            },
+                            None => Request::AirStrikeGas {
+                                raw_hp,
+                                from_direction: displacement,
+                                attacker,
+                            },
+                        };
+                        let plan =
+                            self.plan_acquisition_character_effect(target, request, *state, now)?;
+                        Ok(Some((allocation, plan)))
+                    };
+                    let (allocation, plan) = match prepare() {
+                        Ok(Some(pair)) => pair,
+                        Ok(None) => continue,
+                        Err(error) if depot => {
+                            if skipped.len() < MAX_GAS_SKIPS {
+                                skipped.push(
+                                    json!({"character_id":target.character_id,"reason":error}),
+                                );
+                            }
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
                     let state = native
                         .get_mut(&target.character_id)
                         .ok_or("gas_volume_native_state_missing")?;
-                    let raw_hp = raw_hp * scale;
-                    let request = match projectile_id {
-                        Some(projectile_id) => Request::GrenadeGasPulse {
-                            raw_hp,
-                            from_direction: displacement,
-                            attacker,
-                            projectile_id,
-                        },
-                        None => Request::AirStrikeGas {
-                            raw_hp,
-                            from_direction: displacement,
-                            attacker,
-                        },
-                    };
-                    let plan =
-                        self.plan_acquisition_character_effect(target, request, *state, now)?;
                     let applied = plan.outcome() == Outcome::Applied;
                     audit.push(plan.audit().clone());
                     messages.extend(self.commit_acquisition_character_effect(plan, state)?);
@@ -356,7 +403,81 @@ impl<W: Write> Engine<W> {
             self.active_ability_damage_team = previous_team;
             result?;
         }
+        if !skipped.is_empty() {
+            audit.push(json!({"op":"gas_grenade_targets_skipped","sample":skipped}));
+        }
         Ok((audit, messages))
+    }
+}
+
+const MAX_GAS_SKIPS: usize = 4;
+
+// A grenade pulse only needs character overlap and stance anchors. All clouds
+// due together use the same immutable roster, with a separate work budget each.
+impl<W: Write> Engine<W> {
+    fn depot_gas_pairs(
+        &self,
+        snapshot: &crate::dynamic_collision::Snapshot,
+        collision: BlastCollision<'_>,
+        origin: [f32; 3],
+        falloff: crate::active_ability_effects::BlastFalloff,
+        skipped: &mut Vec<Value>,
+    ) -> Vec<crate::domination_structural_world::BlastObservation> {
+        use crate::acquisition_volume_damage::TargetKind;
+        use crate::dynamic_collision::{Geometry, Pose, geometry};
+        let sphere = Geometry::Sphere {
+            radius: f64::from(falloff.outer_radius),
+        };
+        let mut budget = collision.limits.max_support_points;
+        let world = snapshot.context().0.world_id;
+        let mut pairs = Vec::new();
+        for body in snapshot.bodies().iter().filter(|b| {
+            b.target.kind == TargetKind::Character && collision.filter_rows[6] & (1 << b.layer) != 0
+        }) {
+            if !body.sphere_is_near(
+                origin.map(f64::from),
+                sphere.radius() + collision.limits.boundary_epsilon,
+            ) {
+                continue;
+            }
+            let result = geometry::penetrates(
+                &sphere,
+                Pose::at(origin.map(f64::from)),
+                &body.shape,
+                body.pose,
+                collision.limits,
+                &mut budget,
+            )
+            .and_then(|hit| {
+                if hit {
+                    self.domination_character_blast_anchor(body.target, world, Default::default())
+                } else {
+                    Ok(None)
+                }
+            });
+            match result {
+                Ok(Some((target, sample_position)))
+                    if sample_position
+                        .iter()
+                        .zip(origin)
+                        .map(|(a, b)| (a - b).powi(2))
+                        .sum::<f32>()
+                        < falloff.outer_radius.powi(2) =>
+                {
+                    pairs.push(crate::domination_structural_world::BlastObservation {
+                        target: BlastTarget::Character(target),
+                        sample_position,
+                        origin_index: 0,
+                        line_of_damage: true,
+                    });
+                }
+                Err(reason) if skipped.len() < MAX_GAS_SKIPS => {
+                    skipped.push(json!({"character_id":body.target.key.id,"reason":reason}))
+                }
+                _ => (),
+            }
+        }
+        pairs
     }
 }
 

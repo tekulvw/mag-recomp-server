@@ -62,13 +62,22 @@ impl State {
         &mut self,
         now: Duration,
         round: u64,
+        depot: bool,
     ) -> Vec<crate::active_ability_gas_world::GasPulse> {
         self.volumes
             .iter_mut()
             .filter_map(|volume| {
                 use crate::active_ability_gas_world::{GasPulse, Pulse};
                 let poison = volume.poison.as_mut()?;
-                (poison.round == round && poison.timing.advance(now) == Pulse::Damage).then(|| {
+                if poison.round != round {
+                    return None;
+                }
+                let pulse = if depot {
+                    poison.timing.advance_depot(now)
+                } else {
+                    poison.timing.advance(now)
+                };
+                (pulse == Pulse::Damage).then(|| {
                     let p = volume.creation.position;
                     GasPulse {
                         projectile_id: Some(poison.projectile_id),
@@ -81,6 +90,11 @@ impl State {
                 })
             })
             .collect()
+    }
+
+    pub(crate) fn retire(&mut self, index: u16) -> Option<u8> {
+        let i = self.volumes.iter().position(|v| v.object_index == index)?;
+        Some(self.volumes.remove(i).creation.slot)
     }
 
     pub(crate) fn take_due(&mut self, now: Duration) -> Vec<Volume> {
@@ -161,8 +175,42 @@ pub(crate) struct Screens {
     radius: f64,
 }
 
+// Server perception policy. Several overlapping clouds still allow a
+// close-range fight.
+const CLOSE_SIGHT_METERS: f64 = 3.5;
+
 impl Screens {
+    pub(crate) fn aim(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        enemy: u16,
+        threat: Option<crate::bot_perception::ThreatView>,
+    ) -> Option<[f64; 3]> {
+        if !self.blocks(from, to) {
+            return Some(to);
+        }
+        // Perception already enforces reaction time and the two-second hit window.
+        threat
+            .filter(|t| {
+                t.damaged
+                    && t.cause == crate::bot_perception::Cause::Damaged
+                    && t.enemy == Some(enemy)
+            })
+            .map(|t| t.point)
+    }
+
     pub(crate) fn blocks(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        if self.centers.is_empty()
+            || from
+                .iter()
+                .zip(to)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                <= CLOSE_SIGHT_METERS.powi(2)
+        {
+            return false;
+        }
         self.centers
             .iter()
             .any(|p| crate::bot_perception::segment_distance(*p, from, to) <= self.radius)
@@ -170,6 +218,29 @@ impl Screens {
 }
 
 impl<W: std::io::Write> crate::Engine<W> {
+    pub(crate) fn depot_grenades_enabled(&self) -> bool {
+        self.gas_grenades.as_ref().is_some_and(|c| c.is_depot())
+            || self
+                .smoke_grenades
+                .as_ref()
+                .is_some_and(|c| c.sight_radius.is_some())
+    }
+
+    pub(crate) fn oldest_depot_volume(&self, replaced: &[u16]) -> Option<u16> {
+        // Both pinned Depot families last 30 seconds, so expiry orders
+        // creation too. A tie uses the smaller wire index.
+        if !self.depot_grenades_enabled() {
+            return None;
+        }
+        self.active
+            .iter()
+            .chain(self.peers.values())
+            .flat_map(|a| a.smoke_volumes.volumes())
+            .filter(|v| !replaced.contains(&v.object_index))
+            .min_by_key(|v| (v.expires, v.object_index))
+            .map(|v| v.object_index)
+    }
+
     pub(crate) fn smoke_screens(&self, now: Duration) -> Screens {
         let Some(radius) = self.smoke_grenades.as_ref().and_then(|c| c.sight_radius) else {
             return Screens::default();
@@ -323,5 +394,62 @@ mod tests {
             [Some(6), Some(7)]
         );
         assert_eq!(state.volumes().len(), 2);
+    }
+    #[test]
+    fn v212_smoke_preserves_close_sight_even_in_overlapping_clouds() {
+        let screens = Screens {
+            centers: vec![[0.; 3], [1.; 3]],
+            radius: 8.,
+        };
+        assert!(!screens.blocks([0.; 3], [1.5, 0., 0.]));
+        assert!(!screens.blocks([0.; 3], [3., 0., 0.]));
+        assert!(screens.blocks([0.; 3], [5., 0., 0.]));
+    }
+
+    #[test]
+    fn v212_smoke_return_fire_uses_only_recent_attackers_remembered_point() {
+        use crate::bot_perception::{Cause, ThreatView};
+        let s = Screens {
+            centers: vec![[0.; 3]],
+            radius: 8.,
+        };
+        let old = [0., 1., 15.];
+        let current = [2., 1., 15.];
+        let hit = ThreatView {
+            point: old,
+            enemy: Some(9),
+            cause: Cause::Damaged,
+            urgent: true,
+            last: Duration::ZERO,
+            damaged: true,
+        };
+        assert_eq!(s.aim([0.; 3], current, 9, Some(hit)), Some(old));
+        assert_eq!(s.aim([0.; 3], current, 8, Some(hit)), None);
+        assert_eq!(
+            s.aim(
+                [0.; 3],
+                current,
+                9,
+                Some(ThreatView {
+                    damaged: false,
+                    ..hit
+                })
+            ),
+            None
+        );
+        assert_eq!(
+            s.aim(
+                [0.; 3],
+                current,
+                9,
+                Some(ThreatView {
+                    cause: Cause::Sight,
+                    ..hit
+                })
+            ),
+            None
+        );
+        assert_eq!(s.aim([0.; 3], current, 9, None), None);
+        assert_eq!(s.aim([0.; 3], [1.; 3], 9, Some(hit)), Some([1.; 3]));
     }
 }

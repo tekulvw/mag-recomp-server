@@ -1167,6 +1167,17 @@ impl<W: Write> Engine<W> {
                 bodies
                     .iter()
                     .find(|b| b.id == enemy)
+                    // A rifle firing back from memory cannot refresh that
+                    // memory with the attacker's hidden current position.
+                    .filter(|b| {
+                        !screens.blocks(
+                            torso_at(
+                                bot.target.runtime.unwrap().physical_position(),
+                                self.bot_cover.body_height(id, body_shape),
+                            ),
+                            torso_at(b.feet, b.height),
+                        )
+                    })
                     .map(|b| (enemy, torso(b.feet, body_shape)))
             });
             let obs = Observation {

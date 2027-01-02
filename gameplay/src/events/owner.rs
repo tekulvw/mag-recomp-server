@@ -690,10 +690,25 @@ fn plan_smoke_terminal<W: Write>(
     let position = terminal
         .position
         .ok_or("smoke_terminal_position_required")?;
-    let object_index = ctx
+    let free = ctx
         .engine
-        .free_smoke_volume_index(&plan.combat.smoke_volumes)
+        .free_smoke_volume_index(&plan.combat.smoke_volumes);
+    let object_index = free
+        .or_else(|| {
+            ctx.engine
+                .oldest_depot_volume(&plan.combat.replaced_volumes)
+        })
         .ok_or("smoke_volume_pool_full")?;
+    let retire = free
+        .is_none()
+        .then(|| {
+            smoke_volume_replication::VolumeRemoval { object_index }.encode_with_profile(
+                1,
+                ctx.now.as_millis() as u32,
+                ctx.engine.wire_profile,
+            )
+        })
+        .transpose()?;
     let expires = ctx
         .now
         .checked_add(Duration::from_millis(duration))
@@ -745,6 +760,23 @@ fn plan_smoke_terminal<W: Write>(
         },
         removal,
     });
+    if let Some(wire) = retire {
+        if let Some(slot) = plan.combat.smoke_volumes.retire(object_index)
+            && let Some(cleanup) = &mut plan.combat.projectile_cleanup[usize::from(slot)]
+        {
+            cleanup.due = ctx.now;
+        }
+        plan.combat.replaced_volumes.push(object_index);
+        plan.combat
+            .projectile_publications
+            .push(ProjectilePublication {
+                include_owner: true,
+                wire,
+            });
+        plan.audit
+            .smoke_terminals
+            .push(json!({"op":"smoke_volume_replaced","volume_index":object_index}));
+    }
     plan.combat.smoke_volumes.push(smoke_runtime::Volume {
         object_index,
         generation: terminal.generation,
@@ -847,7 +879,8 @@ fn plan_grenade_blasts<W: Write>(
     let domination = ctx.engine.domination_gameplay.as_ref();
     let source_helo_frag = domination.is_some_and(|world| world.has_helo_frag_damage_areas());
     let source_hospital_blast = domination.is_some_and(|world| world.has_hospital_blast_areas());
-    let isolate_legacy_ground = source_helo_frag || source_hospital_blast;
+    let isolate_legacy_ground =
+        source_helo_frag || source_hospital_blast || ctx.engine.depot_grenades_enabled();
     // All typed vehicle queries see the same accepted pre-damage motion.
     let owner_view = crate::dynamic_collision_runtime::OwnerCollisionView {
         active_position: plan.session.client_position.map(|(position, _)| position),

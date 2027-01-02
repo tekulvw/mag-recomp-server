@@ -240,6 +240,7 @@ struct CombatChanges {
     projectile_cleanup: [Option<ProjectileCleanup>; projectile::MAX_PROJECTILE_SLOTS],
     projectile_publications: Vec<ProjectilePublication>,
     smoke_volumes: smoke_runtime::State,
+    replaced_volumes: Vec<u16>,
     /// Equipment gear and its remaining throws after an accepted launch.
     new_grenade_remaining: Option<(u8, u8)>,
     /// The owner's projectile slot to free after a refused throw or launch.
@@ -1280,6 +1281,20 @@ impl<W: Write> Engine<W> {
         let entry_scores = (self.escalation.is_some() || self.interdiction.is_some())
             .then_some(self.round.scores)
             .flatten();
+        if !plan.combat.replaced_volumes.is_empty() {
+            // An earlier owner may still have its create pending in this frame.
+            // Put it in recipient FIFO order before publishing removal + reuse.
+            self.flush_projectile_publications(None);
+            for index in plan.combat.replaced_volumes {
+                for peer in self.peers.values_mut() {
+                    if let Some(slot) = peer.smoke_volumes.retire(index)
+                        && let Some(cleanup) = &mut peer.projectile_cleanup[usize::from(slot)]
+                    {
+                        cleanup.due = now;
+                    }
+                }
+            }
+        }
         let wire_profile = self.wire_profile;
         let active = self.active.as_mut().unwrap();
         if let Some((update, report)) = decoded.owner_update()

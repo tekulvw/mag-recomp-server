@@ -404,6 +404,15 @@ pub(crate) struct Body {
     pub(crate) dead_layer: Option<u8>,
 }
 impl Body {
+    /// Cheap conservative sphere rejection before a volume's convex query.
+    pub(crate) fn sphere_is_near(&self, center: [f64; 3], radius: f64) -> bool {
+        let local =
+            geometry::local_direction(self.pose, geometry::sub(center, self.pose.translation));
+        (0..3).all(|i| {
+            local[i] >= self.bounds.min[i] - radius && local[i] <= self.bounds.max[i] + radius
+        })
+    }
+
     /// Whether the line from `start` to `end` meets the box around the body:
     /// if not, it does not meet the body.
     pub(crate) fn ray_is_near(&self, start: [f64; 3], end: [f64; 3]) -> bool {

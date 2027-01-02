@@ -697,6 +697,19 @@ fn v212_smoke_hides_a_crossing_human_until_expiry() {
     let x = start[0] as f32 - 8.;
     place_human(&mut engine, x, 20.);
     walk(&mut engine, bot, 15.);
+    smoke(&mut engine, x, start, 1000);
+    for t in (0..1000).step_by(50) {
+        tick(&mut engine, t);
+    }
+    assert!(records(&engine, "bot_perception_interrupt").is_empty());
+    assert!(records(&engine, "bot_firearm_shot").is_empty());
+    for t in (1000..4000).step_by(50) {
+        tick(&mut engine, t);
+    }
+    assert!(!records(&engine, "bot_firearm_shot").is_empty());
+}
+
+fn smoke(engine: &mut Engine<Vec<u8>>, x: f32, start: [f64; 3], expires: u64) {
     let variants = crate::smoke_runtime_tests::fixture()
         .smoke_grenades
         .unwrap()
@@ -714,7 +727,7 @@ fn v212_smoke_hides_a_crossing_human_until_expiry() {
         .push(crate::smoke_runtime::Volume {
             object_index: 0,
             generation: 1,
-            expires: Duration::from_millis(1000),
+            expires: Duration::from_millis(expires),
             poison: None,
             creation: crate::projectile::ProjectileCreation {
                 slot: 0,
@@ -730,13 +743,37 @@ fn v212_smoke_hides_a_crossing_human_until_expiry() {
                 shooter_id: 0x0380_0000,
             },
         });
-    for t in (0..1000).step_by(50) {
-        tick(&mut engine, t);
+}
+
+#[test]
+fn v212_smoke_bot_returns_fire_at_hit_point_without_tracking_movement() {
+    let (mut e, bot) = fixture("Smoke counterfire");
+    let start = position(&e, bot);
+    let x = start[0] as f32;
+    place_human(&mut e, x, 20.);
+    walk(&mut e, bot, 15.);
+    smoke(&mut e, x, start, 5000);
+    tick(&mut e, 0);
+    let victim = &e.bot_registry.bots[&bot];
+    let mut damage = victim.damage;
+    damage.health_quarter_points = 300;
+    damage.last_attacker = 0x0380_0000;
+    e.commit_bot_damage(
+        bot,
+        victim.target.runtime.unwrap().generation,
+        damage,
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    tick(&mut e, 50);
+    place_human(&mut e, x + 1.5, 20.);
+    for t in (100..3500).step_by(50) {
+        tick(&mut e, t);
     }
-    assert!(records(&engine, "bot_perception_interrupt").is_empty());
-    assert!(records(&engine, "bot_firearm_shot").is_empty());
-    for t in (1000..4000).step_by(50) {
-        tick(&mut engine, t);
+    let shots = records(&e, "bot_firearm_shot");
+    assert!(!shots.is_empty());
+    for shot in shots {
+        assert_eq!(shot["destination"][0], json!(x));
+        assert!(shot["timestamp_ms"].as_u64().unwrap() <= 2050);
     }
-    assert!(!records(&engine, "bot_firearm_shot").is_empty());
 }

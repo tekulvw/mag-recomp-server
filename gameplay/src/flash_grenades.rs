@@ -573,6 +573,7 @@ impl<W: std::io::Write> crate::Engine<W> {
         )?;
         let mut budget = collision.limits.max_support_points;
         let mut mesh_budget = 1_000_000;
+        let mut unsupported = Vec::new();
         let sphere = Geometry::Sphere {
             radius: f64::from(variant.outer_radius_m),
         };
@@ -595,20 +596,31 @@ impl<W: std::io::Write> crate::Engine<W> {
             {
                 continue;
             }
-            if !geometry::penetrates(
+            let overlap = geometry::penetrates(
                 &sphere,
                 Pose::at(origin.map(f64::from)),
                 &body.shape,
                 body.pose,
                 collision.limits,
                 &mut budget,
-            )? {
-                continue;
-            }
-            let Some((target, anchor)) =
-                self.domination_character_blast_anchor(body.target, world, pose)?
-            else {
-                continue;
+            )
+            .and_then(|hit| {
+                if hit {
+                    self.domination_character_blast_anchor(body.target, world, pose)
+                } else {
+                    Ok(None)
+                }
+            });
+            let (target, anchor) = match overlap {
+                Ok(Some(pair)) => pair,
+                Ok(None) => continue,
+                Err(reason) if catalog.blind.message_id == 0x0210 => {
+                    if unsupported.len() < 4 {
+                        unsupported.push(serde_json::json!({"character_id":body.target.key.id,"supported":false,"reason":reason}));
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             let distance = origin
                 .iter()
@@ -629,6 +641,7 @@ impl<W: std::io::Write> crate::Engine<W> {
             );
             deliver(actor, target, distance, ray)?;
         }
+        audit.extend(unsupported);
         Ok((messages, audit))
     }
 }

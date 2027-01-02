@@ -67,6 +67,10 @@ impl Catalog {
         }
     }
 
+    pub(crate) fn is_depot(&self) -> bool {
+        !self.requires_skill
+    }
+
     pub(crate) fn allowed(&self, actor: &crate::Active) -> bool {
         !self.requires_skill || owns_poison_skill(actor)
     }
@@ -255,62 +259,101 @@ impl<W: std::io::Write> crate::Engine<W> {
         now: std::time::Duration,
         wall: u64,
     ) -> Result<Vec<crate::OutboundMessage>, &'static str> {
-        use crate::domination_structural_world::BlastCollision;
-        if self.gas_grenades.is_none() || !self.round_combat_allowed(now) {
+        let Some(catalog) = &self.gas_grenades else {
+            return Ok(Vec::new());
+        };
+        if !self.round_combat_allowed(now) {
             return Ok(Vec::new());
         }
+        let depot = catalog.is_depot();
         let mut staged = std::collections::BTreeMap::new();
         let mut pulses = Vec::new();
-        for actor in self.active.iter().chain(self.peers.values()) {
-            if actor
+        for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
+            if depot {
+                // The clock belongs to the world, not the damage transaction.
+                pulses.extend(
+                    actor
+                        .smoke_volumes
+                        .advance_poison(now, self.round_number, depot),
+                );
+            } else if actor
                 .smoke_volumes
                 .volumes()
                 .iter()
-                .any(|volume| volume.poison.is_some())
+                .any(|v| v.poison.is_some())
             {
                 let mut volumes = actor.smoke_volumes.clone();
-                pulses.extend(volumes.advance_poison(now, self.round_number));
+                pulses.extend(volumes.advance_poison(now, self.round_number, depot));
                 staged.insert(actor.reservation.id.clone(), volumes);
             }
         }
-        let messages = if pulses.is_empty() {
-            Vec::new()
-        } else {
-            let overlap = self
-                .poison_grenade_overlap()
-                .map(|c| (*c.filter_rows, c.limits));
-            let world = pulses[0].source.world;
-            let mut native = self.owned_acquisition_characters();
-            let candidate =
-                self.prepare_acquisition_character_callback(&native, now, |engine, native| {
-                    let sequences = Default::default();
-                    let materials = Default::default();
-                    engine.stage_gas_pulses(
-                        pulses,
-                        native,
-                        now,
-                        overlap
-                            .as_ref()
-                            .map(|(filter_rows, limits)| BlastCollision {
-                                filter_rows,
-                                limits: *limits,
-                                sequences: &sequences,
-                                material_costs: &materials,
-                                terrain_materials: None,
-                            }),
-                    )
-                })?;
-            if candidate.check_extra_shared(self, world, 0).is_err() {
+        let messages = match self.apply_grenade_pulses(pulses, now, wall, depot) {
+            Ok(Some(messages)) => messages,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) if depot => {
+                // Any failure after mutation rolls back the entire staged batch.
+                // Never retry a bad pulse, even when its audit cannot be written.
+                let _ = self.record(
+                    serde_json::json!({"op":"gas_grenade_pulse_failed",
+                    "error":error,"timestamp_ms":now.as_millis() as u64}),
+                    wall,
+                );
                 return Ok(Vec::new());
             }
-            self.record_acquisition_character_effects(candidate, &mut native, wall)?
+            Err(error) => return Err(error),
         };
-        for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
-            if let Some(volumes) = staged.remove(&actor.reservation.id) {
-                actor.smoke_volumes = volumes;
+        if !depot {
+            for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
+                if let Some(volumes) = staged.remove(&actor.reservation.id) {
+                    actor.smoke_volumes = volumes;
+                }
             }
         }
         Ok(messages)
+    }
+
+    // Only legacy worlds defer the entire transaction on queue pressure.
+    // Depot damage uses queue_shared's normal per-recipient backlog policy.
+    fn apply_grenade_pulses(
+        &mut self,
+        pulses: Vec<crate::active_ability_gas_world::GasPulse>,
+        now: std::time::Duration,
+        wall: u64,
+        depot: bool,
+    ) -> Result<Option<Vec<crate::OutboundMessage>>, &'static str> {
+        use crate::domination_structural_world::BlastCollision;
+        if pulses.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        let overlap = self
+            .poison_grenade_overlap()
+            .map(|c| (*c.filter_rows, c.limits));
+        let world = pulses[0].source.world;
+        let mut native = self.owned_acquisition_characters();
+        let candidate =
+            self.prepare_acquisition_character_callback(&native, now, |engine, native| {
+                let sequences = Default::default();
+                let materials = Default::default();
+                engine.stage_gas_pulses(
+                    pulses,
+                    native,
+                    now,
+                    overlap
+                        .as_ref()
+                        .map(|(filter_rows, limits)| BlastCollision {
+                            filter_rows,
+                            limits: *limits,
+                            sequences: &sequences,
+                            material_costs: &materials,
+                            terrain_materials: None,
+                        }),
+                )
+            })?;
+        if !depot && candidate.check_extra_shared(self, world, 0).is_err() {
+            return Ok(None);
+        }
+        self.record_acquisition_character_effects(candidate, &mut native, wall)
+            .map(Some)
     }
 
     pub fn with_gas_grenades(
