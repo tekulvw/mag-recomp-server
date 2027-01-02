@@ -790,3 +790,53 @@ fn a_refusal_never_releases_a_slot_the_server_still_holds() {
             .all(|packet| !is_removal(&engine, packet, 0))
     );
 }
+
+#[test]
+fn kill_message_static_frag_reaches_both_squads_once() {
+    for retail_212 in [true, false] {
+        let mut engine = sabotage(None, 1.);
+        if retail_212 {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        engine
+            .peers
+            .get_mut("synthetic-reservation-0000")
+            .unwrap()
+            .life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 4,
+        };
+        detonate(&mut engine);
+        assert_eq!(health(victim(&engine)), 0);
+        for actor in [engine.active.as_ref().unwrap(), victim(&engine)] {
+            let deaths = crate::death_notifications::deaths(actor);
+            assert_eq!(deaths.len(), usize::from(retail_212));
+            if retail_212 {
+                let sent = engine.v212.unwrap().outbound(deaths[0]);
+                assert_eq!(sent.messages, [vec![2, 15, 0, 1, 0, 0, 2, 0, 0, 0, 4, 0]]);
+            }
+        }
+    }
+}
+
+#[test]
+fn kill_message_own_frag_uses_the_item_and_keeps_suicide_credit() {
+    let mut engine = sabotage(None, 0.);
+    engine.v212 = crate::dev_placement::tests::v212();
+    place_victim(&mut engine, [100., 3., 130.]);
+    let thrower = engine.active.as_mut().unwrap();
+    place(thrower, [100., 3., 97.]);
+    thrower.life = CharacterLife::Alive {
+        generation: 4,
+        health_quarter_points: 4,
+    };
+    thrower.last_damage.health_quarter_points = 4;
+    detonate(&mut engine);
+    let thrower = engine.active.as_ref().unwrap();
+    assert_eq!(health(thrower), 0);
+    let deaths = crate::death_notifications::deaths(thrower);
+    assert_eq!(deaths.len(), 1);
+    assert_eq!(&deaths[0][2..11], &[0, 1, 0, 1, 2, 0, 0, 0, 4]);
+    assert_eq!(thrower.reward_statistics.get(&13), Some(&1));
+    assert!(engine.pending_reward_batch().is_empty());
+}

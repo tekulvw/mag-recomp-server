@@ -89,6 +89,7 @@ fn queue_ordinary_frag(engine: &mut Engine<Vec<u8>>, target: u16) {
         .back_mut()
         .unwrap()
         .source = PendingDamageSource::OrdinaryRetailFrag {
+        item: 4,
         owner,
         world,
         round,
@@ -2328,6 +2329,7 @@ fn queue_human_frag(engine: &mut Engine<Vec<u8>>, amount: f32) {
     pending.target_reservation_id = Some(reservation);
     pending.damage.amount_hp = amount;
     pending.source = PendingDamageSource::OrdinaryRetailFrag {
+        item: 4,
         owner,
         world,
         round: engine.round_number,
@@ -2852,4 +2854,24 @@ fn human_assist_xp_freezes_context_from_the_accepted_victim_pose() {
         .assignment
         .tagged_object = u32::MAX;
     assert_eq!(engine.pending_rewards[&reward.reward_id], reward);
+}
+
+#[test]
+fn kill_message_bot_frag_survives_dead_thrower_and_record_retry() {
+    let (mut engine, target) = fixture();
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.item_catalog = crate::human_kill_reward_tests::grenade_items_with_cover();
+    queue_ordinary_frag(&mut engine, target);
+    engine.active.as_mut().unwrap().life = CharacterLife::AwaitingRespawn { generation: 4 };
+    let max = engine.max_log;
+    engine.max_log = engine.written;
+    assert_eq!(update(&mut engine, 1000).unwrap_err(), "log_limit_reached");
+    assert!(death_notifications::deaths(engine.active.as_ref().unwrap()).is_empty());
+    engine.max_log = max;
+    engine.failed = false;
+    update(&mut engine, 1001).unwrap();
+    let notices = death_notifications::deaths(engine.active.as_ref().unwrap());
+    assert_eq!(notices.len(), 1);
+    assert_eq!(&notices[0][4..6], &target.to_be_bytes());
+    assert_eq!(&notices[0][6..11], &[2, 0, 0, 0, 4]);
 }

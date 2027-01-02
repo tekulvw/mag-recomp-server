@@ -51,6 +51,7 @@ mod mount_tests;
 #[derive(Clone, Default)]
 pub struct AreaDamageState {
     round: Option<u64>,
+    destroyers: BTreeMap<u16, Destroyer>,
     cursors: BTreeMap<u16, u16>,
     cooldowns: BTreeMap<u16, (u32, Duration)>,
 }
@@ -482,7 +483,74 @@ pub(crate) struct DamageCommit {
     pub helo_doses: Vec<crate::domination_helo_damage::RadialDose>,
 }
 
+/// Fire can outlive the character life that destroyed the objective, but
+/// never transfers to a new allocation reusing the slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destroyer {
+    Player(u16, u64),
+    Bot(u16, u32),
+}
+
+impl Destroyer {
+    fn capture<W: Write>(engine: &Engine<W>, id: u16) -> Option<Self> {
+        engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|a| a.reservation.player == id)
+            .map(|a| Self::Player(id, a.allocation_sequence))
+            .or_else(|| {
+                engine
+                    .bot_registry
+                    .bots
+                    .get(&id)
+                    .map(|b| Self::Bot(id, b.allocation_generation))
+            })
+    }
+}
+
 impl AreaDamageState {
+    fn begin_round(&mut self, round: u64) {
+        if self.round != Some(round) {
+            *self = Self {
+                round: Some(round),
+                ..Default::default()
+            };
+        }
+    }
+
+    pub(crate) fn observe_entry<W: Write>(
+        &mut self,
+        engine: &Engine<W>,
+        entry: objective_control::NativeEntry,
+    ) {
+        if engine.v212.is_none() {
+            return;
+        }
+        self.begin_round(engine.round_number);
+        let index = entry.delta.object_index;
+        match entry.delta.state_actor.state {
+            ObjectiveState::Repairing => return,
+            ObjectiveState::Completed if entry.previous == ObjectiveState::Repairing => return,
+            _ => {
+                self.destroyers.remove(&index);
+            }
+        }
+        if entry.delta.state_actor.state == ObjectiveState::Completed
+            && let Some(id) = acquisition_structural::demolition_character(&entry, engine)
+            && let Some(owner) = Destroyer::capture(engine, id)
+        {
+            self.destroyers.insert(index, owner);
+        }
+    }
+
+    pub(crate) fn destroyer<W: Write>(&self, engine: &Engine<W>, index: u16) -> Option<u16> {
+        let owner = *self.destroyers.get(&index)?;
+        let (Destroyer::Player(id, _) | Destroyer::Bot(id, _)) = owner;
+        (self.round == Some(engine.round_number) && Destroyer::capture(engine, id) == Some(owner))
+            .then_some(id)
+    }
+
     fn next_slots(
         &mut self,
         objective_index: u16,
@@ -973,12 +1041,7 @@ impl<W: Write> Engine<W> {
         {
             return Err("invalid_domination_structural_damage_context");
         }
-        if state.round != Some(self.round_number) {
-            *state = AreaDamageState {
-                round: Some(self.round_number),
-                ..Default::default()
-            };
-        }
+        state.begin_round(self.round_number);
         let mut output = DamageOutput {
             now,
             native,
@@ -1045,6 +1108,9 @@ impl<W: Write> Engine<W> {
             json!({"op":"domination_structural_area_scan", "objective":update.objective_index,
             "first_slot":slots.start,"end_slot":slots.end}),
         );
+        let attacker = state
+            .destroyer(self, update.objective_index)
+            .map_or(u32::MAX, |id| 0x0380_0000 | u32::from(id));
         let radius = update.properties.character_damage_over_time_radius;
         for slot in slots {
             let Some(target) = self.structural_area_target(update.world, slot)? else {
@@ -1082,6 +1148,7 @@ impl<W: Write> Engine<W> {
                 self,
                 target,
                 character::Request::StructuralArea {
+                    attacker,
                     raw_hp: update.properties.character_damage_over_time_value,
                     from_direction: direction(displacement, distance_squared),
                 },

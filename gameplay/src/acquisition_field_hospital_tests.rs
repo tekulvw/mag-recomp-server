@@ -534,6 +534,38 @@ mod bound_emplacements {
         assert_eq!(attacker(false, Some(3)), 0x0c80_0007);
     }
 
+    #[test]
+    fn kill_message_acquisition_hospital_names_its_destroyer_in_both_squads() {
+        let (mut engine, mut native) = occupant_fixture();
+        engine.v212 = crate::dev_placement::tests::v212();
+        let (plan, _, _) = stage_by(
+            &mut engine,
+            &native,
+            &mut None,
+            &[request(101, 1, VehicleHook::OnFspDeactivate)],
+            Some(0),
+        );
+        engine
+            .record_acquisition_character_effects(plan, &mut native, 1)
+            .unwrap();
+        for actor in engine.active.iter().chain(engine.peers.values()) {
+            let deaths = crate::death_notifications::deaths(actor);
+            assert_eq!(deaths.len(), 1);
+            assert_eq!(&deaths[0][2..11], &[0, 0, 0, 1, 5, 255, 255, 255, 255]);
+            assert_ne!(deaths[0][11] & 0x40, 0);
+        }
+        assert_eq!(
+            engine
+                .peers
+                .values()
+                .next()
+                .unwrap()
+                .reward_statistics
+                .get(&10),
+            Some(&1)
+        );
+    }
+
     /// SYNTHETIC: a hospital's occupant kills belong to whoever armed its
     /// demolition. A fuse completion has no wire actor, so the armer comes
     /// from the native reward actor (a human) or the bot plant (a bot whose

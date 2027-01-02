@@ -50,6 +50,7 @@ pub(super) fn plan_pending_damage<W: Write>(
             round,
             target_allocation,
             owner,
+            ..
         } => {
             world == active.reservation.world
                 && round == ctx.engine.round_number
@@ -233,6 +234,21 @@ pub(super) fn plan_pending_damage<W: Write>(
             }
         }
         let lethal = resolved.health_quarter_points == 0;
+        // The queue has authenticated the thrower, victim allocation and life.
+        // Use the item retained at launch even if the thrower has since died.
+        if lethal
+            && health_quarter_points > 0
+            && ctx.engine.v212.is_some()
+            && let PendingDamageSource::OrdinaryRetailFrag { item, .. } = pending.source
+        {
+            plan.combat.frag_death_notice = Some(ctx.engine.plan_frag_death_notice(
+                active.reservation.world,
+                pending.target_character_id as u16,
+                pending.damage.attacker_id,
+                item,
+                pending.damage.location,
+            )?);
+        }
         if pending.source == PendingDamageSource::Falling
             && pending.target_character_id == (0x0380_0000 | u32::from(active.reservation.player))
             && pending.target_reservation_id.as_deref() == Some(active.reservation.id.as_str())

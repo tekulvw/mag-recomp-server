@@ -899,3 +899,36 @@ fn bot_plant_self_damage_requires_the_exact_allocation_and_life() {
         );
     }
 }
+
+#[test]
+fn kill_message_acquisition_fire_keeps_the_demolition_player() {
+    let mut engine = connected_tests::fixture_with_damage_and_area(0., 5., 500.);
+    engine.v212 = crate::dev_placement::tests::v212();
+    start_arm(&mut engine);
+    tick(&mut engine, 130).unwrap();
+    assert_eq!(state(&engine), ObjectiveState::Completed);
+    engine.item_catalog = crate::human_kill_reward_tests::grenade_items_with_cover();
+    let mut patient = crate::human_kill_reward_tests::fixture()
+        .active
+        .take()
+        .unwrap();
+    patient.tracking.server_position(
+        CharacterPosition {
+            x: 10.,
+            y: 3.,
+            z: 10.,
+        },
+        crate::player_tracking::PositionOrigin::ServerSpawn,
+        131,
+    );
+    let id = patient.reservation.id.clone();
+    engine.peers.insert(id.clone(), patient);
+    tick(&mut engine, 150).unwrap();
+    let v = &engine.peers[&id];
+    assert!(!v.life.is_alive());
+    assert_eq!(v.last_damage.last_attacker, 0x0380_0000);
+    assert_eq!(v.reward_statistics.get(&13), None);
+    let deaths = crate::death_notifications::deaths(v);
+    assert_eq!(deaths.len(), 1);
+    assert_eq!(&deaths[0][2..11], &[0, 0, 0, 1, 9, 255, 255, 255, 255]);
+}

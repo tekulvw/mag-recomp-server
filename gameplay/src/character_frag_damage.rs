@@ -216,6 +216,7 @@ impl<W: Write> Engine<W> {
                         user_data,
                     },
                     source: PendingDamageSource::OrdinaryRetailFrag {
+                        item: terminal.item_id,
                         owner: crate::firearm_assists::FragOwner::capture(source),
                         world,
                         round: self.round_number,
@@ -470,6 +471,34 @@ mod tests {
     }
 
     #[test]
+    fn kill_message_represented_frag_keeps_item_through_queue_drain() {
+        for mut engine in [fixture(), acquisition_fixture()] {
+            engine.v212 = crate::dev_placement::tests::v212();
+            engine
+                .peers
+                .get_mut("synthetic-rocket-target")
+                .unwrap()
+                .life = CharacterLife::Alive {
+                generation: 4,
+                health_quarter_points: 4,
+            };
+            for (time, pose, terminal) in [
+                (1100, true, true),
+                (1101, false, false),
+                (1102, false, false),
+            ] {
+                let wire = update(&engine, time, pose, terminal);
+                dispatch(&mut engine, &wire, time.into()).unwrap();
+            }
+            let victim = &engine.peers["synthetic-rocket-target"];
+            assert!(!victim.life.is_alive());
+            let deaths = death_notifications::deaths(victim);
+            assert_eq!(deaths.len(), 1);
+            assert_eq!(&deaths[0][2..11], &[0, 0, 0, 1, 2, 0, 0, 0, 4]);
+        }
+    }
+
+    #[test]
     fn acquisition_frag_uses_the_current_structural_frame_at_fuse() {
         let mut engine = acquisition_fixture();
         let terminal = update(&engine, 1100, false, true);
@@ -609,6 +638,7 @@ mod tests {
         assert_eq!(
             queued.source,
             PendingDamageSource::OrdinaryRetailFrag {
+                item: 4,
                 owner: crate::firearm_assists::FragOwner::capture(actor),
                 world: actor.reservation.world,
                 round: engine.round_number,

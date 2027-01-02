@@ -768,6 +768,7 @@ fn structural_effects_preserve_objective_attribution_and_burning_self_source() {
         (
             t,
             Request::StructuralArea {
+                attacker: u32::MAX,
                 raw_hp: 1000.,
                 from_direction: [0., 0., 1.],
             },
@@ -897,4 +898,214 @@ fn flash_speculative_lethal_callback_and_refused_record_preserve_facing_witness(
         Err("log_limit_reached")
     ));
     assert_eq!(engine.active.as_ref().unwrap().flash_yaw.unwrap().yaw, 256);
+}
+
+#[test]
+fn kill_message_command_finish_is_once_only_and_does_not_add_a_kill() {
+    for cause in [4, 6, 7, 9] {
+        let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+            crate::human_kill_reward_tests::fixture(),
+            0.25,
+        );
+        engine.v212 = crate::dev_placement::tests::v212();
+        let v = target(&engine, true);
+        let leader = target(&engine, false);
+        let patient = engine.active.as_mut().unwrap();
+        patient.life = CharacterLife::Incapacitated {
+            generation: 4,
+            downed: incapacitation::Downed {
+                deadline: Duration::from_secs(8),
+                accumulated_damage_hp: 0.,
+            },
+        };
+        patient.last_damage.health_quarter_points = 0;
+        patient.last_damage.conditions = 2;
+        let attacker = leader.character_id;
+        let from_direction = [1., 0., 0.];
+        let raw_hp = 1000.;
+        let request = match cause {
+            4 => Request::AirStrikeExplosion {
+                raw_hp,
+                from_direction,
+                attacker,
+            },
+            6 => Request::StructuralExplosion {
+                raw_hp,
+                from_direction,
+                attacker,
+                objective_id: 0x0c80_0001,
+            },
+            9 => Request::StructuralArea {
+                raw_hp,
+                from_direction,
+                attacker,
+            },
+            _ => Request::AirStrikeGas {
+                raw_hp,
+                from_direction,
+                attacker,
+            },
+        };
+        let mut native = states(v, native(0, false));
+        let plan = engine
+            .prepare_acquisition_character_effects(
+                &[(v, request), (v, request)],
+                &native,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        engine
+            .install_acquisition_character_effects(plan, &mut native)
+            .unwrap();
+        assert!(matches!(
+            actor(&engine, v).life,
+            CharacterLife::AwaitingRespawn { .. }
+        ));
+        let killer = actor(&engine, leader);
+        assert_eq!(killer.reward_statistics.get(&24), Some(&1));
+        assert_eq!(killer.reward_statistics.get(&10), None);
+        for recipient in [killer, actor(&engine, v)] {
+            let deaths = death_notifications::deaths(recipient);
+            assert_eq!(deaths.len(), 1);
+            assert_eq!(&deaths[0][2..11], &[0, 0, 0, 1, cause, 255, 255, 255, 255]);
+        }
+    }
+}
+
+#[test]
+fn kill_message_unowned_vehicle_loss_is_not_an_occupant_suicide() {
+    for retail_212 in [true, false] {
+        let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+            crate::human_kill_reward_tests::fixture(),
+            0.25,
+        );
+        if retail_212 {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        let v = target(&engine, true);
+        engine.active.as_mut().unwrap().mounted_seat = Some(3);
+        let mut state = native(0, true);
+        let request = Request::VehicleDeathOccupant {
+            last_attacker: 0x0c80_0007,
+            vehicle_vector: [0., 5., 0.],
+        };
+        let plan = engine
+            .plan_acquisition_character_effect(v, request, state, Duration::from_secs(1))
+            .unwrap();
+        engine
+            .commit_acquisition_character_effect(plan, &mut state)
+            .unwrap();
+        let victim = actor(&engine, v);
+        let attacker = if retail_212 {
+            u16::MAX
+        } else {
+            v.character_id as u16
+        };
+        assert_eq!(&notice(victim)[2..4], &attacker.to_be_bytes());
+        assert_eq!(notice(victim)[6], 5);
+        assert_ne!(notice(victim)[11] & 0x40, 0);
+        assert_eq!(
+            victim.reward_statistics.get(&13).copied().unwrap_or(0),
+            i32::from(!retail_212)
+        );
+    }
+}
+
+#[test]
+fn kill_message_strike_does_not_repeat_a_delivered_downing_hit() {
+    let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+        crate::human_kill_reward_tests::fixture(),
+        0.25,
+    );
+    engine.v212 = crate::dev_placement::tests::v212();
+    let v = target(&engine, false);
+    crate::human_kill_reward_tests::hit(&mut engine, 0, 1000).unwrap();
+    assert!(matches!(
+        actor(&engine, v).life,
+        CharacterLife::Incapacitated { .. }
+    ));
+    for a in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        assert_eq!(death_notifications::deaths(a).len(), 1);
+        a.pending_notifications.clear();
+    }
+    // A different leader joins after the collapse. Only this new squad
+    // member needs a feed row when the strike earns EnemyFinished.
+    let mut leader = crate::human_kill_reward_tests::fixture()
+        .active
+        .take()
+        .unwrap();
+    leader.reservation.player = 2;
+    leader.reservation.id = "synthetic-finisher".to_owned();
+    leader.squad_catalog = std::sync::Arc::new(
+        engine
+            .spawn_catalog
+            .as_ref()
+            .unwrap()
+            .for_squad(17)
+            .unwrap(),
+    );
+    engine.peers.insert(leader.reservation.id.clone(), leader);
+    let mut state = native(0, false);
+    let request = Request::AirStrikeExplosion {
+        raw_hp: 1000.,
+        from_direction: [1., 0., 0.],
+        attacker: 0x0380_0002,
+    };
+    let plan = engine
+        .plan_acquisition_character_effect(v, request, state, Duration::from_secs(2))
+        .unwrap();
+    engine
+        .commit_acquisition_character_effect(plan, &mut state)
+        .unwrap();
+    assert!(matches!(
+        actor(&engine, v).life,
+        CharacterLife::AwaitingRespawn { .. }
+    ));
+    let leader = &engine.peers["synthetic-finisher"];
+    assert_eq!(&notice(leader)[2..7], &[0, 2, 0, 0, 4]);
+    assert_eq!(leader.reward_statistics.get(&24), Some(&1));
+    assert_eq!(leader.reward_statistics.get(&10), None);
+    for a in [actor(&engine, v), engine.active.as_ref().unwrap()] {
+        assert!(death_notifications::deaths(a).is_empty());
+    }
+}
+
+#[test]
+fn kill_message_fire_changes_suicide_to_enemy_kill_only_on_1793() {
+    for retail_212 in [false, true] {
+        let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+            crate::human_kill_reward_tests::fixture(),
+            0.25,
+        );
+        if retail_212 {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        let victim = target(&engine, false);
+        let leader = target(&engine, true);
+        let mut state = native(0, false);
+        let request = Request::StructuralArea {
+            raw_hp: 1000.,
+            from_direction: [1., 0., 0.],
+            attacker: leader.character_id,
+        };
+        let plan = engine
+            .plan_acquisition_character_effect(victim, request, state, Duration::from_secs(1))
+            .unwrap();
+        engine
+            .commit_acquisition_character_effect(plan, &mut state)
+            .unwrap();
+        let v = actor(&engine, victim);
+        let killer = actor(&engine, leader);
+        assert_eq!(notice(v)[6], 9);
+        assert_eq!(&notice(v)[2..6], &[0, u8::from(retail_212), 0, 0]);
+        assert_eq!(
+            killer.reward_statistics.get(&10).copied().unwrap_or(0),
+            i32::from(retail_212)
+        );
+        assert_eq!(
+            v.reward_statistics.get(&13).copied().unwrap_or(0),
+            i32::from(!retail_212)
+        );
+        assert_eq!(engine.pending_reward_batch().len(), usize::from(retail_212));
+    }
 }

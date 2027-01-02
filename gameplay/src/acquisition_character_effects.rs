@@ -70,6 +70,7 @@ pub enum Request {
     },
     /// A qualified target in the Structural objective's periodic damage scan.
     StructuralArea {
+        attacker: u32,
         raw_hp: f32,
         from_direction: [f32; 3],
     },
@@ -382,7 +383,9 @@ impl<W: Write> Engine<W> {
                     same_team,
                     rules.friendly_fire_multiplier(),
                 )?;
-                if bot_plant.is_some() {
+                // An objective handle or missing destroyer is not the occupant.
+                // Keep the original damage calculation and legitimate self kills.
+                if bot_plant.is_some() || (self.v212.is_some() && last_attacker >> 24 != 3) {
                     damage.attacker = u32::MAX;
                 }
                 (
@@ -485,6 +488,7 @@ impl<W: Write> Engine<W> {
                 )
             }
             Request::StructuralArea {
+                attacker,
                 raw_hp,
                 from_direction,
             } => {
@@ -503,7 +507,11 @@ impl<W: Write> Engine<W> {
                     },
                     damage::DamageKind::Bullet,
                     9,
-                    target.character_id,
+                    if self.v212.is_some() {
+                        attacker
+                    } else {
+                        target.character_id
+                    },
                     9,
                     -1,
                     from_direction,
@@ -598,12 +606,17 @@ impl<W: Write> Engine<W> {
             };
             // No default FF tuning for a live world effect. Self source is
             // base1, and distinct resolved same-team attackers use bound rules.
-            if attacker != target.character_id {
+            // Fire was previously self-sourced. Changing its credit must not
+            // change the authored dose or apply a new friendly-fire reduction.
+            let burning = matches!(request, Request::StructuralArea { .. });
+            if !burning && attacker != target.character_id {
                 self.character_damage_rules
                     .as_ref()
                     .ok_or("acquisition_character_damage_rules_missing")?;
             }
-            let incoming_base = if let Some(origin) = bot_plant {
+            let incoming_base = if burning {
+                1.
+            } else if let Some(origin) = bot_plant {
                 let exact_self = target.character_id == 0x0380_0000 | u32::from(origin.player)
                     && target.generation == origin.life
                     && self
@@ -704,22 +717,46 @@ impl<W: Write> Engine<W> {
                 ))?;
                 audit["damage_publication_hex"] = json!(protocol::encode_hex(packets.shared()));
                 plan.packets = Some(packets);
-                if !rocket && plan.expected.health > 0 && damage.health_quarter_points == 0 {
-                    plan.notice = Some(
-                        self.plan_character_effect_notice(
-                            death_notifications::CharacterEffectNoticeRequest {
-                                world: target.world,
-                                victim: target.character_id as u16,
-                                attacker,
-                                source_type,
-                                source_index,
-                                location: raw.hit_location,
-                                mounted: native
-                                    .associated_vehicle
-                                    .ok_or("acquisition_character_vehicle_association_missing")?,
-                            },
-                        )?,
-                    );
+                // A strike can finish a patient outside the original killer's
+                // squads. Expiry and sub-threshold hits never earn a finish.
+                let finish = self.v212.is_some()
+                    && plan.expected.health == 0
+                    && matches!(plan.life, Some(CharacterLife::AwaitingRespawn { .. }))
+                    && matches!(
+                        request,
+                        Request::AirStrikeExplosion { .. }
+                            | Request::AirStrikeGas { .. }
+                            | Request::StructuralExplosion { .. }
+                            | Request::StructuralArea { .. }
+                    )
+                    && match plan.expected.life {
+                        LifeIdentity::Incapacitated(d) => !d.is_expired(now),
+                        LifeIdentity::Bot { downed: true, .. } => self
+                            .bot_revivable(target.character_id as u16, now)
+                            .is_some(),
+                        _ => false,
+                    };
+                if !rocket
+                    && (plan.expected.health > 0 || finish)
+                    && damage.health_quarter_points == 0
+                {
+                    let mut notice = self.plan_character_effect_notice(
+                        death_notifications::CharacterEffectNoticeRequest {
+                            world: target.world,
+                            victim: target.character_id as u16,
+                            attacker,
+                            source_type,
+                            source_index,
+                            location: raw.hit_location,
+                            mounted: native
+                                .associated_vehicle
+                                .ok_or("acquisition_character_vehicle_association_missing")?,
+                        },
+                    )?;
+                    if finish {
+                        notice.exclude_notified(self);
+                    }
+                    plan.notice = Some(notice);
                 }
                 plan.consequences = Some(events::plan_character_effect_consequences(
                     self,
@@ -854,6 +891,7 @@ macro_rules! actor_effect_state {
     };
 }
 actor_effect_state! {
+    notified_collapses: std::collections::BTreeSet<u16>,
     life: CharacterLife,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     tracking: player_tracking::PlayerTracking,

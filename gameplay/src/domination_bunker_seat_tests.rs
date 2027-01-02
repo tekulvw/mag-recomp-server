@@ -1095,3 +1095,69 @@ fn a_turret_wreck_kills_only_the_gunner() {
         .unwrap();
     assert_eq!(audit.len(), 2, "the objective path kills everyone");
 }
+
+#[test]
+fn kill_message_domination_hospital_and_fire_keep_the_reward_actor() {
+    use crate::objective_control::{NativeClass, NativeEntry};
+    use crate::replication::{ObjectiveControlDelta, ObjectiveState, ObjectiveStateActor};
+    let (mut engine, mut native) = occupant_fixture();
+    engine.v212 = crate::dev_placement::tests::v212();
+    let mut area = domination_structural_world::AreaDamageState::default();
+    let mut entry = NativeEntry {
+        class: NativeClass::Structural,
+        previous: ObjectiveState::Activated,
+        delta: ObjectiveControlDelta {
+            object_index: 7,
+            state_actor: ObjectiveStateActor {
+                state: ObjectiveState::Completed,
+                change_time_ms: 1,
+                actor_index: u16::MAX,
+            },
+            expiration_time_ms: 0,
+            deactivation_time_ms: 0,
+            health_percent: 0,
+        },
+        actor_generation: None,
+        reward_actor: Some(0),
+        active_trigger_index: Some(0),
+        bot_plant: None,
+    };
+    area.observe_entry(&engine, entry);
+    let destroyer = area.destroyer(&engine, 7).unwrap();
+    let candidate = engine
+        .prepare_hospital_occupants(
+            5,
+            0x0380_0000 | u32::from(destroyer),
+            &native,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+    engine
+        .record_acquisition_character_effects(candidate, &mut native, 1)
+        .unwrap();
+    let victim = engine.active.as_ref().unwrap();
+    let notices = death_notifications::deaths(victim);
+    assert_eq!(notices.len(), 1);
+    assert_eq!(&notices[0][2..7], &[0, 0, 0, 1, 5]);
+    assert_eq!(victim.reward_statistics.get(&13), None);
+    entry.delta.state_actor.state = ObjectiveState::Repairing;
+    entry.reward_actor = Some(1);
+    area.observe_entry(&engine, entry);
+    assert_eq!(area.destroyer(&engine, 7), Some(0));
+    engine
+        .peers
+        .values_mut()
+        .next()
+        .unwrap()
+        .allocation_sequence += 1;
+    assert_eq!(area.destroyer(&engine, 7), None);
+    entry.delta.state_actor.state = ObjectiveState::Repaired;
+    area.observe_entry(&engine, entry);
+    engine
+        .peers
+        .values_mut()
+        .next()
+        .unwrap()
+        .allocation_sequence -= 1;
+    assert_eq!(area.destroyer(&engine, 7), None);
+}
