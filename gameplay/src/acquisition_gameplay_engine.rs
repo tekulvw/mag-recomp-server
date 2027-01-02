@@ -309,6 +309,12 @@ pub(crate) struct Runtime {
     pub(crate) arrival_requests: BTreeMap<u32, crate::acquisition_delivery::ArrivalRequest>,
 }
 impl Runtime {
+    pub(crate) fn retire_structural_caller(&mut self, player: u16) {
+        if let Some(runtime) = &mut self.structural {
+            runtime.retire_caller(player);
+        }
+    }
+
     /// LOCAL DIAGNOSTIC (headless simulation and test worlds only): see
     /// `acquisition_structural::Runtime::queue_scripted_state`.
     pub(crate) fn queue_structural_state(

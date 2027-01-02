@@ -328,3 +328,82 @@ fn trigger_damage_and_owner_callback_do_not_require_a_source_position_sample() {
     assert_eq!(second[0]["owner_progressed"], true);
     assert_eq!(objectives.state(STRUCTURAL), Some(ARMING));
 }
+
+#[test]
+fn handover_leader_barrage_cannot_reuse_the_same_reservation_string() {
+    let mut engine = armed_world();
+    engine.v212 = crate::dev_placement::tests::v212();
+    let first = strike(&mut engine, 47, "Accumulated", false);
+    engine
+        .record_acquisition_character_effects(first, &mut BTreeMap::new(), 1)
+        .unwrap();
+    actor_mut(&mut engine, 0).allocation_sequence += 1;
+    let second = strike(&mut engine, 55, "Destroyed", false);
+    assert!(
+        second
+            .audit()
+            .iter()
+            .any(|row| row["op"] == "structure_strike_damage" && row["attacker"] == u32::MAX)
+    );
+}
+
+#[test]
+fn handover_precision_cannot_recover_a_missing_source_from_the_slot() {
+    let mut engine = armed_world();
+    engine.v212 = crate::dev_placement::tests::v212();
+    let mut world = engine.objective_world.take().unwrap();
+    let targets = [crate::active_ability_precision::PrecisionTarget {
+        object_index: STRUCTURAL,
+        team: 0,
+        position: None,
+    }];
+    assert!(
+        engine
+            .stage_precision_strike(&mut world, &targets, 0x0c80_000b, None, 0, 1)
+            .unwrap()
+    );
+    assert_eq!(world.script_actor(STRUCTURAL), None);
+    for millis in 100..103 {
+        let now = Duration::from_millis(millis);
+        world.begin_native_tick(now);
+        world.tick_native_object(STRUCTURAL, now, &BTreeMap::new());
+    }
+    let entry = world.take_native_entries().pop().unwrap();
+    assert!(entry.requires_authored_explosion());
+    assert_eq!(entry.reward_actor, None);
+}
+
+#[test]
+fn handover_domination_trigger_arming_and_fuse_retain_only_original_credit() {
+    for takeover in [None, Some(55), Some(65)] {
+        let mut engine = armed_world();
+        engine.v212 = crate::dev_placement::tests::v212();
+        for (ms, result, armed) in [(47, "Accumulated", false), (55, "Destroyed", true)] {
+            let step = strike(&mut engine, ms, result, armed);
+            engine
+                .record_acquisition_character_effects(step, &mut BTreeMap::new(), 1)
+                .unwrap();
+        }
+        for ms in [55, 65, 95] {
+            if takeover == Some(ms) {
+                engine.retire_damage_attacker(0);
+            }
+            if ms > 55 {
+                let world = engine.objective_world.as_mut().unwrap();
+                let now = Duration::from_millis(ms);
+                world.begin_native_tick(now);
+                world.tick_native_object(STRUCTURAL, now, &BTreeMap::new());
+            }
+        }
+        let world = engine.objective_world.as_mut().unwrap();
+        let entry = world.take_native_entries().pop().unwrap();
+        assert!(entry.requires_authored_explosion());
+        let owner = takeover.is_none().then_some(0);
+        assert_eq!(entry.reward_actor, owner);
+        assert_eq!(world.script_actor(STRUCTURAL), owner);
+        assert_eq!(
+            entry.delta.state_actor.actor_index,
+            owner.unwrap_or(u16::MAX)
+        );
+    }
+}

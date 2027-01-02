@@ -49,6 +49,7 @@ impl ProgressionSnapshot {
 #[serde(rename_all = "snake_case")]
 pub enum RewardKind {
     EnemyKilled,
+    EnemyVehicleDestroyed,
     EnemyKillAssist,
     EnemyFinished,
     TeammateHealed,
@@ -116,6 +117,8 @@ impl RewardKind {
             // Gameplay commits own kills, finishing moves (24) and revives (34).
             // Their later XP receipts must not increment those events again.
             Self::EnemyKilled | Self::EnemyFinished | Self::TeammateResuscitated => None,
+            // One acknowledged hull, translated to 1793 stat 22 by the live adapter.
+            Self::EnemyVehicleDestroyed => Some(crate::vehicle_rewards::DESTROYED_STAT),
             Self::PrimaryObjectiveActivated => Some(37),
             Self::PrimaryObjectiveSecured => Some(38),
             Self::PrimaryObjectiveCompleted => Some(39),
@@ -466,7 +469,9 @@ pub(crate) fn check_rewards(rewards: &[RewardEvent]) -> Result<(), &'static str>
             && (!frago
                 || !((matches!(
                     reward.kind,
-                    RewardKind::EnemyKilled | RewardKind::EnemyKillAssist
+                    RewardKind::EnemyKilled
+                        | RewardKind::EnemyKillAssist
+                        | RewardKind::EnemyVehicleDestroyed
                 ) && reward.units == 1)
                     || reward.kind.is_frago_action(reward.units)
                     || reward.kind.is_frago_objective(reward.units)))
@@ -507,6 +512,8 @@ impl<W: Write> Engine<W> {
         }
     }
     pub(crate) fn remember_round_participant(&mut self, actor: &Active) {
+        // Release and expiry can precede the next allocation by many ticks.
+        self.retire_damage_attacker(actor.reservation.player);
         if self.match_profiles.is_some()
             && self
                 .released_reservations

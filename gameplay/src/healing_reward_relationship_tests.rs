@@ -577,3 +577,23 @@ fn human_medkit_and_bot_self_healing_never_overlap() {
         );
     }
 }
+
+#[test]
+fn retired_attacker_cannot_suppress_healing_credit_after_slot_reuse() {
+    let (mut engine, bot) = fixture();
+    engine.v212 = crate::dev_placement::tests::v212();
+    remembered(&mut engine, 0x0380_0003, 0x0380_0000);
+    engine
+        .bot_registry
+        .bots
+        .get_mut(&bot)
+        .unwrap()
+        .damage
+        .last_attacker = 0x0380_0003;
+    engine.retire_damage_attacker(3);
+    assert_tick(&mut engine, true);
+    assert_eq!(
+        engine.bot_registry.bots[&bot].damage.last_attacker,
+        u32::MAX
+    );
+}

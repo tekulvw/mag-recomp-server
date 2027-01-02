@@ -363,16 +363,11 @@ impl<W: Write> Engine<W> {
                 "late_entry":late,"squads":squads}),
             wall,
         )?;
-        let previous = self.active.take();
+        // Keep the current actor visible when retiring old damage claims.
         for admission in prepared {
-            self.install_reserved(admission, now);
-            let actor = self
-                .active
-                .take()
-                .expect("prepared party admission installed");
+            let actor = self.admit_reserved(admission, now);
             self.peers.insert(actor.reservation.id.clone(), actor);
         }
-        self.active = previous;
         self.party_reservations.cohorts.insert(
             binding.cohort_id.into(),
             Cohort::Reserved {

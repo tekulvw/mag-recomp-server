@@ -394,6 +394,7 @@ impl<W: Write> Engine<W> {
                         policy: Some(&setup.ground_damage),
                         filter_row: setup.filter_rows[VEHICLE_QUERY_LAYER],
                         limits: setup.physics.query_limits,
+                        frago: Default::default(),
                         domination_blast: None,
                     },
                     &mut ground,

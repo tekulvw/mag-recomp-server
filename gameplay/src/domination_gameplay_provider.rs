@@ -440,6 +440,11 @@ impl<W: Write> Provider<'_, W> {
                 policy: Some(&self.state.ground_damage),
                 filter_row: self.state.filter_rows[6],
                 limits: physics.query_limits,
+                frago: crate::frago::Frame {
+                    domination_assignments: Some(&self.state.assignments),
+                    helo: self.state.helo.as_ref(),
+                    ..Default::default()
+                },
                 domination_blast: Some((
                     BlastCollision {
                         filter_rows: &self.state.filter_rows,
@@ -660,9 +665,8 @@ impl<W: Write> Provider<'_, W> {
                 std::mem::replace(&mut self.engine.ground_runtime, self.ground.clone());
             let previous_bunkers = self.engine.bunker_world.replace(bunkers.clone());
             let result = (|| {
-                // On 2.12 the destroy blast is the completing player's, like
-                // the occupant kills (`occupant_attacker`); otherwise the
-                // objective's.
+                // The blast and occupant deaths share the same credit,
+                // including an unowned destruction on 1793.
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
@@ -831,9 +835,11 @@ impl<W: Write> Provider<'_, W> {
                     carrier.respawn_wave = None;
                 }
             }
+            let was_critical = carrier.damage.state == crate::replication::VehicleState::Critical;
             let changed = carrier.damage.tick(profile, thresholds, dt)?;
             let transition = carrier.damage.update_state(profile, dt)?;
             let wire = carrier.damage.wire;
+            let attacker = carrier.damage.effect_attacker();
             if changed
                 || matches!(
                     transition,
@@ -855,6 +861,35 @@ impl<W: Write> Provider<'_, W> {
                     self.engine.wire_profile,
                 )?);
             }
+            if self.engine.v212.is_some()
+                && matches!(
+                    transition,
+                    HullTransition::Critical | HullTransition::Destroyed
+                )
+                && !was_critical
+                && !self.engine.v212_helo_hidden()
+                && let Some(pose) = carrier.current_pose
+            {
+                self.engine.stage_vehicle_destroyed(
+                    crate::vehicle_rewards::Destruction {
+                        object: 0x0280_0000 | u32::from(index),
+                        // Recovery and another flight require later simulation ticks.
+                        life: self.now.as_millis() as u64,
+                        team: carrier.creation(0, 0).base.team,
+                        attacker,
+                        position: pose.position,
+                    },
+                    self.now,
+                    crate::frago::Frame {
+                        domination_assignments: Some(&self.state.assignments),
+                        ground: self.ground.as_ref(),
+                        helo: self.state.helo.as_ref(),
+                        ..Default::default()
+                    },
+                    &mut self.audit,
+                )?;
+            }
+            let carrier = &mut self.state.helo.as_mut().unwrap().carriers[slot];
             match transition {
                 HullTransition::Destroyed => {
                     let position = carrier
@@ -866,7 +901,7 @@ impl<W: Write> Provider<'_, W> {
                         index,
                         position,
                         &passengers,
-                        wire.last_attacker,
+                        attacker,
                         profile.destruction,
                     )?;
                 }
@@ -1277,18 +1312,9 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
             )?;
-            // 2.12: the occupants of a hospital destroyed by its objective are
-            // killed by the player who completed it (kill feed and credit),
-            // not by the objective, which credits each victim with itself.
-            let occupant_attacker = match completer {
-                Some(player)
-                    if request.hook == VehicleHook::OnFspDeactivate
-                        && self.engine.v212.is_some() =>
-                {
-                    0x0380_0000 | u32::from(player)
-                }
-                _ => damage_id,
-            };
+            let occupant_attacker = self
+                .engine
+                .hospital_destruction_attacker(damage_id, completer);
             self.stage_hospital_update_with(update, occupant_attacker)?;
         }
         Ok(())
@@ -1376,7 +1402,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
                 BlastSource::Structural {
                     objective_id: 0x0c80_0000 | u32::from(index),
                 },
-                0x0380_0000 | u32::from(entry.delta.state_actor.actor_index),
+                if self.engine.v212.is_some() && entry.delta.state_actor.actor_index == u16::MAX {
+                    u32::MAX
+                } else {
+                    0x0380_0000 | u32::from(entry.delta.state_actor.actor_index)
+                },
                 blast,
                 BlastCollision {
                     filter_rows: &self.state.filter_rows,
@@ -2540,5 +2570,163 @@ mod ability_number_tests {
             assert_eq!(ability_number(ability, CommandTable::V1), v1);
             assert_eq!(ability_number(ability, CommandTable::V212), v212);
         }
+    }
+}
+
+#[test]
+fn vehicle_destroyed_xp_carrier_uses_detached_order_once_at_hull_death() {
+    use crate::domination_helo::FlightState;
+    use crate::domination_helo_damage::DamageDose;
+    use crate::protocol_v212::{
+        OptIn,
+        live::{Dialect, LiveConfig},
+    };
+    let mut engine =
+        crate::domination_structural_world::hospital_rocket_helo_damage::tests::frag_fixture(true);
+    engine.v212 = Some(Dialect::new(
+        OptIn::from_value(Some("1")).unwrap(),
+        LiveConfig::default()
+            .with_vehicles(Some("helo"), None, None)
+            .unwrap(),
+    ));
+    let actor = engine.active.as_mut().unwrap();
+    crate::vehicle_rewards::enable(actor, 2);
+    actor.reservation.character.frago_bonus_enabled = Some(true);
+    let player = actor.reservation.player;
+    let mut state = engine.domination_gameplay.take().unwrap().state;
+    state.vehicle_waves =
+        Some(crate::acquisition_vehicle_waves::VehicleWaves::start(0, [20000, 20000]).unwrap());
+    let hull = &mut state.helo.as_mut().unwrap().carriers[0];
+    let profile = state
+        .helo_damage
+        .as_ref()
+        .unwrap()
+        .profile(hull.source.faction)
+        .unwrap();
+    state.assignments[16].as_mut().unwrap().assignment =
+        crate::acquisition_objective_runtime::Assignment {
+            primary_index: u16::MAX,
+            tagged_object: 0x0280_0000 | u32::from(hull.source.object_index),
+        };
+    let rules = engine
+        .bunker_world
+        .as_ref()
+        .unwrap()
+        .damage_catalog()
+        .rules();
+    assert!(
+        hull.damage
+            .apply(
+                FlightState::Hover,
+                profile,
+                rules,
+                DamageDose {
+                    hp: 200.,
+                    attacker: 0x0380_0000 | u32::from(player),
+                    location_and_type: 2,
+                    source_object: u32::MAX,
+                    user_data: 0
+                }
+            )
+            .unwrap()
+    );
+    let mut native = engine.owned_acquisition_characters();
+    let mut provider = Provider {
+        ground: engine.ground_runtime.clone(),
+        bunkers: engine.bunker_world.clone(),
+        engine: &mut engine,
+        native: &mut native,
+        state,
+        phase: MatchPhase::Playing,
+        now: Duration::from_millis(1200),
+        audit: vec![],
+        messages: vec![],
+        packets: vec![],
+    };
+    provider.prepare_helo_damage().unwrap();
+    provider.prepare_helo_damage().unwrap();
+    let rewards = provider.engine.pending_reward_batch();
+    let hulls: Vec<_> = rewards
+        .iter()
+        .filter(|r| r.kind == crate::progression::RewardKind::EnemyVehicleDestroyed)
+        .collect();
+    assert_eq!(hulls.len(), 1);
+    assert_eq!((hulls[0].player_id, hulls[0].frago), (player, Some(true)));
+}
+
+#[test]
+fn vehicle_burnout_carrier_riders_do_not_inherit_a_retired_attacker() {
+    let (mut engine, _, _) = crate::helo_redeploy::tests::fixture();
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("helo"), None, None)
+            .unwrap(),
+    ));
+    let peer = &engine.peers["synthetic-rocket-target"];
+    let actor = engine.active.as_mut().unwrap();
+    actor.spawned_loadout = peer.spawned_loadout.clone();
+    actor.current_inventory_handle = peer.current_inventory_handle;
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    state.vehicle_waves =
+        Some(crate::acquisition_vehicle_waves::VehicleWaves::start(0, [20000, 20000]).unwrap());
+    let fleet = state.helo.as_mut().unwrap();
+    fleet.last_tick = Some(Duration::ZERO);
+    let hull = &mut fleet.carriers[0];
+    let profile = state
+        .helo_damage
+        .as_ref()
+        .unwrap()
+        .profile(hull.source.faction)
+        .unwrap();
+    let rules = engine
+        .bunker_world
+        .as_ref()
+        .unwrap()
+        .damage_catalog()
+        .rules();
+    hull.damage
+        .apply(
+            crate::domination_helo::FlightState::Hover,
+            profile,
+            rules,
+            crate::domination_helo_damage::DamageDose {
+                hp: 90.,
+                attacker: 0x0380_0002,
+                location_and_type: 2,
+                source_object: u32::MAX,
+                user_data: 0,
+            },
+        )
+        .unwrap();
+    hull.damage.update_state(profile, 0.).unwrap();
+    assert_eq!(
+        hull.damage.state,
+        crate::replication::VehicleState::Critical
+    );
+    engine.retire_vehicle_attacker(2);
+    let mut native = engine.owned_acquisition_characters();
+    let mut provider = Provider {
+        state: engine.domination_gameplay.take().unwrap().state,
+        ground: engine.ground_runtime.clone(),
+        bunkers: engine.bunker_world.clone(),
+        engine: &mut engine,
+        native: &mut native,
+        phase: MatchPhase::Playing,
+        now: Duration::from_secs(2),
+        audit: vec![],
+        messages: vec![],
+        packets: vec![],
+    };
+    provider.prepare_helo_damage().unwrap();
+    for rider in engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .filter(|a| a.reservation.player < 2)
+    {
+        assert!(!rider.life.is_alive());
+        assert_eq!(rider.last_damage.last_attacker, u32::MAX);
+        assert_eq!(rider.reward_statistics.get(&13), None);
     }
 }

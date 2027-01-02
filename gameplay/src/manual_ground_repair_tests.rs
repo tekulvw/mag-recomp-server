@@ -801,3 +801,16 @@ fn acquisition_apc_repair_uses_modifier_work_and_friendly_damage_credit_policy()
         }
     }
 }
+
+#[test]
+fn vehicle_burnout_retired_damage_cannot_suppress_ground_repair_work() {
+    let mut engine = fixture();
+    crate::manual_ground_repair_domination_tests::add_peer(&mut engine, 7, 0, 1);
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.retire_vehicle_attacker(7);
+    repair(&mut engine, TARGET, 4000, Transport::Tcp).unwrap();
+    assert_eq!(
+        engine.active.as_ref().unwrap().reward_statistics.get(&35),
+        Some(&1)
+    );
+}

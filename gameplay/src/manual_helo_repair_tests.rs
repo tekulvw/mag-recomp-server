@@ -334,3 +334,17 @@ fn a_dead_client_on_its_deploy_screen_is_not_sent_a_burning_helicopter() {
         assert_eq!(engine.active.as_ref().unwrap().pending_shared, expected);
     }
 }
+
+#[test]
+fn vehicle_burnout_retired_damage_cannot_suppress_helo_repair_work() {
+    let mut engine = helo_repair_fixture(0);
+    add_peer(&mut engine, 2, 0, 1);
+    damage_helo(&mut engine, 80., 0x0380_0002);
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.retire_vehicle_attacker(2);
+    repair(&mut engine, HELO, 2000, Transport::Tcp).unwrap();
+    assert_eq!(
+        engine.active.as_ref().unwrap().reward_statistics.get(&35),
+        Some(&1)
+    );
+}

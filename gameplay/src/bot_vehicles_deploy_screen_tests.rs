@@ -196,6 +196,7 @@ fn destroy(engine: &mut World, ms: u64) {
         policy: None,
         filter_row: 0,
         limits: Default::default(),
+        frago: Default::default(),
         domination_blast: Some((
             BlastCollision {
                 filter_rows: &[0; 32],

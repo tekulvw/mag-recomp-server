@@ -1071,6 +1071,15 @@ impl BunkerWorld {
         Ok(())
     }
 
+    /// A later turret wreck or repair must not name the slot's next owner.
+    pub(crate) fn retire_attacker(&mut self, attacker: u32) {
+        for bunker in self.bunkers.values_mut() {
+            if bunker.damage.last_attacker == attacker {
+                bunker.damage.last_attacker = u32::MAX;
+            }
+        }
+    }
+
     /// True when this world holds source-bound hospitals addressed by their
     /// own family-13 index, rather than the legacy single Alpha bunker.
     pub(crate) fn has_indexed_hospitals(&self) -> bool {
@@ -2646,6 +2655,28 @@ mod domination_placement_tests {
     /// gunner dies, passengers and spawns stay, the gunner seat closes, and
     /// the wire state is Destroyed (4). Only the objective cycle destroys the
     /// hospital itself (all occupants die), and either restores it.
+    #[test]
+    fn retired_attacker_cannot_be_named_for_a_delayed_turret_wreck() {
+        let mut engine = crate::human_kill_reward_tests::fixture();
+        engine.v212 = crate::dev_placement::tests::v212();
+        let mut world = hospital_world();
+        let hospital = world.bunkers.get_mut(&11).unwrap();
+        hospital.profile.critical_loss_percent_per_second = 3.;
+        hospital
+            .apply_vehicle_damage(190., 0x0380_0007, 0x12, 0, Duration::ZERO)
+            .unwrap();
+        engine.bunker_world = Some(world);
+        engine.retire_damage_attacker(7);
+        let wreck = engine
+            .bunker_world
+            .as_mut()
+            .unwrap()
+            .advance_domination_hospital_damage_with(Duration::from_secs(2), true)
+            .unwrap();
+        assert!(wreck[0].0.kills_gunner());
+        assert_eq!(wreck[0].1, u32::MAX);
+    }
+
     #[test]
     fn v212_damage_wrecks_only_the_turret_and_the_objective_destroys_the_hospital() {
         let mut world = hospital_world();

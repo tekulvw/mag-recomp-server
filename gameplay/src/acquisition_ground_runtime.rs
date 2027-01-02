@@ -149,6 +149,7 @@ pub struct Vehicle {
     damage_user_data: u32,
     damage_source_object: u32,
     pub last_attacker: u32,
+    pub(crate) attacker_retired: bool,
     pub(crate) bot_plant_source: Option<crate::objective_control::BotPlantSource>,
     pub damage_changed: bool,
     pub vaporize_on_death: bool,
@@ -281,6 +282,16 @@ impl Vehicle {
         !self.is_dead() && self.health_percent() < 15.0
     }
 
+    /// Replication retains the original hit. Later effects must never resolve
+    /// that slot against a different character.
+    pub(crate) fn effect_attacker(&self) -> u32 {
+        if self.attacker_retired {
+            u32::MAX
+        } else {
+            self.last_attacker
+        }
+    }
+
     pub(crate) fn damage_wire(&self) -> crate::replication::VehicleDamage {
         let conditions = if self.damage_conditions_resolved {
             let percent = self.health_percent();
@@ -309,6 +320,10 @@ impl Vehicle {
         user_data: u32,
     ) -> LifecycleEvent {
         self.last_attacker = attacker;
+        // An ownerless blast cannot renew a retired claim.
+        if attacker != u32::MAX {
+            self.attacker_retired = false;
+        }
         self.bot_plant_source = None;
         // Untyped damage retains its existing condition-suppression behavior.
         self.damage_conditions_resolved = location_and_type != 0;
@@ -326,7 +341,7 @@ impl Vehicle {
         self.damage_changed = true;
         self.event(Effect::DamageChanged {
             health_quarter_points: self.health_quarter_points,
-            last_attacker: self.last_attacker,
+            last_attacker: self.effect_attacker(),
         })
     }
 
@@ -421,6 +436,7 @@ impl Runtime {
             damage_user_data: 0,
             damage_source_object: u32::MAX,
             last_attacker: u32::MAX,
+            attacker_retired: false,
             bot_plant_source: None,
             damage_changed: false,
             vaporize_on_death: false,
@@ -487,6 +503,14 @@ impl Runtime {
     pub fn get(&self, index: u16) -> Option<&Vehicle> {
         self.vehicles.get(&index)
     }
+    pub(crate) fn retire_attacker(&mut self, attacker: u32) {
+        for vehicle in self.vehicles.values_mut() {
+            if vehicle.last_attacker == attacker {
+                vehicle.attacker_retired = true;
+            }
+        }
+    }
+
     pub fn vehicles(&self) -> impl Iterator<Item = &Vehicle> {
         self.vehicles.values()
     }
@@ -761,6 +785,7 @@ impl Runtime {
                         0,
                         0,
                     );
+                    v.attacker_retired = false;
                     events.push(v.event(Effect::DamageReset));
                 }
                 v.vaporize_on_death = false;
@@ -976,16 +1001,9 @@ impl Runtime {
             if hp == v.health_hp {
                 return Ok(vec![]);
             }
-            let source = v.damage_source_object;
-            let bot_plant_source = v.bot_plant_source;
-            let event = v.set_damage_health(
-                hp,
-                v.last_attacker,
-                v.damage_location_and_type,
-                v.damage_user_data,
-            );
-            v.damage_source_object = source;
-            v.bot_plant_source = bot_plant_source;
+            // Decay changes HP without supplying a new hit or attacker.
+            let event = v.set_health(hp);
+            v.pending_death = v.is_dead();
             Ok(vec![event])
         })
     }
@@ -1089,10 +1107,10 @@ impl Runtime {
                 }
                 events.push(v.event(Effect::StateChanged(v.state)));
                 events.push(v.event(Effect::VehicleDestroyed {
-                    attacker: v.last_attacker,
+                    attacker: v.effect_attacker(),
                 }));
                 events.push(v.event(Effect::KillOccupants {
-                    attacker: v.last_attacker,
+                    attacker: v.effect_attacker(),
                     position: v.pose.position,
                 }));
                 events.push(v.event(Effect::DestructionExplosion(destruction)));
@@ -1123,7 +1141,7 @@ impl Runtime {
                         .ok_or("ground_associated_objective_unavailable")?;
                     events.push(v.event(Effect::RequestFspDeactivation {
                         objective,
-                        attacker: v.last_attacker,
+                        attacker: v.effect_attacker(),
                         forced: true,
                     }));
                 }

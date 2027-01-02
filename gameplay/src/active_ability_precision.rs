@@ -101,6 +101,11 @@ impl<W: Write> Engine<W> {
         let Some(index) = objective_index(target_id) else {
             return Ok(false);
         };
+        // On 1793 command_source has already verified the original allocation.
+        // A failed lookup must not fall back to whoever now occupies the slot.
+        if self.v212.is_some() && source.is_none() {
+            return world.stage_precision_strike_with_caller(index, None, None, None);
+        }
         let reward_actor = targets
             .iter()
             .find(|target| target.object_index == index)

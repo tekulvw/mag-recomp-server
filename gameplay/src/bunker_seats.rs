@@ -14,6 +14,20 @@ impl<W: Write> Engine<W> {
                 .is_some_and(structures::BunkerWorld::has_indexed_hospitals)
     }
 
+    /// A missing 1793 completer must remain unowned for both the seat
+    /// deaths and the destroy blast. The objective still owns the hull update.
+    pub(crate) fn hospital_destruction_attacker(
+        &self,
+        objective: u32,
+        completer: Option<u16>,
+    ) -> u32 {
+        if self.v212.is_some() {
+            completer.map_or(u32::MAX, |player| 0x0380_0000 | u32::from(player))
+        } else {
+            objective
+        }
+    }
+
     pub(crate) fn bunker_ownership_after(
         &self,
         index: u16,

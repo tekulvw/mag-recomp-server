@@ -352,3 +352,41 @@ fn late_party_without_one_free_squad_stays_together_on_its_side() {
         Some("party_no_room")
     );
 }
+
+#[test]
+fn late_party_retires_the_attacker_remembered_by_the_active_player_only_on_1793() {
+    for enabled in [false, true] {
+        let files = Files::new();
+        let mut engine = running(&files);
+        if enabled {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        let attacker = 0x0380_0002;
+        engine.active.as_mut().unwrap().last_damage.last_attacker = attacker;
+        let reply = order(&mut engine, &party("cohort-a", 0, &[1, 2, 3]));
+        assert!(reply.ok, "{:?}", reply.error);
+        let patient = engine.active.as_ref().unwrap();
+        assert_eq!(patient.reservation.player, 0);
+        assert_eq!(
+            patient.last_damage.last_attacker,
+            if enabled { u32::MAX } else { attacker }
+        );
+    }
+}
+
+#[test]
+fn a_replacement_bot_does_not_inherit_the_previous_slots_damage() {
+    let files = Files::new();
+    let mut engine = running(&files);
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.active.as_mut().unwrap().last_damage.last_attacker = 0x0380_0002;
+    engine
+        .retire_bot_for_human(2, Duration::from_millis(10), 1)
+        .unwrap();
+    reconcile(&mut engine);
+    assert!(engine.bot_registry.bots.contains_key(&2));
+    assert_eq!(
+        engine.active.as_ref().unwrap().last_damage.last_attacker,
+        u32::MAX
+    );
+}

@@ -166,6 +166,7 @@ pub(crate) struct HullDamage {
     pub(crate) wire: replication::VehicleDamage,
     pub(crate) state: replication::VehicleState,
     destroyed_age: f32,
+    pub(crate) attacker_retired: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -191,6 +192,7 @@ impl HullDamage {
             },
             state: replication::VehicleState::Operational,
             destroyed_age: 0.,
+            attacker_retired: false,
         }
     }
 
@@ -200,6 +202,14 @@ impl HullDamage {
             | (u8::from(percent < thresholds.heavy_percent) << 1)
             | (u8::from(percent < thresholds.critical_percent) << 2)
             | (u8::from(hp == 0.0) << 3)
+    }
+
+    pub(crate) fn effect_attacker(self) -> u32 {
+        if self.attacker_retired {
+            u32::MAX
+        } else {
+            self.wire.last_attacker
+        }
     }
 
     pub(crate) fn health_hp(self) -> f32 {
@@ -257,6 +267,9 @@ impl HullDamage {
             return Ok(false);
         }
         self.wire.last_attacker = dose.attacker;
+        if dose.attacker != u32::MAX {
+            self.attacker_retired = false;
+        }
         self.wire.last_location_and_type = dose.location_and_type;
         self.wire.last_source_object = dose.source_object;
         self.wire.last_user_data = dose.user_data;

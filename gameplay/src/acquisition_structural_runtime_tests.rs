@@ -899,3 +899,99 @@ fn bot_plant_self_damage_requires_the_exact_allocation_and_life() {
         );
     }
 }
+
+#[test]
+fn handover_acquisition_charge_keeps_the_blast_but_not_the_reused_slot() {
+    for (v212, reused) in [(true, true), (true, false), (false, true)] {
+        let mut engine = with_bot_plant_damage_rules(connected_tests::fixture_with_damage(20.));
+        engine.item_catalog = crate::human_kill_reward_tests::combat_items_for_ground_test(0.);
+        engine.collision_world = Some(static_scene());
+        if v212 {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        start_arm(&mut engine);
+        let player = engine.active.as_ref().unwrap().reservation.player;
+        if reused {
+            engine.retire_damage_attacker(player);
+            let replacement = engine.active.as_mut().unwrap();
+            replacement.reservation.id = "synthetic-replacement".into();
+            replacement.allocation_sequence += 1;
+        }
+        let actor = engine.active.as_mut().unwrap();
+        actor.spawned_loadout.as_mut().unwrap().inventories[1].slots[12] = Some(3);
+        actor.tracking.server_position(
+            CharacterPosition {
+                x: 24.,
+                y: 3.,
+                z: 10.,
+            },
+            crate::player_tracking::PositionOrigin::ServerSpawn,
+            111,
+        );
+        tick(&mut engine, 130).unwrap();
+        assert_eq!(state(&engine), ObjectiveState::Completed);
+        let record = last_record(&engine);
+        let hit = record["effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["source_object"] == TARGET && row["on_character_hit"] == true)
+            .unwrap();
+        assert_eq!(
+            hit["attacker"],
+            if v212 && reused {
+                u32::MAX
+            } else {
+                0x0380_0000 | u32::from(player)
+            }
+        );
+        assert_eq!(hit["raw_amount_hp"], 15.);
+    }
+}
+
+#[test]
+fn handover_acquisition_retires_queued_spawn_and_precision_callers_on_departure() {
+    let mut engine = connected_tests::fixture();
+    engine.v212 = crate::dev_placement::tests::v212();
+    let actor = engine.active.take().unwrap();
+    let player = actor.reservation.player;
+    let runtime = crate::acquisition_gameplay_engine::test_support::structural_fixture(
+        engine.acquisition_gameplay.as_mut().unwrap(),
+    );
+    runtime
+        .queued
+        .insert(INDEX, (ObjectiveState::Completed, player));
+    let source = crate::structure_damage::Source {
+        player,
+        generation: 1,
+    };
+    engine
+        .objective_world
+        .as_mut()
+        .unwrap()
+        .stage_precision_strike_with_actor(
+            INDEX,
+            Some(source),
+            Some(crate::objective_control::PrecisionRewardActor::Attacker(
+                player,
+            )),
+        )
+        .unwrap();
+    engine.remember_round_participant(&actor);
+    let runtime = crate::acquisition_gameplay_engine::test_support::structural_fixture(
+        engine.acquisition_gameplay.as_mut().unwrap(),
+    );
+    assert_eq!(
+        runtime.queued[&INDEX],
+        (ObjectiveState::Completed, u16::MAX)
+    );
+    let world = engine.objective_world.as_mut().unwrap();
+    for ms in 100..103 {
+        world.begin_native_tick(clock(ms));
+        world.tick_native_object(INDEX, clock(ms), &BTreeMap::new());
+    }
+    let entry = world.take_native_entries().pop().unwrap();
+    assert!(entry.requires_authored_explosion());
+    assert_eq!(entry.reward_actor, None);
+    assert_eq!(entry.delta.state_actor.actor_index, u16::MAX);
+}

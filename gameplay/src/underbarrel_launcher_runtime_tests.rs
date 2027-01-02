@@ -488,3 +488,23 @@ fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
     assert!(dispatch(&mut engine, &bytes, 1000).unwrap().is_empty());
     assert!(!state(&engine).occupies(0));
 }
+
+#[test]
+fn handover_in_flight_launcher_grenade_retires_without_impact() {
+    let mut engine = fixture();
+    tests::lethal_target(&mut engine);
+    launch(&mut engine, 17, 3, 511, 1000);
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.active.as_mut().unwrap().allocation_sequence += 1;
+    engine
+        .tick_infantry_rockets(Duration::from_millis(1500), 1)
+        .unwrap();
+    assert!(!state(&engine).occupies(3));
+    assert_eq!(
+        engine.peers["synthetic-rocket-target"]
+            .last_damage
+            .health_quarter_points,
+        4
+    );
+    assert!(engine.pending_reward_batch().is_empty());
+}

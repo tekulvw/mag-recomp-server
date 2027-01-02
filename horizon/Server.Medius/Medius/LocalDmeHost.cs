@@ -22,6 +22,8 @@ namespace Server.Medius
     {
         sealed class Reservation
         {
+            public bool VehicleDestroyedEnabled;
+            public bool VehicleDestroyedFragoEnabled;
             public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
@@ -114,7 +116,8 @@ namespace Server.Medius
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
         AdmissionCapabilities _admissionCapabilities;
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
-            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards,
+            bool VehicleDestroyed);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -333,7 +336,7 @@ namespace Server.Medius
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
-                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"));
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("vehicle_destroyed_rewards_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -718,6 +721,8 @@ namespace Server.Medius
         {
         var progressionCatalog = _store.ProgressionCatalog;
         bool assistRewardsEnabled = capabilities.AssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
+        bool vehicleDestroyed = capabilities.VehicleDestroyed && _applicationId == 20231 &&
+            session.WireProtocolVersion == 1793 && progressionCatalog?.VehicleDestroyedEnabled == true;
         string metricsWorld = MetricsWorld;
         client.RoundTripMeasured = elapsed => MagMetrics.Shared.RoundTrip(metricsWorld, elapsed);
         var reservation = new Reservation {
@@ -725,6 +730,8 @@ namespace Server.Medius
             Faction = character.Faction, Notify = notify, WireProtocol = session.WireProtocolVersion, Client = client, Deadline = DateTime.UtcNow.AddSeconds(30),
             QueueSession = request == null ? null : session,
             QueueRequest = request,
+            VehicleDestroyedEnabled = vehicleDestroyed,
+            VehicleDestroyedFragoEnabled = vehicleDestroyed && capabilities.FragoKillBonus && progressionCatalog?.FragoBonusEnabled == true,
             FragoActionBonusEnabled = capabilities.FragoActionBonus && _applicationId == 20231 && progressionCatalog?.FragoActionBonusEnabled == true,
             FragoObjectiveBonusEnabled = capabilities.FragoObjectiveBonus && _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true,
             ExtendedObjectiveRewardsEnabled = capabilities.ExtendedObjectiveRewards && _applicationId == 20231 &&
@@ -744,6 +751,8 @@ namespace Server.Medius
             ["universe_id"] = record.UniverseId, ["loadouts"] = admissionLoadouts
         };
         // Older workers reject unknown character fields even when their value is false.
+        if (capabilities.VehicleDestroyed)
+            admissionCharacter["vehicle_destroyed_rewards_enabled"] = vehicleDestroyed;
         if (capabilities.FragoKillBonus)
             admissionCharacter["frago_bonus_enabled"] = _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true;
         if (capabilities.FragoActionBonus)

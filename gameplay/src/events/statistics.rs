@@ -277,6 +277,18 @@ fn stage_with_source<W: Write>(
         let Some(actor) = actors.iter().find(|a| &a.reservation.id == id) else {
             continue;
         };
+        // When the hull receipt owns this counter, a career observation of
+        // the same lethal hit must not add another one before its ACK.
+        if *stat == crate::vehicle_rewards::DESTROYED_STAT
+            && engine.v212.is_some()
+            && actor
+                .reservation
+                .character
+                .vehicle_destroyed_rewards_enabled
+                == Some(true)
+        {
+            continue;
+        }
         let value = actor
             .reward_statistics
             .get(stat)
@@ -521,4 +533,28 @@ pub(crate) fn plan_character_effect_consequences<W: Write>(
         messages: plan.messages,
         denial: plan.gameplay_denial,
     })
+}
+
+#[test]
+fn vehicle_destroyed_xp_only_the_receipt_counts_the_hull_when_enabled() {
+    for enabled in [false, true] {
+        let mut engine = crate::human_kill_reward_tests::fixture();
+        engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+            crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        let actor = engine.active.as_mut().unwrap();
+        actor
+            .reservation
+            .character
+            .vehicle_destroyed_rewards_enabled = Some(enabled);
+        let mut plan = EventPlan::new(actor);
+        increment(&mut plan, actor, 18);
+        increment(&mut plan, actor, 19);
+        stage(&engine, &mut plan).unwrap();
+        commit(&mut engine, plan.statistics);
+        let stats = &engine.active.as_ref().unwrap().reward_statistics;
+        assert_eq!(stats.get(&18).copied(), (!enabled).then_some(1));
+        assert_eq!(stats.get(&19), Some(&1));
+    }
 }

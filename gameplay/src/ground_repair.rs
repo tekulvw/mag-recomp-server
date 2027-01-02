@@ -121,14 +121,14 @@ impl<W: Write> Engine<W> {
         let source = json!({"generation":vehicle.key.generation,"spawn_type":source.spawn_type,
             "spawn_point_token":source.spawn_point_token,"vehicle_type_token":creation.vehicle_type_token,
             "faction":creation.faction,"team":creation.team,"repair_item":tool.item_id,
-            "base_amount_hp":tool.amount,"modifier":modifier,"last_attacker":vehicle.last_attacker});
+            "base_amount_hp":tool.amount,"modifier":modifier,"last_attacker":vehicle.effect_attacker()});
         Ok(Candidate {
             ground,
             packet,
             leadership,
             modifier,
             position: frago::point(vehicle.pose.position),
-            last_attacker: vehicle.last_attacker,
+            last_attacker: vehicle.effect_attacker(),
             bot_plant: vehicle.bot_plant_source,
             before_hp: vehicle.health_hp(),
             after_hp,
