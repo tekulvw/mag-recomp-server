@@ -1161,6 +1161,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<Candidate, &'static str> {
         self.prepare_acquisition_character_effects_with_moves(&[], effects, native, now)
     }
+    #[cfg(test)]
     pub(crate) fn prepare_rocket_character_effects(
         &mut self,
         source: &crate::hospital_rocket_runtime::LaunchSource,
@@ -1168,11 +1169,28 @@ impl<W: Write> Engine<W> {
         native: &NativeMap,
         now: Duration,
     ) -> Result<Candidate, &'static str> {
+        self.prepare_rocket_impact(source, effects, native, now, None)
+    }
+
+    pub(crate) fn prepare_rocket_impact(
+        &mut self,
+        source: &crate::hospital_rocket_runtime::LaunchSource,
+        effects: &[(Target, Request)],
+        native: &NativeMap,
+        now: Duration,
+        terminal: Option<&[u8]>,
+    ) -> Result<Candidate, &'static str> {
         let attacker = self.hospital_rocket_blast_attacker(source)?;
         if effects.len() > MAX_CHARACTER_EFFECTS {
             return Err("acquisition_character_effect_limit");
         }
         self.prepare_acquisition_character_callback(native, now, |engine, native| {
+            // Stage the 1793 terminal behind earlier motion but ahead of any
+            // blast health. This also keeps queue indices and assist barriers
+            // correct if the reliable drain splits the transaction.
+            if let Some(packet) = terminal {
+                engine.queue_rocket_packet(source.world, packet);
+            }
             let mut audit = Vec::with_capacity(effects.len());
             let mut messages = Vec::new();
             for &(target, request) in effects {

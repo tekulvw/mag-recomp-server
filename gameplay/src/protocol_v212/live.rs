@@ -1153,6 +1153,13 @@ impl LiveConfig {
         drop_messages: Option<&str>,
     ) -> Result<Self, &'static str> {
         self.fields = live_objects::FieldFilter::parse(fields.unwrap_or(""), type_mask)?;
+        // A terminal without its final transform could explode at a stale sample.
+        for family in 17..=20 {
+            let allowed = self.fields.allowed(family);
+            if allowed & (1 << 3) != 0 && allowed & (1 << 5) == 0 {
+                return Err("v212_projectile_state_requires_position");
+            }
+        }
         self.drop_messages = [0; 8];
         let ids: Vec<&str> = drop_messages
             .unwrap_or("")

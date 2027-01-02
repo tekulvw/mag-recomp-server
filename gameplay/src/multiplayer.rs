@@ -1321,9 +1321,7 @@ impl<W: Write> Engine<W> {
             .filter_map(|wire| {
                 replication::ObjectUpdate::decode_with_profile(wire, self.wire_profile).ok()
             })
-            .filter_map(|update| {
-                projectile::decode_projectile_updates_with_profile(&update, self.wire_profile).ok()
-            })
+            .filter_map(|update| projectile::decode_deltas(&update, self.wire_profile, true).ok())
             .flatten()
             .filter(|report| report.fields.state == Some(2))
             .map(|report| (report.slot, report.object_index))

@@ -97,6 +97,34 @@ Character HP, assist ledger, statistic publication and any negotiated human
 assist XP receipts are installed together after the terminal record.
 See [assist credit and experience](firearm-assist-credit.md).
 
+### Remote impacts on 2.12
+
+On protocol 1793, stock and guided rockets, rifle launcher grenades and
+hospital secondary rockets use the same impact order. For a ready listener
+the reliable queue carries earlier motion, then the terminal with the final
+position, then blast health. A Character death notice waits for the reliable
+queue to drain. The worker commits damage on the impact tick. It publishes
+ordinary positions at most once every 200 ms and sends the terminal without
+waiting for that interval. A reply budget can split this sequence across
+replies. The 500 ms cleanup grace applies to removal only.
+
+In the 2.12 engine, remote projectile update `0x5bcff0` samples position
+using field 2 in milliseconds (`0x5bd568`–`0x5bd594`). The interpolator
+at `0xb53dc8` estimates an interval when this field is zero and includes
+another 100 ms in its speed calculation. State 2 arms a pending explosion
+(`0x5bd468`–`0x5bd47c`). The normal update checks interpolation completion
+before calling the explosion handler (`0x5bd5a0`–`0x5bd5d8`, `0x5bde58`).
+This can leave the projectile visibly flying after the listener sees damage.
+
+The worker sets field 2 to 1 ms only in the terminal update, alongside
+state 2 and the impact position. This is the shortest positive interval,
+chosen to shorten the last approach. Client smoothing and rendering still
+take time. This adds two bytes and no extra message. Keep projectile fields
+enabled, including field 6 for guided rotation. This path leaves hand-thrown
+grenades and protocol 1740 unchanged. Check the listener's
+`shared_replication` records alongside `infantry_rocket_terminal` or
+`hospital_rocket_terminal`. Only a client recording can confirm visual timing.
+
 ## Sabotage
 
 A direct retail Sabotage launch (`--objective-catalog`, no

@@ -238,6 +238,7 @@ impl<W: Write> Engine<W> {
         flight: &Flight,
         position: [f64; 3],
         now: Duration,
+        terminal: Option<&[u8]>,
     ) -> Result<Effects, &'static str> {
         let world = self
             .static_rocket_world()
@@ -254,7 +255,7 @@ impl<W: Write> Engine<W> {
             source.projectile_id,
         )?;
         let native = self.owned_acquisition_characters();
-        let character = self.prepare_rocket_character_effects(source, &effects, &native, now)?;
+        let character = self.prepare_rocket_impact(source, &effects, &native, now, terminal)?;
         let ground = self
             .interdiction_ground
             .is_some()

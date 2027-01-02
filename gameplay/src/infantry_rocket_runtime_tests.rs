@@ -670,3 +670,178 @@ fn infantry_rocket_reuses_completed_frag_slot_only_after_removal_delivery() {
     launch(&mut engine, u16::from(slot), 64, 60_002);
     assert_eq!(rounds(&engine), 3);
 }
+
+/// Decode the listener's 1793 ObjectUpdate after type and field conversion.
+pub(crate) fn assert_impact(
+    engine: &Engine<Vec<u8>>,
+    packet: &[u8],
+    slot: u8,
+    position: &Value,
+    guided: bool,
+) {
+    use crate::protocol_v212::live_objects::{BitIn, V212_TYPE_BITS};
+    let update =
+        replication::ObjectUpdate::decode_with_profile(packet, engine.wire_profile).unwrap();
+    assert_eq!(
+        projectile::decode_projectile_updates_with_profile(&update, engine.wire_profile)
+            .unwrap_err(),
+        "unsupported_client_projectile_field"
+    );
+    let translated = engine.v212.unwrap().outbound(packet);
+    assert!(translated.notes.is_empty(), "{:?}", translated.notes);
+    assert_eq!(translated.messages.len(), 1);
+    let mut bits = BitIn::new(&translated.messages[0]);
+    assert_eq!(bits.read(16).unwrap(), 8);
+    bits.read(64).unwrap();
+    bits.read(16).unwrap();
+    assert_eq!(bits.read(V212_TYPE_BITS).unwrap(), 1 << (17 + slot));
+    bits.read(32).unwrap();
+    assert_eq!(bits.read(1).unwrap(), 1);
+    assert_eq!(
+        bits.read(16).unwrap(),
+        u64::from(engine.active.as_ref().unwrap().reservation.player)
+    );
+    assert_eq!(
+        bits.read(3).unwrap(),
+        1,
+        "only update rate among fields 0..2"
+    );
+    assert_eq!(bits.read(16).unwrap(), 1);
+    assert_eq!(bits.read(9).unwrap(), 0x102, "detonation");
+    assert_eq!(
+        bits.read(2).unwrap(),
+        1,
+        "no ammo change, final position present"
+    );
+    for axis in 0..3 {
+        let expected = position[axis].as_f64().unwrap() as f32;
+        if axis == 1 {
+            assert_eq!(bits.read(1).unwrap(), u64::from(expected < 0.));
+        }
+        assert_eq!(bits.read(16).unwrap(), (expected.abs() * 32.) as u64);
+    }
+    assert_eq!(bits.read(1).unwrap(), u64::from(guided));
+    if guided {
+        bits.read(44).unwrap();
+    }
+    assert_eq!(bits.read(2).unwrap(), 0);
+}
+
+fn timed_fixture() -> Engine<Vec<u8>> {
+    let mut engine = fixture();
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("ground"), None, None)
+            .unwrap(),
+    ));
+    engine
+}
+
+fn listener_packets(reply: &[OutboundMessage]) -> Vec<Vec<u8>> {
+    reply
+        .iter()
+        .filter(|m| m.reservation_id == "synthetic-rocket-target")
+        .map(|m| protocol::decode_hex(&m.payload_hex))
+        .collect()
+}
+
+#[test]
+fn rocket_timing_drains_impact_health_and_kill_in_one_reply() {
+    for v212 in [true, false] {
+        let mut engine = if v212 { timed_fixture() } else { fixture() };
+        lethal_target(&mut engine);
+        launch(&mut engine, 3, 64, 1000);
+        engine.drain_world_frame(vec![], 1).unwrap();
+        let messages = engine
+            .tick_infantry_rockets(Duration::from_millis(1500), 1)
+            .unwrap();
+        assert!(engine.queued_projectile_terminals().contains(&(3, 0)));
+        assert_eq!(
+            engine.peers["synthetic-rocket-target"]
+                .last_damage
+                .health_quarter_points,
+            0
+        );
+        let packets = listener_packets(&engine.drain_world_frame(messages, 1).unwrap());
+        let kill = packets
+            .iter()
+            .position(|p| p.starts_with(&[1, 255]))
+            .unwrap();
+        let updates: Vec<_> = packets[..kill]
+            .iter()
+            .filter_map(|p| {
+                replication::ObjectUpdate::decode_with_profile(p, engine.wire_profile).ok()
+            })
+            .collect();
+        // Both characters, the ground vehicle and the terminal share the
+        // impact tick. The notification follows them in the same reply.
+        let masks: Vec<_> = updates
+            .iter()
+            .map(|u| {
+                assert_eq!(u.header.timestamp_ms, 1500);
+                u.header.object_type_mask
+            })
+            .collect();
+        if v212 {
+            assert_eq!(masks, [1 << 19, 8, 8, 2]);
+            let terminal = &audit(&engine, "infantry_rocket_terminal")[0];
+            assert_impact(&engine, updates[0].wire, 3, &terminal["position"], false);
+        } else {
+            assert_eq!(masks, [8, 8, 2, 1 << 19]);
+            let old = projectile::decode_projectile_updates_with_profile(
+                &updates[3],
+                engine.wire_profile,
+            )
+            .unwrap();
+            assert_eq!(old[0].fields.state, Some(2));
+        }
+        assert!(engine.queued_projectile_terminals().is_empty());
+    }
+}
+
+#[test]
+fn rocket_timing_1793_preserves_motion_and_commits_damage_at_a_reply_boundary() {
+    let mut engine = timed_fixture();
+    engine.per_recipient_reply_budget = true;
+    launch(&mut engine, 3, 64, 1000);
+    engine.drain_world_frame(vec![], 1).unwrap();
+    let listener = "synthetic-rocket-target";
+    let before = engine.peers[listener].last_damage.health_quarter_points;
+    let budget = engine.shared_reply_limits().recipient.unwrap().0;
+    // Leave one slot for the terminal. Prior positions must not be leapfrogged.
+    for sample in 1..budget {
+        let packet = flight(&engine, 3)
+            .delta(
+                [1.25, 2.5, sample as f64 / 16.],
+                None,
+                Duration::from_millis(1000 + sample as u64),
+                engine.wire_profile,
+            )
+            .unwrap();
+        engine.peers.get_mut(listener).unwrap().queue_shared(packet);
+    }
+    let direct = engine
+        .tick_infantry_rockets(Duration::from_millis(1500), 1)
+        .unwrap();
+    assert!(engine.peers[listener].last_damage.health_quarter_points < before);
+    let first = listener_packets(&engine.drain_world_frame(direct, 1).unwrap());
+    assert_eq!(first.len(), budget);
+    for (i, wire) in first[..budget - 1].iter().enumerate() {
+        let update =
+            replication::ObjectUpdate::decode_with_profile(wire, engine.wire_profile).unwrap();
+        assert_eq!(update.header.timestamp_ms, 1001 + i as u32);
+    }
+    let terminal = &audit(&engine, "infantry_rocket_terminal")[0];
+    assert_impact(&engine, &first[budget - 1], 3, &terminal["position"], false);
+    let second = listener_packets(&engine.drain_world_frame(vec![], 1).unwrap());
+    let masks: Vec<_> = second
+        .iter()
+        .filter_map(|p| {
+            replication::ObjectUpdate::decode_with_profile(p, engine.wire_profile)
+                .ok()
+                .map(|u| u.header.object_type_mask)
+        })
+        .collect();
+    assert_eq!(masks, [8, 8, 2]);
+}

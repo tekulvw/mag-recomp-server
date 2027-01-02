@@ -113,12 +113,21 @@ pub struct ProjectileOwnerUpdate {
     pub fields: ProjectileOwnerFields,
 }
 impl ProjectileOwnerFields {
+    #[cfg(test)]
     pub(crate) fn encode_fields(&self, bits: &mut BitWriter) -> Result<(), &'static str> {
+        self.encode_delta_fields(bits, None)
+    }
+    pub(crate) fn encode_delta_fields(
+        &self,
+        bits: &mut BitWriter,
+        rate_ms: Option<u16>,
+    ) -> Result<(), &'static str> {
         if self.state.is_some_and(|state| state > 7) {
             return Err("invalid_projectile_state");
         }
         for field in 0..8 {
             let present = match field {
+                2 => rate_ms.is_some(),
                 3 => self.state.is_some(),
                 5 => self.position.is_some(),
                 6 => self.rotation_xyzw.is_some(),
@@ -126,6 +135,7 @@ impl ProjectileOwnerFields {
             };
             bits.write(u32::from(present), 1)?;
             match field {
+                2 if present => bits.write(rate_ms.unwrap().into(), 16)?,
                 3 if present => bits.write(self.state.unwrap().into(), 8)?,
                 5 if present => position_encode(self.position.unwrap(), bits)?,
                 6 if present => rotation_encode(self.rotation_xyzw.unwrap(), bits)?,
@@ -140,12 +150,23 @@ impl ProjectileOwnerFields {
 pub(crate) fn decode_owner_fields(
     bits: &mut BitReader<'_>,
 ) -> Result<ProjectileOwnerFields, &'static str> {
+    decode_delta_fields(bits, false)
+}
+
+fn decode_delta_fields(
+    bits: &mut BitReader<'_>,
+    server: bool,
+) -> Result<ProjectileOwnerFields, &'static str> {
     let mut result = ProjectileOwnerFields::default();
     for field in 0..8 {
         if bits.read(1)? == 0 {
             continue;
         }
         match field {
+            // Only a server publication may carry an interpolation interval.
+            2 if server => {
+                bits.read(16)?;
+            }
             3 => {
                 let state = bits.read(8)? as u8;
                 if state > 7 {
@@ -189,6 +210,14 @@ pub fn decode_projectile_updates_with_profile(
     update: &ObjectUpdate<'_>,
     profile: crate::wire_profile::WireProfile,
 ) -> Result<Vec<ProjectileOwnerUpdate>, &'static str> {
+    decode_deltas(update, profile, false)
+}
+
+pub(crate) fn decode_deltas(
+    update: &ObjectUpdate<'_>,
+    profile: WireProfile,
+    server: bool,
+) -> Result<Vec<ProjectileOwnerUpdate>, &'static str> {
     update.validate_profile(profile)?;
     if update.header.object_type_mask & !projectile_type_mask(profile) != 0 {
         return Err("unsupported_client_object_type");
@@ -202,7 +231,7 @@ pub fn decode_projectile_updates_with_profile(
         }
         while bits.read(1)? != 0 {
             let object_index = bits.read(16)? as u16;
-            let fields = decode_owner_fields(&mut bits)?;
+            let fields = decode_delta_fields(&mut bits, server)?;
             entries.push(ProjectileOwnerUpdate {
                 slot,
                 object_index,

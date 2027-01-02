@@ -13,12 +13,13 @@ impl<W: Write> Engine<W> {
         blast: Blast,
         collision: BlastCollision<'_>,
         now: Duration,
+        terminal: Option<&[u8]>,
     ) -> Result<(character::Candidate, BTreeMap<u32, NativeState>), &'static str> {
         let attacker = self.hospital_rocket_blast_attacker(source)?;
         let effects = self
             .collect_hospital_rocket_character_blast(source, attacker, origin, blast, collision)?;
         let native = self.owned_acquisition_characters();
-        let candidate = self.prepare_rocket_character_effects(source, &effects, &native, now)?;
+        let candidate = self.prepare_rocket_impact(source, &effects, &native, now, terminal)?;
         Ok((candidate, native))
     }
 
