@@ -2929,11 +2929,11 @@ fn interaction_reach_dlc_holds_follow_the_player_to_the_edge() {
     let token = post.token;
     for engine in [&mut esc, &mut inter] {
         engine.tick_match_clock(at(0), 1).unwrap();
-        stand(engine, 0, 101.52);
+        stand(engine, 0, 101.60);
         assert_eq!(request(engine, 0, A, Activate, at(900)), Nak);
-        stand(engine, 0, 101.41);
+        stand(engine, 0, 101.52);
         assert_eq!(request(engine, 0, A, Activate, at(1000)), Ack);
-        stand(engine, 0, 101.49);
+        stand(engine, 0, 101.53125);
         engine.tick_match_clock(at(4000), 1).unwrap();
     }
     assert_eq!(native_a(&esc, 4000).1, ObjectiveState::Activated as u8);
@@ -2948,4 +2948,47 @@ fn interaction_reach_dlc_holds_follow_the_player_to_the_edge() {
             .state,
         ObjectiveState::Activated
     );
+}
+
+#[test]
+fn interaction_reach_escalation_bot_starts_holds_and_releases_at_its_own_limit() {
+    let mut engine = bots_on_a();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    let a = &mut std::sync::Arc::make_mut(engine.escalation_config.as_mut().unwrap())
+        .objectives
+        .a;
+    a.distance_policy = "authored_trigger_box".into();
+    a.trigger_volumes = vec![crate::objective_range::TriggerBox {
+        centre: [3.4, 0., 2.],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        half_extents: [1.; 3],
+    }];
+    let token = a.token;
+    engine.tick_match_clock(at(0), 1).unwrap();
+    engine.tick_match_clock(at(100), 1).unwrap();
+    let holder = |e: &Engine<Vec<u8>>| {
+        e.escalation
+            .as_ref()
+            .unwrap()
+            .game()
+            .point(token)
+            .unwrap()
+            .holder()
+    };
+    let bot = holder(&engine).unwrap();
+    for (ms, x, held) in [(200, 1.91, true), (300, 1.88, false)] {
+        engine
+            .bot_registry
+            .bots
+            .get_mut(&bot.character)
+            .unwrap()
+            .target
+            .runtime
+            .as_mut()
+            .unwrap()
+            .position
+            .x = x;
+        engine.tick_match_clock(at(ms), 1).unwrap();
+        assert_eq!(holder(&engine).is_some(), held);
+    }
 }

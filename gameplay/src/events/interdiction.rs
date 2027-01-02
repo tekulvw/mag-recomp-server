@@ -145,6 +145,7 @@ impl<W: Write> Engine<W> {
         if !enabled || !self.match_started || self.match_terminal.is_some() {
             return (step, records);
         }
+        let reach = self.bot_capture_reach_m();
         for point in config.captures() {
             let Some(holder) = game.point(point.token).and_then(|p| p.holder()) else {
                 continue;
@@ -157,7 +158,7 @@ impl<W: Write> Engine<W> {
             else {
                 continue;
             };
-            if point.range().contains(runtime.position) {
+            if point.range().contains_with_reach(runtime.position, reach) {
                 continue;
             }
             if let Ok(released) = game.request(point.token, Action::Release, holder, true, now_ms) {
@@ -185,7 +186,7 @@ impl<W: Write> Engine<W> {
                 let Some(kind) = board.interaction(point.object_index, team) else {
                     continue;
                 };
-                if !point.range().contains(runtime.position)
+                if !point.range().contains_with_reach(runtime.position, reach)
                     || game.point(point.token).and_then(|p| p.holder()).is_some()
                 {
                     continue;

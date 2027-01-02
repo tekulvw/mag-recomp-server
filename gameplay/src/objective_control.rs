@@ -3655,7 +3655,7 @@ pub(crate) mod trigger_box_tests {
             if v212 {
                 enable_v212(&mut engine);
             }
-            for distance in [-0.1, 0.34, 0.41, 0.49, 0.52] {
+            for distance in [-0.1, 0.34, 0.41, 0.49, 0.52, 0.549, 0.56, 0.60] {
                 let mut world = ObjectiveWorld::new(&catalog);
                 let mut actor = timing_actor(u8::from(defuse));
                 actor.position = edge_position(distance);
@@ -3687,7 +3687,7 @@ pub(crate) mod trigger_box_tests {
                     Default::default(),
                     engine.player_trigger_reach_m(),
                 );
-                let expected = distance <= if v212 { 0.50 } else { 0.35 };
+                let expected = distance <= if v212 { 0.55 } else { 0.35 };
                 assert_eq!(
                     result.accepted, expected,
                     "v212={v212} distance={distance} {}",
@@ -3743,7 +3743,7 @@ pub(crate) mod trigger_box_tests {
             (11, 1, Deactivate, Deactivated),
         ] {
             let mut actor = timing_actor(team);
-            actor.position.z = 101.49;
+            actor.position.z = 101.5;
             let result = world.interact_with_reach(
                 timing_request(actor, action),
                 actor,
@@ -3752,6 +3752,7 @@ pub(crate) mod trigger_box_tests {
                 engine.player_trigger_reach_m(),
             );
             assert!(result.accepted, "{}", result.reason);
+            actor.position.z += 1. / 32.;
             world.tick(
                 Duration::from_millis(start + 10),
                 &BTreeMap::from([(actor.player, actor)]),
@@ -3764,7 +3765,7 @@ pub(crate) mod trigger_box_tests {
     fn interaction_reach_sabotage() {
         let mut engine = crate::spawn_progression::engine();
         enable_v212(&mut engine);
-        for distance in [-0.1, 0.41, 0.49, 0.52] {
+        for distance in [-0.1, 0.41, 0.49, 0.52, 0.549, 0.56, 0.60] {
             let mut world = world();
             let z = 101. + distance;
             let mut actor = timing_actor(0);
@@ -3776,7 +3777,7 @@ pub(crate) mod trigger_box_tests {
                 Default::default(),
                 engine.player_trigger_reach_m(),
             );
-            assert_eq!(result.accepted, distance <= 0.5, "distance={distance}");
+            assert_eq!(result.accepted, distance <= 0.55, "distance={distance}");
             if result.accepted {
                 let actors = BTreeMap::from([(actor.player, actor)]);
                 assert!(world.tick(Duration::from_millis(1001), &actors).is_empty());

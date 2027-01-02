@@ -82,21 +82,29 @@ from tracked feet to default body height against the padded local faces of
 the oriented box. An indexed interaction must still match its selected box.
 `maximum_distance_m` applies only to `development_point_distance` spheres.
 
-- Protocol 1793 players get 0.50 m of padding for captures, stops, arming and
-  defusing. The 2.12 standing capsule radius (0.43 m) and keep distance
-  (0.07 m) come from `scripts/character.zpr`. The client uses a common
-  objective trigger for Secure & Hold and structural demolition. Adding the
-  two values is the server's approximation of prompt reach. The same padding
-  applies when the server stages, commits and checks the hold.
-- Protocol 1740 and bot contact checks use the default body radius (0.35 m).
-  Bot planning still aims for grounded points inside the box.
+- Protocol 1793 players get 0.55 m of horizontal padding for captures, stops,
+  arming, defusing and repair box contact. The 2.12 standing radius (0.43 m)
+  and keep distance (0.07 m) in `scripts/character.zpr` suggest 0.50 m of
+  prompt reach. The server adds 0.05 m for position rounding and box
+  tolerance. A step of 1/32 m on both horizontal axes spans about 0.044 m.
+  For X/Z pairs on that grid, the server estimates the player's location
+  at the midpoint of each truncated interval, 1/64 m above the encoded
+  value. This avoids favoring one face over its opposite. The same test
+  applies at admission, commit and every hold check.
+- Vertical padding stays at the default body radius (0.35 m). Protocol 1740
+  uses that radius in all directions. On 1793, Escalation and Interdiction
+  bots retain 0.50 m horizontal contact for requests and holds. Other bots
+  use 0.35 m. Bot planning still aims for grounded points inside the box.
 - Human structural repair in Domination and Acquisition uses a separate
   tool query on 2.12. For structures with authored boxes, each packet needs
   either contact with any linked box or a reachable surface on that same
   structure. The server checks the current collision mesh within the repair
-  catalog's tool distance plus tool radius of the body column. This bounds
-  possible hits without reconstructing aim or line of sight. When no surface
-  is available only box contact qualifies. A miss is logged as
+  catalog's tool distance plus tool radius of the body column. With the
+  2.12 base tool, any surface of the target within 4.33 m (4.00 + 0.33 m)
+  qualifies, even behind a wall or on another floor. The server does not
+  reconstruct aim or line of sight. When no surface is available only box
+  contact qualifies. A miss or exhaustion of the 16,384-unit surface query
+  budget denies the packet and keeps the session open. The denial is logged as
   `structural_repair_out_of_range`. Structures without authored boxes and
   protocol 1740 keep their prior repair admission rules.
 

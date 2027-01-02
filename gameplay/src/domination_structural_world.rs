@@ -2030,18 +2030,17 @@ impl SequenceCollisionState {
         let mut budget = crate::bot_structure_collision::STRUCTURE_WORK_LIMIT;
         for (_, surfaces) in self.active.range((index, 0)..=(index, u8::MAX)) {
             for surface in surfaces {
-                if surface
-                    .mesh
-                    .sweep_capsule(
-                        surface.local(feet),
-                        surface.local(head),
-                        sphere,
-                        &mut budget,
-                    )
-                    .map_err(|_| "structural_repair_surface_query_failed")?
-                    .is_some()
-                {
-                    return Ok(true);
+                match surface.mesh.sweep_capsule(
+                    surface.local(feet),
+                    surface.local(head),
+                    sphere,
+                    &mut budget,
+                ) {
+                    Ok(Some(_)) => return Ok(true),
+                    Ok(None) => {}
+                    // An unfinished query cannot establish contact. Deny this packet.
+                    Err(_) if budget == 0 => return Ok(false),
+                    Err(_) => return Err("structural_repair_surface_query_failed"),
                 }
             }
         }

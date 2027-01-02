@@ -2085,12 +2085,10 @@ impl<W: Write> Engine<W> {
         self.v212
             .is_some_and(|dialect| dialect.config().hospital_turret_wreck)
     }
-    /// Extra padding for authored objective boxes at a human player's feet.
-    /// The 2.12 standing capsule has 0.43 m radius and 0.07 m keep distance
-    /// (scripts/character.zpr). Bot movement and protocol 1740 keep the server body.
+    /// Extra horizontal reach for player requests and continuing holds.
     pub(crate) fn player_trigger_reach_m(&self) -> f64 {
         if self.v212.is_some() {
-            0.50 - crate::bot_physics::Body::default().radius
+            objective_range::V212_PLAYER_PAD_M - bot_physics::Body::default().radius
         } else {
             0.0
         }

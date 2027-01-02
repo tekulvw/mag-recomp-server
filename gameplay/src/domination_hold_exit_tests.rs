@@ -318,10 +318,10 @@ fn interaction_reach_domination_player_event_keeps_the_hold_at_the_edge() {
                 .position
                 .x = edge + outside;
         };
-        position(&mut e, 0.41);
+        position(&mut e, 0.50);
         let started = interact(&mut e, index, Kind::Activate, 100).unwrap();
         assert_eq!(interactions(&started)[0].1.kind, Kind::Ack);
-        position(&mut e, 0.49);
+        position(&mut e, 0.50 + 1. / 32.);
         tick(&mut e, deadline).unwrap();
         assert_eq!(
             e.objective_world.as_ref().unwrap().state(index),

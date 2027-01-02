@@ -367,6 +367,16 @@ impl<W: Write> Engine<W> {
         Ok(Some((packets, count)))
     }
 
+    /// Escalation and Interdiction bots retain their original 2.12 contact
+    /// radius, without the player position allowance. Planning stays inside.
+    pub(super) fn bot_capture_reach_m(&self) -> f64 {
+        if self.v212.is_some() {
+            crate::objective_range::V212_CAPTURE_PAD_M - crate::bot_physics::Body::default().radius
+        } else {
+            0.0
+        }
+    }
+
     /// Living on-foot holders and their latest position, keyed by character index.
     pub(super) fn escalation_actors(
         &self,
@@ -397,7 +407,7 @@ impl<W: Write> Engine<W> {
                     u64::from(runtime.generation),
                     bot.target.squad.team(),
                     runtime.position,
-                    0.0,
+                    self.bot_capture_reach_m(),
                 ));
             }
         }
@@ -481,6 +491,7 @@ impl<W: Write> Engine<W> {
         }
         // A bot holding a point lets go when it leaves the trigger, as a
         // client releases its hold (a lost life ends it in the rules' tick).
+        let reach = self.bot_capture_reach_m();
         for point in config.captures() {
             let Some(holder) = game.game().point(point.token).and_then(|p| p.holder()) else {
                 continue;
@@ -493,7 +504,7 @@ impl<W: Write> Engine<W> {
             else {
                 continue;
             };
-            if point.range().contains(runtime.position) {
+            if point.range().contains_with_reach(runtime.position, reach) {
                 continue;
             }
             if let Ok(mut released) =
@@ -523,7 +534,7 @@ impl<W: Write> Engine<W> {
                 let Some(kind) = board.interaction(point.object_index, team) else {
                     continue;
                 };
-                if !point.range().contains(runtime.position)
+                if !point.range().contains_with_reach(runtime.position, reach)
                     || game
                         .game()
                         .point(point.token)

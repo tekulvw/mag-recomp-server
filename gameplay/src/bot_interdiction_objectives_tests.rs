@@ -426,3 +426,29 @@ fn a_bot_stops_the_other_teams_running_capture_and_takes_the_post() {
         "{actions:?}"
     );
 }
+
+#[test]
+fn interaction_reach_interdiction_bot_starts_holds_and_releases_at_its_own_limit() {
+    let mut engine = world();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    engine.tick_match_clock(Duration::ZERO, 1).unwrap();
+    let id = *engine.bot_registry.bots.keys().next().unwrap();
+    for (ms, gap, held) in [(100, 0.40, true), (200, 0.49, true), (300, 0.52, false)] {
+        let runtime = engine
+            .bot_registry
+            .bots
+            .get_mut(&id)
+            .unwrap()
+            .target
+            .runtime
+            .as_mut()
+            .unwrap();
+        runtime.position.x = POSTS[0][0] + 1.75 + gap;
+        runtime.position.z = POSTS[0][2];
+        engine
+            .tick_match_clock(Duration::from_millis(ms), 1)
+            .unwrap();
+        let point = engine.interdiction.as_ref().unwrap().point(FIRST).unwrap();
+        assert_eq!(point.holder().is_some(), held, "gap={gap}");
+    }
+}

@@ -451,7 +451,7 @@ fn interaction_reach_structural_repair_checks_each_packet() {
         if v212 {
             enable_v212(&mut engine);
         }
-        for distance in [-0.1, 0.41, 0.49, 0.52] {
+        for distance in [-0.1, 0.41, 0.49, 0.52, 0.60] {
             engine
                 .active
                 .as_mut()
@@ -466,7 +466,7 @@ fn interaction_reach_structural_repair_checks_each_packet() {
                 .unwrap()
             {
                 Admitted(authority, _) => {
-                    assert!(!v212 || distance <= 0.50);
+                    assert!(!v212 || distance <= 0.55);
                     if v212 && distance < 0. {
                         let world = engine.objective_world.as_mut().unwrap();
                         world.stage_repair(target, authority).unwrap();
@@ -478,7 +478,7 @@ fn interaction_reach_structural_repair_checks_each_packet() {
                     }
                 }
                 Denied(code) => {
-                    assert!(v212 && distance > 0.50, "{code}");
+                    assert!(v212 && distance > 0.55, "{code}");
                     assert_eq!(code, "structural_repair_out_of_range");
                 }
             }
