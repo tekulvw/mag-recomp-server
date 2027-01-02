@@ -1142,7 +1142,7 @@ fn layout(
             Bits(44),
             Handle,
         ]),
-        5 => Layout::same(vec![Bits(1), Bits(16), Unknown]),
+        5 => Layout::same(vec![Bits(1), Bits(16), Bits(49)]),
         // 2.12 builds no client pool for DynamicSupplyPoint (or 0, 7, 15, 16, 22).
         6 => return Err("v212_no_client_pool"),
         0 | 9 => return Err("v212_object_schema_unverified"),
@@ -1217,16 +1217,6 @@ pub(super) fn skip_vehicle_list(
         }
     }
     Ok(())
-}
-
-/// The types whose fields are identical in both builds.
-fn same_layout(v1_type: u8) -> bool {
-    matches!(v1_type, 4 | 5 | 12 | 16..=19)
-}
-/// Same-layout types whose field widths the engine does not record. Their
-/// lists are copied as raw bits when nothing after them needs a change.
-fn copies_verbatim(v1_type: u8) -> bool {
-    v1_type == 5
 }
 
 /// The 2.12 field index of a v1.0 field, for CorrectionAck items.
@@ -1606,22 +1596,9 @@ fn transcode(
     let mut exact_end = true;
     let mut vehicles = super::live_vehicles::Pending::default();
     for (position, &(src_type, v1_type)) in types.iter().enumerate() {
-        let later = &types[position..];
+        // Always parse lists, including standalone mines and damage volumes.
+        // A raw tail would bypass handle conversion, filtering and padding checks.
         vehicles.list_starts(src_type, direction, body.bits());
-        // Once only identical layouts remain, the rest is copied as raw bits.
-        if direction == Direction::ToV212
-            && vehicles.is_empty()
-            && copies_verbatim(src_type)
-            && later.iter().all(|(t, _)| same_layout(*t) && sent(*t))
-        {
-            for (t, _) in later {
-                out_mask |= 1 << type_to_v212(*t).expect("verbatim types have 2.12 numbers");
-            }
-            let rest = src.remaining();
-            body.copy(&mut src, rest)?;
-            exact_end = false;
-            break;
-        }
         // Switched-on vehicle families have their own transcoding.
         if super::live_vehicles::transcode_list(
             src_type,
