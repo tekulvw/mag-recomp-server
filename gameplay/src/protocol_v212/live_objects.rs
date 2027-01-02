@@ -1135,12 +1135,12 @@ fn layout(
         4 => Layout::same(vec![
             Bits(1),
             Bits(16),
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
-            Unknown,
+            Bits(16),
+            Bits(8),
+            Bits(32),
+            Bits(49),
+            Bits(44),
+            Handle,
         ]),
         5 => Layout::same(vec![Bits(1), Bits(16), Unknown]),
         // 2.12 builds no client pool for DynamicSupplyPoint (or 0, 7, 15, 16, 22).
@@ -1226,7 +1226,7 @@ fn same_layout(v1_type: u8) -> bool {
 /// Same-layout types whose field widths the engine does not record. Their
 /// lists are copied as raw bits when nothing after them needs a change.
 fn copies_verbatim(v1_type: u8) -> bool {
-    matches!(v1_type, 4 | 5)
+    v1_type == 5
 }
 
 /// The 2.12 field index of a v1.0 field, for CorrectionAck items.

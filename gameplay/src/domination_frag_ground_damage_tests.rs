@@ -14,7 +14,7 @@ const TARGET: CharacterPosition = CharacterPosition {
 };
 const ORIGIN: CharacterPosition = CharacterPosition { z: 4., ..TARGET };
 
-fn fixture(target: u16, team: u8, enabled: bool) -> Engine<Vec<u8>> {
+pub(crate) fn fixture(target: u16, team: u8, enabled: bool) -> Engine<Vec<u8>> {
     fixture_with_drivers(target, team, enabled, false)
 }
 

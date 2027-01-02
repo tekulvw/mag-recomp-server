@@ -289,8 +289,9 @@ impl<W: Write> Engine<W> {
             } => {
                 let expected_index = 0x0080_0000 | (attacker & 0xffff);
                 if attacker & 0xffff_0000 != 0x0380_0000
-                    || !(16..=19).contains(&(projectile_id >> 24))
-                    || projectile_id & 0x00ff_ffff != expected_index
+                    || !(self.is_live_mine_source(projectile_id, attacker)
+                        || ((16..=19).contains(&(projectile_id >> 24))
+                            && projectile_id & 0x00ff_ffff == expected_index))
                 {
                     return Err("invalid_hospital_rocket_character_source");
                 }

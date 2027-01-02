@@ -1052,3 +1052,20 @@ fn acquisition_arrivals_and_locked_captures_stay_with_the_attackers() {
     let other = IndexMap::default().with_objective_owners([(5, 1)]);
     assert_eq!(sides(&other, 5, ObjectiveState::Locked), [1, 1]);
 }
+
+#[test]
+fn deployable_mine_layout_carries_pose_token_and_shooter() {
+    assert_eq!(
+        layout(4, 8, TeamCount::THREE).unwrap().v1,
+        [
+            Bits(1),
+            Bits(16),
+            Bits(16),
+            Bits(8),
+            Bits(32),
+            Bits(49),
+            Bits(44),
+            Handle
+        ]
+    );
+}

@@ -36,7 +36,7 @@ item in the list. Using 13 to select ammo 28 is experimental. Objective
 planting remains independent. EMP shock is outside the explosive path and
 the body projector excludes it.
 
-Sources checked locally, by SHA-256:
+The following SHA-256 digests identify the local sources.
 
 * The resolved 2.12 game overlay
   `be9db71b4aef758f9838c7bc3d025e3d8ee72bfe4ce2e40ab8d49a4affd3ba40`
@@ -76,6 +76,15 @@ Sources checked locally, by SHA-256:
   witnessed impact and hitscan ammo's mine damage. Neither interaction
   timing nor the exact client target encoding is confirmed.
 
+The SimMine update at 0x67b208 (vtable 0x156a8c0) runs the proximity
+strategy in state 0. States 1 and 4 select another strategy. States 2 and
+5 have a cleanup window. The trigger strategy at 0x680804 uses an interval.
+Field 3 has byte accessors at 0x3bc3a4 and 0x3bb988. The synchronization
+path at 0x6741bc transfers state and reaches the final u32 at 0x6741ec.
+The client path at 0x5bd434 reads state and transitions on 2. On that
+evidence the server keeps state 0 through arming, publishes 2 on explosion,
+then clears active. The visual effect and transition timing remain inferred.
+
 ## Replacement policy and live checks
 
 Use the same world clock and typed explosion effects in Sabotage, Acquisition,
@@ -88,9 +97,26 @@ check interval for arming, positive local Z for forward and angles as cone
 half widths. Check moving enemies including bots, then apply ordinary blast
 visibility, armor and friendly-fire rules. These are replacement decisions.
 
+The server requires a visible supported point within reach, uses a one-second
+placement interval and checks proximity every 300 ms. A visible interaction
+within 2.5 m is immediate. A qualifying shot can detonate a charge during
+arming. Each world has 256 slots. Rotate through at most 32 visibility rays
+per proximity sample and process up to four pending explosions per tick.
+Reconcile at most eight routine object additions and removals per recipient
+per tick. Explosions use the existing damage publication budget.
+
 Enable with `MAG_GAMEPLAY_V212_DEPLOYABLES=1` for the six Depot weapons or
 `MAG_GAMEPLAY_V212_DEPLOYABLES=mines+c4` for the additional slot-7 experiment.
-Omission or `0` leaves the feature off. Keep Mine in any snapshot allowlist.
+Omission or `0` leaves the feature off. Use application 20231 with
+`MAG_GAMEPLAY_PROTOCOL_1793=1`, the verified 2.12 items, armory, combat
+catalog and match profiles with collision and blast support. Keep type 4
+in any snapshot allowlist. Vehicle triggers require an active ground runtime
+in Acquisition, Domination or Interdiction.
+
+Look for `deployable` records with action, request and denial, then
+`deployable_trigger` for proximity and `deployable_blast` for credited effects.
+`deployable_retire` tracks stale owners and rounds. Investigate any
+`deployable_failed` reason before relying on damage.
 Check both equipment slots, predicted projectile cleanup, facing, late join,
 passing behind cover, a moving hostile vehicle, shooting, interaction,
 remote byte, kill feed, XP and death/round cleanup on a real 1793 client.

@@ -131,7 +131,10 @@ impl<W: Write> Engine<W> {
                 self.tick_match_clock(now, wall)
             )?);
             messages.extend(timed!(self, Phase::Projectiles, {
-                let gas = self.tick_gas_grenades(now, wall)?;
+                let mut gas = self.tick_gas_grenades(now, wall)?;
+                if self.deployables.is_some() && self.v212.is_some() {
+                    gas.extend(self.tick_deployables(now, wall)?);
+                }
                 self.queue_projectile_publications(now)?;
                 Ok::<_, &'static str>(gas)
             })?);

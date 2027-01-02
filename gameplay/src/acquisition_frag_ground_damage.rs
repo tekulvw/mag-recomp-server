@@ -11,7 +11,7 @@ use crate::{
 
 #[cfg(test)]
 #[path = "domination_frag_ground_damage_tests.rs"]
-mod domination_tests;
+pub(crate) mod domination_tests;
 
 #[derive(Default)]
 pub(crate) struct GroundFragCandidate {
@@ -229,6 +229,8 @@ impl<'a> GroundBlastPlan<'a> {
                 dose.outer_radius,
             )?;
             if scale <= 0.
+                || (dose.projectile_id >> 24 == 4
+                    && !engine.mine_ground_in_cone(dose.projectile_id, displacement))
                 || !self.collision.clear_path(
                     self.scene,
                     &self.snapshot,
@@ -492,7 +494,19 @@ impl<W: Write> Engine<W> {
             .ground_runtime
             .as_ref()
             .ok_or("infantry_rocket_acquisition_ground_requires_runtime")?;
-        let (rules, policy, collision) = if let Some(runtime) = &self.interdiction_ground {
+        let (rules, policy, collision) = if let Some(world) = self
+            .domination_gameplay
+            .as_ref()
+            .filter(|_| self.is_live_mine_source(source.projectile_id, attacker))
+        {
+            (
+                self.ground_frag_areas()
+                    .ok_or("mine_ground_areas_required")?,
+                self.ground_damage_policy()
+                    .ok_or("mine_ground_damage_required")?,
+                BlastCover::Represented(world.frag_blast_collision()),
+            )
+        } else if let Some(runtime) = &self.interdiction_ground {
             let setup = &runtime.setup;
             (
                 &setup.blast_areas,

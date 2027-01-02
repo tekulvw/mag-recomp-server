@@ -673,6 +673,12 @@ impl<W: Write> Engine<W> {
         let accepted_owner_route =
             matches!(event.transport, Transport::Udp) && accepted_client_route;
         if event.rt_type == 0x3d && event.plugin_id == Some(1) && accepted_client_route {
+            if self.deployables.is_some()
+                && self.v212.is_some()
+                && self.deployable_event(decoded, now, wall_secs)?
+            {
+                return Ok(Vec::new());
+            }
             self.make_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
             self.make_ground_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
         }
