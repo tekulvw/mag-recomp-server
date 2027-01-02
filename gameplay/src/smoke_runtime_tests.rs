@@ -38,8 +38,13 @@ pub(super) fn fixture() -> Engine<Vec<u8>> {
         generation: 4,
         health_quarter_points: 400,
     };
-    let faction = actor.reservation.character.faction;
-    let smoke = std::array::from_fn(|index| smoke_grenades::Variant {
+    let smoke = smoke_variants(actor.reservation.character.faction);
+    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::synthetic(smoke)));
+    engine
+}
+
+fn smoke_variants(faction: u8) -> [smoke_grenades::Variant; 3] {
+    std::array::from_fn(|index| smoke_grenades::Variant {
         faction: index as u8,
         item_id: if index == usize::from(faction) {
             SMOKE_ITEM
@@ -51,9 +56,7 @@ pub(super) fn fixture() -> Engine<Vec<u8>> {
         fuse_ms: 100,
         projectile_lifetime_ms: 10000,
         volume_duration_ms: 750,
-    });
-    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::synthetic(smoke)));
-    engine
+    })
 }
 
 pub(super) fn owner_terminal(engine: &Engine<Vec<u8>>, sequence: u32) -> Vec<u8> {
@@ -1195,4 +1198,4 @@ fn v212_gas_bombardment_jitter_preserves_shared_cooldown_and_legacy_timing() {
 }
 
 #[path = "smoke_heavy_tests.rs"]
-mod heavy;
+pub(crate) mod heavy;

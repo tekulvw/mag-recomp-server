@@ -758,10 +758,6 @@ pub(super) fn fire_grenade<W: Write>(
             ctx.engine.wire_profile,
         ) {
             Ok(projectile::LaunchDisposition::Duplicate { .. }) => (),
-            Ok(projectile::LaunchDisposition::Created { .. }) if heavy && remaining == 0 => {
-                // Admission used a clone. Drop it without committing a flight.
-                plan.gameplay_denial = Some("grenade_ammo_exhausted");
-            }
             Ok(projectile::LaunchDisposition::Created {
                 generation: flight_generation,
             }) => {
@@ -824,8 +820,8 @@ pub(super) fn fire_grenade<W: Write>(
                             )?;
                         }
                         plan.combat.new_projectiles = Some(flights);
-                        // Gears 4/5 keep their soft budgets because a client
-                        // can refill before the first server supply pulse.
+                        // All grenade counts are estimates. The client can
+                        // refill without the worker seeing a supply pulse.
                         plan.combat.new_grenade_remaining =
                             Some((gear, remaining.saturating_sub(1)));
                         over_budget = remaining == 0;

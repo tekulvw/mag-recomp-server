@@ -8,22 +8,10 @@ fn heavy_smoke() -> Engine<Vec<u8>> {
         protocol_v212::live::LiveConfig::default(),
     ));
     e.infantry_rockets = Some(Arc::new(infantry_rockets::tests::synthetic_catalog()));
-    let mut variants: [smoke_grenades::Variant; 3] = e
-        .smoke_grenades
-        .take()
-        .unwrap()
-        .variants()
-        .try_into()
-        .unwrap();
-    for v in &mut variants {
-        v.fuse_ms = 5000;
-        v.volume_duration_ms = 30000;
-    }
-    e.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 8.)));
+    equip_heavy_smoke(&mut e);
     let actor = e.active.as_mut().unwrap();
     let slots = &mut actor.spawned_loadout.as_mut().unwrap().inventories[MARKSMAN].slots;
-    slots[3] = slots[4].take();
-    actor.set_grenade_count(3, 2);
+    slots[4] = None;
     e
 }
 
@@ -39,7 +27,7 @@ fn heavy_launch(e: &Engine<Vec<u8>>, slot: u16) -> Vec<u8> {
 }
 
 #[test]
-fn heavy_smoke_uses_its_own_stock_and_releases_the_requested_projectile_at_zero() {
+fn heavy_smoke_uses_its_own_stock_and_logs_a_third_throw_over_budget() {
     let mut e = heavy_smoke();
     for (slot, remaining) in [(0, 1), (0, 1), (3, 0)] {
         let launch = heavy_launch(&e, slot);
@@ -51,13 +39,73 @@ fn heavy_smoke_uses_its_own_stock_and_releases_the_requested_projectile_at_zero(
         );
         assert_eq!(actor.grenade_count(3), remaining);
         assert_eq!(actor.grenade_count(4), 2);
+        assert!(last_event(&e)["decoded"]["ammo_over_budget"].is_null());
     }
-    let third = heavy_launch(&e, 1);
-    dispatch(&mut e, &third, 1100).unwrap();
-    assert!(e.active.as_ref().unwrap().projectiles.get(1).is_none());
-    let record = last_event(&e);
-    assert_eq!(record["gameplay_denial"], "grenade_ammo_exhausted");
-    assert_eq!(record["decoded"]["released_projectile_slot"], 1);
+    throw_over_budget(&mut e, 1, 1100);
+    assert_eq!(e.active.as_ref().unwrap().grenade_count(4), 2);
+}
+
+pub(crate) fn throw_over_budget(e: &mut Engine<Vec<u8>>, slot: u8, now: u64) {
+    let launch = heavy_launch(e, u16::from(slot));
+    dispatch(e, &launch, now).unwrap();
+    let record = last_event(e);
+    assert_eq!(record["gameplay_denial"], Value::Null);
+    let decoded = &record["decoded"];
+    assert_eq!(decoded["projectile_created"], true);
+    assert_eq!(decoded["ammo_over_budget"], true);
+    assert_eq!(decoded["ammo_remaining"], 0);
+    assert!(decoded["released_projectile_slot"].is_null());
+    let actor = e.active.as_ref().unwrap();
+    assert_eq!(actor.grenade_count(3), 0);
+    assert_eq!(actor.projectiles.get(slot).unwrap().item_id, SMOKE_ITEM);
+}
+
+fn equip_heavy_smoke(e: &mut Engine<Vec<u8>>) {
+    let actor = e.active.as_mut().unwrap();
+    let mut variants = smoke_variants(actor.reservation.character.faction);
+    for v in &mut variants {
+        v.fuse_ms = 5000;
+        v.volume_duration_ms = 30000;
+    }
+    e.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 8.)));
+    let index = actor.current_inventory_handle.unwrap().inventory_index as usize;
+    actor.spawned_loadout.as_mut().unwrap().inventories[index].slots[3] = Some(SMOKE_ITEM);
+    actor.set_grenade_count(3, 2);
+}
+
+pub(crate) fn spend_both_heavy_smokes(e: &mut Engine<Vec<u8>>) {
+    equip_heavy_smoke(e);
+    for (slot, now) in [(0, 1000), (1, 2000)] {
+        let launch = heavy_launch(e, slot);
+        dispatch(e, &launch, now).unwrap();
+    }
+    assert_eq!(e.active.as_ref().unwrap().grenade_count(3), 0);
+}
+
+#[test]
+fn heavy_smoke_after_a_refill_the_server_never_saw_still_creates_a_cloud() {
+    let mut e = human_kill_reward_tests::fixture();
+    e.v212 = weapon_scavenge::tests::dialect(None);
+    let (catalog, supply) =
+        human_static_resupply::tests::sabotage_supply_at([ORIGIN.x, ORIGIN.y, ORIGIN.z]);
+    e.profile_static_resupply = Some(catalog);
+    e.active.as_mut().unwrap().tracking.server_position(
+        ORIGIN,
+        player_tracking::PositionOrigin::ServerSpawn,
+        0,
+    );
+    spend_both_heavy_smokes(&mut e);
+    // The client leaves with more smoke before the worker's first pulse.
+    dispatch(&mut e, &supply(0), 3000).unwrap();
+    assert_eq!(e.active.as_ref().unwrap().static_resupply.len(), 1);
+    dispatch(&mut e, &supply(1), 3600).unwrap();
+    assert!(e.active.as_ref().unwrap().static_resupply.is_empty());
+    e.tick_human_static_resupply(Duration::from_millis(4000), 1)
+        .unwrap();
+    assert_eq!(e.active.as_ref().unwrap().grenade_count(3), 0);
+    throw_over_budget(&mut e, 2, 4100);
+    report(&mut e, 2, 9100, 4);
+    assert_eq!(e.active.as_ref().unwrap().smoke_volumes.volumes().len(), 1);
 }
 
 fn last_event(e: &Engine<Vec<u8>>) -> Value {
