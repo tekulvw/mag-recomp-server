@@ -201,6 +201,10 @@ pub(super) fn plan_pending_damage<W: Write>(
             Ok(prepared) => prepared,
             Err(reason) if qualified_frag && ctx.engine.depot_grenades_enabled() => {
                 plan.gameplay_denial = Some(reason);
+                plan.audit.native_grenade_character_misses.push(json!({
+                    "character_id": pending.target_character_id, "damage_id": pending.id,
+                    "amount_hp": pending.damage.amount_hp, "reason": reason,
+                }));
                 if active.pending_damage.is_some() {
                     plan.combat.clear_pending_damage = true;
                 } else {

@@ -60,17 +60,21 @@ impl PulseTiming {
         }
     }
 
-    /// Depot grenades consume missed intervals instead of replaying a burst
-    /// on successive frames after a stall. Preserve the fractional remainder.
-    pub(crate) fn advance_depot(&mut self, now: Duration) -> Pulse {
+    /// Both 2.12 sources consume missed intervals without replaying a burst.
+    /// Use the latest scheduled boundary for admission, keeping actual world
+    /// time for damage, life transitions and replication.
+    pub(crate) fn advance_for(&mut self, now: Duration, scheduled: bool) -> (Pulse, Duration) {
         let result = self.advance(now);
+        if !scheduled || result == Pulse::Expired {
+            return (result, now);
+        }
         if self.accumulated >= self.interval {
             // Validated intervals and volume lifetimes are at most 300 s.
             self.accumulated = Duration::from_nanos(
                 (self.accumulated.as_nanos() % self.interval.as_nanos()) as u64,
             );
         }
-        result
+        (result, self.last_update - self.accumulated)
     }
 
     pub(crate) fn advance(&mut self, now: Duration) -> Pulse {
@@ -196,33 +200,29 @@ impl GasWorld {
         now: Duration,
         collision: BlastCollision<'_>,
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
+        let scheduled = engine.v212.is_some();
         let mut pulses = Vec::new();
-        self.clouds
-            .retain_mut(|cloud| match cloud.timing.advance(now) {
-                Pulse::Damage => {
-                    pulses.push((cloud.volume, cloud.source.clone()));
-                    true
-                }
-                Pulse::Waiting => true,
-                Pulse::Expired => false,
-            });
-        engine.stage_gas_pulses(
-            pulses.into_iter().map(|(volume, source)| GasPulse {
-                projectile_id: None,
-                origin: volume.origin,
-                falloff: volume.falloff,
-                raw_hp: volume.damage_per_second * 0.5,
-                source,
-                operation: "gas_bombardment_pulse",
-            }),
-            native,
-            now,
-            Some(collision),
-        )
+        self.clouds.retain_mut(|cloud| {
+            let (pulse, cooldown_at) = cloud.timing.advance_for(now, scheduled);
+            if pulse == Pulse::Damage {
+                pulses.push(GasPulse {
+                    cooldown_at,
+                    projectile_id: None,
+                    origin: cloud.volume.origin,
+                    falloff: cloud.volume.falloff,
+                    raw_hp: cloud.volume.damage_per_second * 0.5,
+                    source: cloud.source.clone(),
+                    operation: "gas_bombardment_pulse",
+                });
+            }
+            pulse != Pulse::Expired
+        });
+        engine.stage_gas_pulses(pulses, native, now, Some(collision))
     }
 }
 
 pub(crate) struct GasPulse {
+    pub cooldown_at: Duration,
     pub projectile_id: Option<u32>,
     pub origin: [f32; 3],
     pub falloff: crate::active_ability_effects::BlastFalloff,
@@ -234,19 +234,29 @@ pub(crate) struct GasPulse {
 impl<W: Write> Engine<W> {
     pub(crate) fn stage_gas_pulses(
         &mut self,
-        pulses: impl IntoIterator<Item = GasPulse>,
+        mut pulses: Vec<GasPulse>,
         native: &mut BTreeMap<u32, NativeState>,
         now: Duration,
         collision: Option<BlastCollision<'_>>,
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
+        // A later batch this tick may still have an earlier scheduled pulse.
+        // Keep one interval of history and resolve same-batch overlaps in time
+        // order, retaining source order for simultaneous pulses.
+        let oldest = if self.v212.is_some() || self.depot_grenades_enabled() {
+            pulses.sort_by_key(|pulse| pulse.cooldown_at);
+            now.saturating_sub(GAS_INTERVAL)
+        } else {
+            now
+        };
         self.gas_cooldowns
             .0
-            .retain(|_, cooldown| now < cooldown.expires);
+            .retain(|_, cooldown| oldest < cooldown.expires);
         let mut audit = Vec::new();
         let mut messages = Vec::new();
         let mut snapshot = None;
         let mut skipped = Vec::new();
         for GasPulse {
+            cooldown_at,
             projectile_id,
             origin,
             falloff,
@@ -273,8 +283,12 @@ impl<W: Write> Engine<W> {
                 if depot {
                     let bodies = match &snapshot {
                         Some(bodies) => bodies,
-                        None => snapshot
-                            .insert(self.dynamic_collision_snapshot(collision.filter_rows[6])?),
+                        None => snapshot.insert(self.depot_gas_snapshot(
+                            collision.filter_rows[6],
+                            |id, reason| {
+                                record_skip(&mut skipped, id, reason);
+                            },
+                        )?),
                     };
                     self.depot_gas_pairs(bodies, collision, origin, falloff, &mut skipped)
                 } else {
@@ -344,7 +358,7 @@ impl<W: Write> Engine<W> {
                             self.round_number,
                             target,
                             &allocation,
-                            now,
+                            cooldown_at,
                         ) {
                             return Ok(None);
                         }
@@ -378,11 +392,7 @@ impl<W: Write> Engine<W> {
                         Ok(Some(pair)) => pair,
                         Ok(None) => continue,
                         Err(error) if depot => {
-                            if skipped.len() < MAX_GAS_SKIPS {
-                                skipped.push(
-                                    json!({"character_id":target.character_id,"reason":error}),
-                                );
-                            }
+                            record_skip(&mut skipped, u64::from(target.character_id), error);
                             continue;
                         }
                         Err(error) => return Err(error),
@@ -394,8 +404,12 @@ impl<W: Write> Engine<W> {
                     audit.push(plan.audit().clone());
                     messages.extend(self.commit_acquisition_character_effect(plan, state)?);
                     if applied {
-                        self.gas_cooldowns
-                            .mark_applied(self.round_number, target, allocation, now);
+                        self.gas_cooldowns.mark_applied(
+                            self.round_number,
+                            target,
+                            allocation,
+                            cooldown_at,
+                        );
                     }
                 }
                 Ok(())
@@ -410,7 +424,11 @@ impl<W: Write> Engine<W> {
     }
 }
 
-const MAX_GAS_SKIPS: usize = 4;
+fn record_skip(sample: &mut Vec<Value>, character_id: u64, reason: &'static str) {
+    if sample.len() < 4 {
+        sample.push(json!({"character_id": character_id, "reason": reason}));
+    }
+}
 
 // A grenade pulse only needs character overlap and stance anchors. All clouds
 // due together use the same immutable roster, with a separate work budget each.
@@ -471,9 +489,7 @@ impl<W: Write> Engine<W> {
                         line_of_damage: true,
                     });
                 }
-                Err(reason) if skipped.len() < MAX_GAS_SKIPS => {
-                    skipped.push(json!({"character_id":body.target.key.id,"reason":reason}))
-                }
+                Err(reason) => record_skip(skipped, body.target.key.id, reason),
                 _ => (),
             }
         }

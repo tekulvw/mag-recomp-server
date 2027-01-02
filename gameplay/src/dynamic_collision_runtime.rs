@@ -301,7 +301,7 @@ impl<W: Write> Engine<W> {
         current_filter_row6: u32,
         excluded_character: Option<u16>,
     ) -> Result<Snapshot, &'static str> {
-        self.build_dynamic_collision_snapshot(current_filter_row6, excluded_character, None)
+        self.build_dynamic_collision_snapshot(current_filter_row6, excluded_character, None, None)
     }
 
     /// The current owner event may already have admitted movement into its
@@ -311,7 +311,18 @@ impl<W: Write> Engine<W> {
         current_filter_row6: u32,
         view: OwnerCollisionView<'_>,
     ) -> Result<Snapshot, &'static str> {
-        self.build_dynamic_collision_snapshot(current_filter_row6, None, Some(view))
+        self.build_dynamic_collision_snapshot(current_filter_row6, None, Some(view), None)
+    }
+
+    /// Depot gas needs independent overlaps only. Missing character poses
+    /// cannot hide another victim behind cover. Never bind this partial
+    /// snapshot as a complete collision world.
+    pub(crate) fn depot_gas_snapshot(
+        &self,
+        row6: u32,
+        mut skip: impl FnMut(u64, &'static str),
+    ) -> Result<Snapshot, &'static str> {
+        self.build_dynamic_collision_snapshot(row6, None, None, Some(&mut skip))
     }
 
     fn build_dynamic_collision_snapshot(
@@ -319,6 +330,7 @@ impl<W: Write> Engine<W> {
         current_filter_row6: u32,
         excluded_character: Option<u16>,
         owner: Option<OwnerCollisionView<'_>>,
+        mut skip: Option<&mut dyn FnMut(u64, &'static str)>,
     ) -> Result<Snapshot, &'static str> {
         if self.failed {
             return Err("engine_unavailable");
@@ -348,7 +360,7 @@ impl<W: Write> Engine<W> {
         let mut character = |id: u16,
                              generation: u32,
                              team: u8,
-                             position: [f64; 3],
+                             position: Result<[f64; 3], &'static str>,
                              dead: bool|
          -> Result<(), &'static str> {
             let target = Target {
@@ -359,13 +371,26 @@ impl<W: Write> Engine<W> {
                 kind: TargetKind::Character,
                 team,
             };
-            roster.push(target);
-            rows.push(resources.catalog.instantiate(
-                &resources.bindings.character_template,
-                target,
-                Pose::at(position),
-                dead,
-            )?);
+            let row = position.and_then(|p| {
+                resources.catalog.instantiate(
+                    &resources.bindings.character_template,
+                    target,
+                    Pose::at(p),
+                    dead,
+                )
+            });
+            match row {
+                Ok(row) => {
+                    roster.push(target);
+                    rows.push(row);
+                }
+                Err(reason) => {
+                    let Some(report) = &mut skip else {
+                        return Err(reason);
+                    };
+                    report(target.key.id, reason);
+                }
+            }
             Ok(())
         };
         let actors = self
@@ -387,26 +412,26 @@ impl<W: Write> Engine<W> {
                 CharacterLife::AwaitingRespawn { generation } => (generation, true),
             };
             let position = if let Some(seat) = actor.ground_seat {
-                point(self.ground_seat_position_in(
-                    seat,
-                    ground.ok_or("dynamic_body_mount_vehicle_unavailable")?,
-                )?)
+                ground
+                    .ok_or("dynamic_body_mount_vehicle_unavailable")
+                    .and_then(|ground| self.ground_seat_position_in(seat, ground))
+                    .map(point)
             } else if let (Some(index), Some(seat)) = (actor.mounted_bunker, actor.mounted_seat) {
-                point(self.hospital_seat_position(index, seat)?)
+                self.hospital_seat_position(index, seat).map(point)
             } else if actor.helo_seat.is_some() {
-                point(Self::domination_helo_passenger_position(actor)?)
+                Self::domination_helo_passenger_position(actor).map(point)
             } else if actor.mounted_seat.is_some() {
-                return Err("dynamic_body_mount_pose_unqualified");
+                Err("dynamic_body_mount_pose_unqualified")
             } else if let Some(position) = owner
                 .filter(|_| active)
                 .and_then(|view| view.active_position)
                 .or(actor.tracking.sample.map(|sample| sample.position))
             {
-                point(position)
+                Ok(point(position))
             } else if matches!(actor.life, CharacterLife::AwaitingFirstSpawn) {
-                [0.; 3]
+                Ok([0.; 3])
             } else {
-                return Err("dynamic_body_character_pose_unavailable");
+                Err("dynamic_body_character_pose_unavailable")
             };
             character(
                 actor.reservation.player,
@@ -425,7 +450,7 @@ impl<W: Write> Engine<W> {
                     target.object_index,
                     generation,
                     target.squad.team(),
-                    position,
+                    Ok(position),
                     actor.dummy_health == Some(0),
                 )?;
             } else if actor.dummy_created {
@@ -433,10 +458,9 @@ impl<W: Write> Engine<W> {
                     dummy::OBJECT_INDEX,
                     1,
                     actor.team(),
-                    point(
-                        self.development_dummy_position
-                            .ok_or("dynamic_dummy_pose_unavailable")?,
-                    ),
+                    self.development_dummy_position
+                        .map(point)
+                        .ok_or("dynamic_dummy_pose_unavailable"),
                     actor.dummy_health == Some(0),
                 )?;
             }
@@ -445,12 +469,12 @@ impl<W: Write> Engine<W> {
             let runtime = bot
                 .target
                 .runtime
-                .ok_or("dynamic_body_bot_runtime_unavailable")?;
+                .ok_or("dynamic_body_bot_runtime_unavailable");
             character(
                 bot.target.object_index,
-                runtime.generation,
+                runtime.map_or(bot.target.generation, |r| r.generation),
                 bot.target.squad.team(),
-                runtime.physical_position(),
+                runtime.map(|r| r.physical_position()),
                 bot.health == 0 && bot.downed.is_none(),
             )?;
         }
@@ -488,7 +512,7 @@ impl<W: Write> Engine<W> {
         // There is no accepted mine creation/registry in this Engine. These empty
         // owned mine rows do not claim support for native mines or unknown input.
         let snapshot = Snapshot::capture(world, self.sequence, &roster, rows, current_filter_row6)?;
-        Ok(if owner.is_some() {
+        Ok(if owner.is_some() || skip.is_some() {
             snapshot
         } else {
             snapshot.bind_engine(&resources.origin)

@@ -72,14 +72,11 @@ impl State {
                 if poison.round != round {
                     return None;
                 }
-                let pulse = if depot {
-                    poison.timing.advance_depot(now)
-                } else {
-                    poison.timing.advance(now)
-                };
+                let (pulse, cooldown_at) = poison.timing.advance_for(now, depot);
                 (pulse == Pulse::Damage).then(|| {
                     let p = volume.creation.position;
                     GasPulse {
+                        cooldown_at,
                         projectile_id: Some(poison.projectile_id),
                         origin: [p.x, p.y, p.z],
                         falloff: poison.falloff,

@@ -408,6 +408,7 @@ impl<W: Write> Engine<W> {
 
     pub(super) fn free_smoke_volume_index(&self, planned: &smoke_runtime::State) -> Option<u16> {
         let mut occupied = std::collections::BTreeSet::new();
+        let depot = self.depot_grenades_enabled();
         for actor in self.active.iter().chain(self.peers.values()) {
             occupied.extend(
                 actor
@@ -416,11 +417,13 @@ impl<W: Write> Engine<W> {
                     .iter()
                     .map(|volume| volume.object_index),
             );
-            occupied.extend(
-                actor.pending_shared.iter().filter_map(|wire| {
+            // Depot creations enter the same reliable FIFO behind any removal,
+            // even when a recipient is waiting on the deploy screen.
+            if !depot {
+                occupied.extend(actor.pending_shared.iter().filter_map(|wire| {
                     smoke_volume_replication::is_removal(wire, self.wire_profile)
-                }),
-            );
+                }));
+            }
         }
         occupied.extend(planned.volumes().iter().map(|volume| volume.object_index));
         (0..smoke_volume_replication::CAPACITY).find(|index| !occupied.contains(index))

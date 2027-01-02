@@ -634,7 +634,8 @@ fn gas_grenade_and_leadership_pulse_share_one_current_life_cooldown() {
     let next = engine
         .prepare_acquisition_character_callback(&native, now, |engine, native| {
             engine.stage_gas_pulses(
-                [GasPulse {
+                vec![GasPulse {
+                    cooldown_at: now,
                     projectile_id: None,
                     origin: [ORIGIN.x, ORIGIN.y, ORIGIN.z],
                     falloff,
@@ -923,9 +924,8 @@ fn v212_gas_world_acquisition_survives_snapshot_failure_and_next_pulse_works() {
     );
 }
 
-#[test]
-fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
-    let mut e = flash_runtime_tests::crowd_fixture(33);
+fn depot_smoke_pool(live: u16) -> Engine<Vec<u8>> {
+    let mut e = flash_runtime_tests::crowd_fixture(1 + live.max(1));
     e.flash_grenades = None;
     let variants = fixture()
         .smoke_grenades
@@ -934,7 +934,7 @@ fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
         .try_into()
         .unwrap();
     e.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 8.)));
-    for actor in e.peers.values_mut() {
+    for actor in e.peers.values_mut().take(usize::from(live)) {
         let player = actor.reservation.player;
         let index = player - 1;
         let expires = Duration::from_secs(if index == 17 { 10 } else { 20 });
@@ -961,6 +961,12 @@ fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
             },
         });
     }
+    e
+}
+
+#[test]
+fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
+    let mut e = depot_smoke_pool(32);
     let request = rocket_fixture::launch_wire(&e, 3, 4);
     dispatch(&mut e, &request, 1000).unwrap();
     let report = owner_terminal(&e, 1100);
@@ -994,4 +1000,196 @@ fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
         None
     );
     assert!(e.peers["synthetic-flash-18"].projectile_cleanup[0].is_none());
+}
+
+#[test]
+fn v212_smoke_queued_removals_allow_reuse_before_any_live_eviction() {
+    for live in [0, 2] {
+        let mut e = depot_smoke_pool(live);
+        let peer = e.peers.get_mut(OBSERVER).unwrap();
+        peer.ready_for_updates = false;
+        for object_index in live..smoke_volume_replication::CAPACITY {
+            peer.queue_shared(
+                smoke_volume_replication::VolumeRemoval { object_index }
+                    .encode_with_profile(1, 900, e.wire_profile)
+                    .unwrap(),
+            );
+        }
+        let request = rocket_fixture::launch_wire(&e, 3, 4);
+        dispatch(&mut e, &request, 1000).unwrap();
+        drain_shared(&mut e, 1000);
+        let report = owner_terminal(&e, 1100);
+        dispatch(&mut e, &report, 1100).unwrap();
+        drain_shared(&mut e, 1100);
+        assert_eq!(
+            e.active
+                .as_ref()
+                .unwrap()
+                .smoke_volumes
+                .volumes()
+                .first()
+                .map(|v| v.object_index),
+            Some(live)
+        );
+        assert_eq!(
+            e.peers
+                .values()
+                .map(|a| a.smoke_volumes.volumes().len())
+                .sum::<usize>(),
+            usize::from(live)
+        );
+        assert!(!String::from_utf8_lossy(&e.writer).contains("smoke_volume_replaced"));
+
+        // Read the actual reliable messages after the deploy screen lets go.
+        e.peers.get_mut(OBSERVER).unwrap().ready_for_updates = true;
+        let mut states = Vec::new();
+        for _ in 0..4 {
+            for message in e.drain_world_frame(Vec::new(), 1).unwrap() {
+                if message.reservation_id != OBSERVER {
+                    continue;
+                }
+                let packet = protocol::decode_hex(&message.payload_hex);
+                if shared_mask(&packet, &e) == Some(1 << 5) {
+                    let mut bits = replication::BitReader::with_profile(&packet, e.wire_profile);
+                    bits.position = e.wire_profile.header_bits();
+                    assert_eq!(bits.read(1), Ok(1));
+                    if bits.read(16) == Ok(u32::from(live)) {
+                        states.push(bits.read(2).unwrap());
+                    }
+                }
+            }
+            if e.peers[OBSERVER].pending_shared.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(states, [2, 3], "inactive before active");
+    }
+}
+
+#[test]
+fn v212_gas_jitter_and_stall_keep_one_dose_per_scheduled_pulse() {
+    let mut dose = None;
+    for overlap in [false, true] {
+        let mut e = depot_cloud();
+        if overlap {
+            let clouds = &mut e.active.as_mut().unwrap().smoke_volumes;
+            let mut second = clouds.volumes()[0].clone();
+            second.object_index = 1;
+            second.creation.slot = 2;
+            clouds.push(second);
+        }
+        let mut health = 400;
+        for ms in [2102, 2600, 3220, 3603, 4100] {
+            world_step(&mut e, ms);
+            let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            assert!(after < health, "missing dose at {ms}");
+            assert_eq!(health - after, *dose.get_or_insert(health - after));
+            health = after;
+            world_step(&mut e, ms + 1);
+            assert_eq!(e.peers[OBSERVER].life.damage_health().unwrap().1, health);
+        }
+    }
+}
+
+#[test]
+fn v212_gas_late_arrival_cannot_release_a_staggered_cloud_early() {
+    let mut e = depot_cloud();
+    world_step(&mut e, 2102);
+    let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+    assert!(after < 400);
+    // The victim leaves the first cloud and enters one scheduled 499 ms later.
+    let clouds = &mut e.active.as_mut().unwrap().smoke_volumes;
+    let mut other = clouds.volumes()[0].clone();
+    clouds.retire(other.object_index);
+    other.poison.as_mut().unwrap().timing = active_ability_gas_world::PulseTiming::grenade(
+        Duration::from_millis(1599),
+        3000,
+        Duration::from_secs(1),
+        Duration::from_millis(500),
+    );
+    clouds.push(other);
+    world_step(&mut e, 2603);
+    assert_eq!(e.peers[OBSERVER].life.damage_health().unwrap().1, after);
+    world_step(&mut e, 3100);
+    assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < after);
+}
+
+#[test]
+fn v212_gas_snapshot_skips_missing_pose_only_for_depot_overlap() {
+    for mut e in [depot_cloud(), acquisition(depot_cloud())] {
+        e.active.as_mut().unwrap().tracking.sample = None;
+        assert!(matches!(
+            e.dynamic_collision_snapshot(1 << 21),
+            Err("dynamic_body_character_pose_unavailable")
+        ));
+        world_step(&mut e, 2100);
+        assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < 400);
+        let log = String::from_utf8_lossy(&e.writer);
+        assert!(log.contains("gas_grenade_targets_skipped"));
+        assert!(log.contains("dynamic_body_character_pose_unavailable"));
+        assert!(!log.contains("gas_grenade_pulse_failed"));
+    }
+}
+
+#[test]
+fn v212_gas_bombardment_jitter_preserves_shared_cooldown_and_legacy_timing() {
+    for retail in [false, true] {
+        let mut e = depot_cloud();
+        let mut gas = active_ability_gas_world::GasWorld::default();
+        let poison = e.active.as_ref().unwrap().smoke_volumes.volumes()[0]
+            .poison
+            .as_ref()
+            .unwrap();
+        let volume = active_ability_effects::GasVolume {
+            origin: [ORIGIN.x, ORIGIN.y, ORIGIN.z],
+            duration_ms: 4000,
+            damage_per_second: 10.,
+            falloff: poison.falloff,
+        };
+        for _ in 0..2 {
+            gas.register(volume, poison.source.clone(), Duration::from_millis(1600))
+                .unwrap();
+        }
+        e.gas_grenades = None;
+        if retail {
+            e.active_abilities = Some(
+                Arc::new(active_ability_v212_tests::setup())
+                    .runtime()
+                    .unwrap(),
+            );
+        } else {
+            e.v212 = None;
+        }
+        let mut rows = [0; 32];
+        rows[6] = 1 << 21;
+        let mut native = e.owned_acquisition_characters();
+        for ms in [2102, 2600, 3220, 3603] {
+            let now = Duration::from_millis(ms);
+            let before = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            let candidate = e
+                .prepare_acquisition_character_callback(&native, now, |engine, native| {
+                    gas.stage(
+                        engine,
+                        native,
+                        now,
+                        domination_structural_world::BlastCollision {
+                            filter_rows: &rows,
+                            limits: Default::default(),
+                            sequences: &Default::default(),
+                            material_costs: &Default::default(),
+                            terrain_materials: None,
+                        },
+                    )
+                })
+                .unwrap();
+            e.install_acquisition_character_effects(candidate, &mut native)
+                .unwrap();
+            let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            assert_eq!(
+                after < before,
+                retail || matches!(ms, 2102 | 3220),
+                "retail={retail} ms={ms}"
+            );
+        }
+    }
 }

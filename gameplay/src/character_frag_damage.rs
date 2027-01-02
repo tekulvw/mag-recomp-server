@@ -782,13 +782,16 @@ mod tests {
         let queue = &mut engine.active.as_mut().unwrap().grenade_damage;
         let good = queue[0].clone();
         queue[0].damage.amount_hp = 1001.;
-        queue.push_back(good);
+        queue.push_back(good.clone());
         let drain = update(&engine, 1101, false, false);
         dispatch(&mut engine, &drain, 1101).unwrap();
-        assert_eq!(
-            last_event(&engine)["gameplay_denial"],
-            "invalid_damage_amount"
-        );
+        let event = last_event(&engine);
+        assert_eq!(event["gameplay_denial"], "invalid_damage_amount");
+        let miss = &event["decoded"]["native_grenade_character_misses"][0];
+        assert_eq!(miss["character_id"], good.target_character_id);
+        assert_eq!(miss["damage_id"], good.id);
+        assert_eq!(miss["amount_hp"], 1001.);
+        assert_eq!(miss["reason"], "invalid_damage_amount");
         assert_eq!(health(&engine.peers["synthetic-rocket-target"]), 400);
         let next = update(&engine, 1102, false, false);
         dispatch(&mut engine, &next, 1102).unwrap();
