@@ -133,6 +133,15 @@ Test("configured registry subscription options and worker drain notices", Worker
 Test("worker drain ends when a legacy world's worker is replaced, not on a reconnect", WorkerDrainChecks.ReplacedWorker);
 Test("worker drain ends after a refused resume and a second restart", WorkerDrainChecks.ReplacedTwice);
 Test("worker drain ends with an older worker, and capabilities are read again", WorkerDrainChecks.OtherCapabilities);
+Test("2.12 worker capabilities survive a missed hello before a working subscription", LeadershipProgressionChecks.MissedWorkerHello);
+Test("2.12 worker capabilities follow upgrades and rollbacks and skip a true resume", LeadershipProgressionChecks.WorkerUpgradeAndRollback);
+Test("2.12 worker capabilities change between discovery and subscription", LeadershipProgressionChecks.WorkerChangedDuringDiscovery);
+Test("2.12 worker capabilities keep admission closed across failed reads", LeadershipProgressionChecks.WorkerDiscoveryOutage);
+Test("2.12 worker capabilities report changed and persistent failures", LeadershipProgressionChecks.WorkerDiscoveryWarnings);
+Test("2.12 worker capabilities report hello refusal codes", LeadershipProgressionChecks.WorkerHelloRefused);
+Test("2.12 worker capabilities tolerate slow discovery and confirmation", LeadershipProgressionChecks.SlowWorkerHello);
+Test("2.12 worker capabilities allow a retry without refused options", LeadershipProgressionChecks.WorkerRefusedOptions);
+Test("2.12 worker capabilities keep an unconfirmed stream closed and cancel on shutdown", LeadershipProgressionChecks.WorkerConfirmationCancelled);
 Test("worker drain keeps waiting players for the next worker", WorkerDrainChecks.WaitingPlayers);
 Test("worker drain refusal before its notice keeps the player waiting", WorkerDrainChecks.RefusedBeforeNotice);
 Test("worker drain or crash during an admission keeps its players waiting", WorkerDrainChecks.DuringAdmission);

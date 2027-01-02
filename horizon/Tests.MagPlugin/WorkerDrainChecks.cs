@@ -177,19 +177,24 @@ internal static partial class LeadershipProgressionChecks
         catch (TimeoutException) { return false; }
     }
 
-    static void WithLegacyWorld(string[] capabilities, Func<LocalDmeHost, ResumableGameplay, Func<Task<MagJoinGameResponse>>, Task> test) => WithDirectory(directory =>
+    static void WithLegacyWorld(string[] capabilities, Func<LocalDmeHost, ResumableGameplay, Func<Task<MagJoinGameResponse>>, Task> test,
+        bool retail212 = false, TimeProvider clock = null) => WithDirectory(directory =>
     {
-        var store = AdoptionStore(directory, "legacy", ("alpha", 0));
+        var store = retail212 ? WorkerCapabilityStore(directory) : AdoptionStore(directory, "legacy", ("alpha", 0));
         var settings = Server.Medius.Program.Settings;
         int previous = settings.MagApplicationId;
+        uint previousProtocol = settings.MagProtocolVersion;
         settings.MagApplicationId = 20231;
+        if (retail212) settings.MagProtocolVersion = 1793;
         try { Run().GetAwaiter().GetResult(); }
-        finally { settings.MagApplicationId = previous; }
+        finally { settings.MagApplicationId = previous; settings.MagProtocolVersion = previousProtocol; }
 
         async Task Run()
         {
             await using var gameplay = new ResumableGameplay { Capabilities = capabilities };
-            await using var host = new LocalDmeHost(gameplay.Client, store);
+            await using var host = clock == null ? new LocalDmeHost(gameplay.Client, store) :
+                new LocalDmeHost(gameplay.Client, store, new LocalDmeHostOptions(20231, 0, 1, 8, null, null,
+                    System.Net.IPAddress.Loopback, 10073) { GameplayProtocol = settings.MagProtocolVersion }, clock);
             await OpenLegacyWorld(host, gameplay);
             var session = MakeSession(store, 20231, "alpha", store.ReadForAccount("alpha").Single().Id);
             await test(host, gameplay, () => BeginJoin(host, session).WaitAsync(AdmissionTimeout));

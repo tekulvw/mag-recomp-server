@@ -113,6 +113,8 @@ namespace Server.Medius
         // What an admission sends depends on these. Replaced as a whole under _gate when another worker
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
         AdmissionCapabilities _admissionCapabilities;
+        bool VerifyWorkerCapabilities => !InRegistry && _options.GameplayProtocol == 1793;
+        IReadOnlyList<string> _workerCapabilityNames = Array.Empty<string>();
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
             bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
         bool _ready; bool _started; bool _disposed;
@@ -330,6 +332,7 @@ namespace Server.Medius
         /// world was started with, these belong to the process and are read again for the next one.</summary>
         void ReadWorkerCapabilities(GameplayBridgeResponse hello)
         {
+            _workerCapabilityNames = hello.Capabilities;
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
@@ -341,18 +344,43 @@ namespace Server.Medius
             _supportsWorkerDrain = hello.SupportsWorkerDrain;
             _supportsAdminKill = hello.SupportsAdminKill;
         }
-        /// <summary>Read a legacy worker's capabilities again after its stream was lost: another process may
-        /// answer now, older or newer than the last. False when it did not answer; the last known ones stay.</summary>
-        async Task<bool> RefreshWorkerCapabilitiesAsync()
+        sealed class WorkerCapabilityReadException(string reason) : IOException(reason);
+
+        async Task<bool> RefreshWorkerCapabilitiesAsync(CancellationToken cancellation, bool confirm = false)
         {
-            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" });
-            if (hello?.Ok != true) return false;
-            lock (_gate) ReadWorkerCapabilities(hello);
+            var deadline = VerifyWorkerCapabilities ? GameplayBridge.ReconnectHelloDeadline : GameplayBridge.RequestDeadline;
+            var hello = await _bridge.RequestHelloAsync(new { v = 2, request_id = Id(), op = "hello" }, deadline, cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (hello?.Ok != true)
+            {
+                if (!VerifyWorkerCapabilities) return false;
+                var failure = hello?.Failure ?? GameplayBridgeFailure.Unavailable;
+                throw new WorkerCapabilityReadException(failure == GameplayBridgeFailure.None
+                    ? $"refused error={GameplayBridge.DescribeRefusal(hello.Error)}" : failure.ToString());
+            }
+            if (VerifyWorkerCapabilities && !HasLoadoutSelectionCapability(hello))
+                throw new WorkerCapabilityReadException("missing_required_capabilities");
+            if (confirm)
+            {
+                if (!_workerCapabilityNames.ToHashSet(StringComparer.Ordinal).SetEquals(hello.Capabilities))
+                    throw new WorkerCapabilityReadException("changed_during_subscription");
+            }
+            else lock (_gate) ReadWorkerCapabilities(hello);
             return true;
         }
+
+        void LogWorkerCapabilityChanges(IReadOnlyList<string> previous)
+        {
+            var added = _workerCapabilityNames.Except(previous, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var removed = previous.Except(_workerCapabilityNames, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            if (added.Length != 0 || removed.Length != 0)
+                Logger.Info($"Gameplay worker capabilities changed: {StreamScope} added=[{string.Join(",", added)}] removed=[{string.Join(",", removed)}]");
+        }
+        static bool HasLoadoutSelectionCapability(GameplayBridgeResponse hello) =>
+            hello?.Ok == true && hello.SupportsCommittedLoadoutSelections && hello.SupportsActiveLoadoutRefresh;
         public static void RequireLoadoutSelectionCapability(GameplayBridgeResponse hello)
         {
-            if (hello?.Ok != true || !hello.SupportsCommittedLoadoutSelections || !hello.SupportsActiveLoadoutRefresh)
+            if (!HasLoadoutSelectionCapability(hello))
                 throw new IOException("Gameplay service lacks committed_loadout_selection_v1 or active_loadout_refresh_v1; admission remains disabled.");
         }
         public MagServerStatusResponse Status(int transactionId)
@@ -481,7 +509,8 @@ namespace Server.Medius
             }
         }
 
-        async Task<GameplayBridgeResponse> RequestAdmissionAsync(object reserve, int player, AdmissionAttempts attempts)
+        async Task<GameplayBridgeResponse> RequestAdmissionAsync(object reserve, int player, AdmissionAttempts attempts,
+            AdmissionCapabilities capabilities)
         {
             while (true)
             {
@@ -489,6 +518,7 @@ namespace Server.Medius
                 // Only a reserve that never left Medius is sent again as it is: the
                 // worker cannot have seen it. A sent one is released and retried.
                 if (reply?.IsTransientFailure != true || !reply.RequestNotSent || !attempts.TryTake()) return reply;
+                lock (_gate) if (VerifyWorkerCapabilities && (!ReadyForAdmission || capabilities != _admissionCapabilities)) return reply;
                 Logger.Warn($"Gameplay admission not delivered: player={player} failure={reply.Failure} elapsed_ms={reply.ElapsedMilliseconds}; sending it again over a new connection (attempt {attempts.Used} of {attempts.Total})");
             }
         }
@@ -575,7 +605,9 @@ namespace Server.Medius
                     {
                         bool owned = ownerCurrent == null || ownerCurrent();
                         // A reserve for a lost formation could enter the match alone: the others would never follow.
-                        bool registered = (InRegistry ? ReadyForAdmission : !(UsesFactionMatchmaking && _formationLost)) &&
+                        // The stream can change while the character is being projected.
+                        bool registered = (!VerifyWorkerCapabilities || (ReadyForAdmission && capabilities == _admissionCapabilities)) &&
+                            (InRegistry ? ReadyForAdmission : !(UsesFactionMatchmaking && _formationLost)) &&
                             admissionWorld.Manager.GetClientByAccessToken(client.Token) == client &&
                             admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) == client;
                         if (owned && registered)
@@ -584,7 +616,7 @@ namespace Server.Medius
                             _rewardOwners.Add(reservation.Id, reservation);
                             reservation.PortLease = lease;
                             lease = null;
-                            acknowledgement = RequestAdmissionAsync(reserve, client.DmeId, attempts);
+                            acknowledgement = RequestAdmissionAsync(reserve, client.DmeId, attempts, capabilities);
                         }
                         else
                         {
@@ -854,42 +886,56 @@ namespace Server.Medius
         async Task RunWorldStreamAsync()
         {
             var cancellation = _worldStreamCancellation.Token;
-            bool capabilitiesRead = true; // By the hello that started this world.
-            bool withoutRefusedOptions = false;
+            bool startup = true, withoutRefusedOptions = false;
+            long? closedSince = null;
+            long lastWarning = 0;
+            string lastReadFailure = null;
+            var lastHealthyCapabilities = _workerCapabilityNames;
             while (!cancellation.IsCancellationRequested)
             {
-                await ReleaseExpiredWorldStreamGapAsync();
-                // A registry world never outlives its worker process, and only the same process resumes.
-                bool resuming; lock (_gate) resuming = _worldStreamResuming;
-                if (!InRegistry && !resuming && !capabilitiesRead && !withoutRefusedOptions)
-                    capabilitiesRead = await RefreshWorkerCapabilitiesAsync();
-                // Each (re)connection may reach a new worker process. Legacy matches
-                // configure it before the stream can mark admission ready.
-                bool configured;
-                lock (_gate) configured = UsesFactionMatchmaking || _gameplayConfigured;
-                if (!configured && !await ConfigureGameplayAsync("world_stream_reconnect"))
+                if (!startup)
                 {
-                    capabilitiesRead = withoutRefusedOptions = false;
                     try { await Task.Delay(TimeSpan.FromSeconds(1), cancellation); }
                     catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
-                    continue;
                 }
+                await ReleaseExpiredWorldStreamGapAsync();
+                // Startup already read hello. A registry world is bound to one incarnation,
+                // and a successful numbered resume proves it is still the same process.
+                bool resuming; lock (_gate) resuming = _worldStreamResuming;
+                bool reconnect = !InRegistry && !startup && !resuming;
+                bool capabilitiesRead = startup;
+                startup = false;
+                bool acknowledged = false, unsupported = false, positions = false, voiceGroups = false;
                 using var subscription = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-                bool positions; GameplayWorldStreamPosition resumeAfter; bool voiceGroups; GameplayWorldSubscription options;
-                lock (_gate)
-                {
-                    _worldSubscription = subscription;
-                    positions = _supportsWorldStreamResume && !InRegistry;
-                    resumeAfter = positions && _worldStreamResuming ? _worldStreamPosition : null;
-                    voiceGroups = WantsVoiceGroups;
-                    options = new GameplayWorldSubscription(positions, resumeAfter, voiceGroups,
-                        _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain);
-                }
-                bool acknowledged = false, unsupported = false;
                 try
                 {
+                    if (reconnect && !withoutRefusedOptions)
+                        capabilitiesRead = await RefreshWorkerCapabilitiesAsync(cancellation);
+                    bool configured;
+                    lock (_gate) configured = UsesFactionMatchmaking || _gameplayConfigured;
+                    if (!configured && !await ConfigureGameplayAsync("world_stream_reconnect"))
+                    {
+                        withoutRefusedOptions = false;
+                        continue;
+                    }
+                    GameplayWorldStreamPosition resumeAfter;
+                    GameplayWorldSubscription options;
+                    lock (_gate)
+                    {
+                        _worldSubscription = subscription;
+                        positions = _supportsWorldStreamResume && !InRegistry;
+                        resumeAfter = positions && _worldStreamResuming ? _worldStreamPosition : null;
+                        voiceGroups = WantsVoiceGroups;
+                        options = new GameplayWorldSubscription(positions, resumeAfter, voiceGroups,
+                            _supportsControlPlaneRebind ? _controlPlane : null, _supportsWorkerDrain);
+                    }
                     await _bridge.SubscribeWorldAsync((uint)World.WorldId, Id(), options, async reply =>
                     {
+                        // Legacy hello and subscribe use separate sockets with no incarnation ID.
+                        // Check again on acknowledgement, including the retry without refused
+                        // options. A swap needs a fresh configuration and subscription.
+                        if (!acknowledged && reconnect && VerifyWorkerCapabilities)
+                            await RefreshWorkerCapabilitiesAsync(subscription.Token, confirm: true);
                         lock (_gate)
                         {
                             if (_disposed || cancellation.IsCancellationRequested) return;
@@ -909,7 +955,19 @@ namespace Server.Medius
                             if (first) _worldStreamAcknowledged = _lastWorldFrameTimestamp;
                             else if (_timeProvider.GetElapsedTime(_worldStreamAcknowledged, _lastWorldFrameTimestamp) >= _worldStreamProvenAfter)
                                 _worldStreamBreaks = 0;
+                            if (first && reconnect && VerifyWorkerCapabilities)
+                            {
+                                LogWorkerCapabilityChanges(lastHealthyCapabilities);
+                                lastHealthyCapabilities = _workerCapabilityNames;
+                            }
                             _worldStreamHealthy = true;
+                            if (first && closedSince is long start && ReadyForAdmission)
+                            {
+                                if (lastReadFailure != null)
+                                    Logger.Info($"Gameplay worker capability read recovered: {StreamScope} closed_seconds={(long)_timeProvider.GetElapsedTime(start, _lastWorldFrameTimestamp).TotalSeconds}; admission reopened");
+                                lastReadFailure = null;
+                                closedSince = null;
+                            }
                             if (_worldStreamResuming)
                             {
                                 _worldStreamResuming = false;
@@ -921,6 +979,20 @@ namespace Server.Medius
                     }, subscription.Token);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
+                catch (WorkerCapabilityReadException error)
+                {
+                    // Only fresh streams reach discovery. Admission is still closed and
+                    // there is no resume position or retained session to release.
+                    lock (_gate) _gameplayConfigured = false;
+                    long now = _timeProvider.GetTimestamp();
+                    closedSince ??= now;
+                    if (lastReadFailure != error.Message || _timeProvider.GetElapsedTime(lastWarning, now) >= TimeSpan.FromSeconds(30))
+                    {
+                        Logger.Warn($"Gameplay worker capability read failed: {StreamScope} reason={error.Message} closed_seconds={(long)_timeProvider.GetElapsedTime(closedSince.Value, now).TotalSeconds}; admission stays closed");
+                        lastReadFailure = error.Message;
+                        lastWarning = now;
+                    }
+                }
                 catch (GameplayWorldResumeRefusedException)
                 {
                     // Another worker process, or frames it no longer holds: the
@@ -936,6 +1008,8 @@ namespace Server.Medius
                     {
                         // Later attempts to reconnect are the same interruption.
                         if (_worldStreamHealthy) MagMetrics.Shared.WorldStreamInterrupted(MetricsWorld);
+                        // Include the gap before the first failed hello, even across resume attempts.
+                        if (VerifyWorkerCapabilities) closedSince ??= _timeProvider.GetTimestamp();
                         _worldStreamHealthy = false;
                         // The next connection may reach a restarted worker.
                         _gameplayConfigured = false;
@@ -965,9 +1039,6 @@ namespace Server.Medius
                 finally { lock (_gate) if (_worldSubscription == subscription) _worldSubscription = null; }
                 // A worker that refuses what it has just listed is tried once without it.
                 withoutRefusedOptions = unsupported && capabilitiesRead;
-                capabilitiesRead = false;
-                try { await Task.Delay(TimeSpan.FromSeconds(1), cancellation); }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
             }
         }
         /// <summary>Which worker and world a log line is about.</summary>
