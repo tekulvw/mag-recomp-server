@@ -52,7 +52,9 @@ python3 tools/extraction/project-retail-objective-rewards.py \
   --output /private-outputs/objectives-with-rewards.json
 ```
 
-Rerun with `--check` for exact-byte reproduction. Use a new output outside the checkout and update only an owned isolated profile's source-bound objective pins. Extraction does not activate profiles, deploy services, edit accounts or publish original data.
+Rerun with `--check` for exact-byte reproduction. Use a new output outside the checkout. Update the worker's `--objective-catalog` and each affected profile's `objective_catalog`. If the profile uses [active abilities](active-ability-map-bindings.md), update the map binding's `source.gameplay_objectives_sha256` and its sidecar's `map_bindings` path when content-addressed. Extraction does not activate profiles, deploy services, edit accounts or publish original data.
+
+Acquisition and Domination need this separate projection even when the catalog already has FRAGO geometry. Run the worker with `--validate-catalogs` and the intended profile registry. At startup and during validation, `native_objective_rewards_missing` on stderr identifies a catalog with native classes and no reward entries. These older catalogs still load. The warning only detects a completely empty classification, so check that every objective has a reward entry before packaging.
 
 ## Acceptance boundary and next sources
 
