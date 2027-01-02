@@ -71,6 +71,7 @@ impl<W: Write> Engine<W> {
             messages.extend(timed!(self, Phase::Projectiles, {
                 let mut rockets = self.tick_hospital_rockets(now, wall)?;
                 rockets.extend(self.tick_infantry_rockets(now, wall)?);
+                rockets.extend(self.tick_reported_projectiles(now, wall)?);
                 Ok::<_, &'static str>(rockets)
             })?);
             timed!(
