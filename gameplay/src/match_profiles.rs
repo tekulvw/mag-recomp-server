@@ -2763,7 +2763,7 @@ mod tests {
         for enable in [false, true] {
             let mut engine = party_worker(&files, enable);
             let hello =
-                serde_json::to_value(engine.describe_worker("hello".into(), false)).unwrap();
+                serde_json::to_value(engine.describe_worker("hello".into(), false, false)).unwrap();
             assert_eq!(
                 hello["capabilities"]
                     .as_array()
@@ -4316,6 +4316,7 @@ mod tests {
     fn hello(engine: &mut Engine<Vec<u8>>) -> Value {
         let response = engine.handle(
             Request::Hello {
+                career_statistics: false,
                 v: BRIDGE_VERSION,
                 request_id: "hello".into(),
             },
@@ -4441,6 +4442,7 @@ mod tests {
         let mut engine = engine(&files, Vec::new(), 100_000);
         let response = engine.handle(
             Request::Hello {
+                career_statistics: false,
                 v: BRIDGE_VERSION,
                 request_id: "hello".into(),
             },
@@ -4750,7 +4752,8 @@ mod tests {
             .unwrap();
         // No bots run in the unselected base world.
         assert!(!engine.bot_registry.enabled());
-        let hello = serde_json::to_value(engine.describe_worker("hello".into(), false)).unwrap();
+        let hello =
+            serde_json::to_value(engine.describe_worker("hello".into(), false, false)).unwrap();
         assert!(
             hello["capabilities"]
                 .as_array()
@@ -4839,8 +4842,9 @@ mod tests {
         );
         assert!(configure_quorum(engine, 2, [1, 1]).ok);
         // A registry without any bot rows advertises nothing new.
-        let plain = self::engine(&files, Vec::new(), 100_000);
-        let hello = serde_json::to_value(plain.describe_worker("hello".into(), false)).unwrap();
+        let mut plain = self::engine(&files, Vec::new(), 100_000);
+        let hello =
+            serde_json::to_value(plain.describe_worker("hello".into(), false, false)).unwrap();
         assert!(
             !hello["capabilities"]
                 .as_array()
@@ -5608,14 +5612,16 @@ mod tests {
     fn golden_two_team_bridge_output_is_unchanged() {
         let profiles = |hello: &str| hello[hello.find("\"match_profiles\":").unwrap()..].to_owned();
         let files = Files::new();
-        let engine = party_worker(&files, true);
-        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        let mut engine = party_worker(&files, true);
+        let hello =
+            serde_json::to_string(&engine.describe_worker("hello".into(), false, false)).unwrap();
         assert_eq!(
             profiles(&hello),
             r#""match_profiles":[{"profile_id":"party-profile","game_type":0,"attacking_faction":0,"defending_faction":1,"maximum_players":8,"team_capacity":4,"squad_capacity":2,"squad_counts":[2,2]}]}"#
         );
         let mut engine = self::engine(&files, Vec::new(), 1_000_000);
-        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        let hello =
+            serde_json::to_string(&engine.describe_worker("hello".into(), false, false)).unwrap();
         assert_eq!(
             profiles(&hello),
             concat!(
@@ -5731,7 +5737,8 @@ mod tests {
         let mut engine = base_engine(&files, Vec::new(), 1_000_000)
             .with_match_profiles(registry)
             .unwrap();
-        let hello = serde_json::to_string(&engine.describe_worker("hello".into(), false)).unwrap();
+        let hello =
+            serde_json::to_string(&engine.describe_worker("hello".into(), false, false)).unwrap();
         assert!(hello.contains(&format!("\"{}\"", teams::THREE_FACTION_PROFILES_CAPABILITY)));
         assert!(hello.contains(concat!(
             r#"{"profile_id":"escalation-synthetic","game_type":4,"factions":[1,0,2],"owner_faction":0,"#,

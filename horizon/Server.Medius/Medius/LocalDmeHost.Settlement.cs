@@ -23,7 +23,7 @@ namespace Server.Medius
         }
         async Task PollReceiptsAsync(bool reward, bool selection)
         {
-            var reply = await _bridge.RequestProgressionAsync(new { v = 2, request_id = Id(), op = "hello" });
+            var reply = await _bridge.RequestProgressionAsync(ReceiptPoll());
             bool routed;
             lock (_gate)
             {

@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 using Npgsql;
 
 namespace Server.Medius
@@ -42,6 +43,8 @@ namespace Server.Medius
         // open the circuit breaker used by XP and admission.
         private readonly Lazy<NpgsqlDataSource> _statistics;
         internal NpgsqlConnection OpenStatisticsConnection() => _statistics.Value.OpenConnection();
+        internal ValueTask<NpgsqlConnection> OpenStatisticsConnectionAsync(CancellationToken cancel) =>
+            _statistics.Value.OpenConnectionAsync(cancel);
         private long _unavailableUntilTicks;
         public bool ReadOnly { get; }
         /// <summary>Host, port and database name; never credentials.</summary>

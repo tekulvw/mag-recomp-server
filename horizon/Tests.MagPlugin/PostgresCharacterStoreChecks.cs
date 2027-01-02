@@ -236,6 +236,9 @@ internal static partial class LeadershipProgressionChecks
                 var reward = Task.Run(() => xp.ApplyRewardForAccount("alpha", 1, "while-stalled", "first-write", "enemy_killed", 1));
                 Check(reward.Wait(TimeSpan.FromSeconds(5)) && reward.Result.Result == MagNetResult.Success,
                     "XP waited for a blocked statistics transaction");
+                var save = Task.Run(() => xp.SaveNominationsForAccount("alpha", 1, 1));
+                Check(save.Wait(TimeSpan.FromSeconds(2)) && save.Result.Result == MagNetResult.Success,
+                    "nominations waited for a blocked statistics transaction");
                 if (longStall)
                 {
                     Thread.Sleep(TimeSpan.FromMinutes(2));
@@ -260,6 +263,59 @@ internal static partial class LeadershipProgressionChecks
         database.PruneLedger(TimeSpan.FromDays(7));
         Check(Open().ApplyStatistics("alpha", 1, "round-a", sheet).Reason == "statistics-match-pruned" &&
             Open().ReadCharacter("alpha", 1).CareerStatistics[14] == 8, "pruned match counted again");
+    }));
+
+    public static void CareerReadTimeout() => WithPostgres("career read timeout", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        Create(store, "alpha", "Alpha");
+        store.ApplyStatistics("alpha", 1, "first-round", new(0, new() { [14] = 3 }));
+        using var blocker = new NpgsqlConnection(connection);
+        blocker.Open();
+        using var tx = blocker.BeginTransaction();
+        using (var hold = new NpgsqlCommand("LOCK TABLE mag.career_totals IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            hold.ExecuteNonQuery();
+        CareerStatisticsChecks.StalledRead(store, tx.Rollback).GetAwaiter().GetResult();
+    });
+
+    public static void CareerIsolation() => WithPostgres("career isolation", (database, connection) => WithDirectory(directory =>
+    {
+        var disabled = LocalCharacterStore.ForPostgres(database);
+        Create(disabled, "alpha", "Alpha");
+        Create(disabled, "bravo", "Bravo");
+        using var blocker = new NpgsqlConnection(connection);
+        blocker.Open();
+        using var tx = blocker.BeginTransaction();
+        using (var hold = new NpgsqlCommand("LOCK TABLE mag.career_totals IN ACCESS EXCLUSIVE MODE", blocker, tx))
+            hold.ExecuteNonQuery();
+        try
+        {
+            var ordinary = Task.Run(() => disabled.ReadCharacter("alpha", 1) != null &&
+                disabled.SaveNominationsForAccount("alpha", 1, 1).Result == MagNetResult.Success);
+            Check(ordinary.Wait(TimeSpan.FromSeconds(2)) && ordinary.Result, "disabled store queried career totals");
+            using var fast = new PostgresCharacterDatabase(new NpgsqlConnectionStringBuilder(connection) { CommandTimeout = 1 }.ConnectionString);
+            var store = LocalCharacterStore.ForPostgres(fast);
+            store.ProgressionCatalog = Load(directory, Catalog());
+            store.CareerStatisticsEnabled = true;
+            try
+            {
+                store.ApplyStatistics("alpha", 1, "round-one", new(0, new() { [14] = 1 }));
+                throw new Exception("expected statistics timeout");
+            }
+            catch (CharacterStoreUnavailableException) { }
+            Check(store.ApplyRewardForAccount("bravo", 2, "unrelated", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
+                "statistics timeout tripped XP breaker");
+            try
+            {
+                store.ReadCharacter("alpha", 1);
+                throw new Exception("expected totals read timeout");
+            }
+            catch (CharacterStoreUnavailableException) { }
+            Check(store.ApplyRewardForAccount("bravo", 2, "next-reward", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
+                "totals timeout tripped XP breaker");
+        }
+        finally { tx.Rollback(); }
     }));
 
     public static void PostgresMigrations() => WithPostgres("postgres migrations", (database, connection) =>

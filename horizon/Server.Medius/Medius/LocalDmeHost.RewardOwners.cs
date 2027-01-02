@@ -63,7 +63,7 @@ namespace Server.Medius
 
         async Task ForgetRewardOwnersAsync(Reservation[] due)
         {
-            var reply = await _bridge.RequestProgressionAsync(new { v = 2, request_id = Id(), op = "hello" });
+            var reply = await _bridge.RequestProgressionAsync(ReceiptPoll());
             lock (_gate)
             {
                 // Without an answer nothing is known about the worker's rewards; a later check asks again.

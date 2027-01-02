@@ -9,6 +9,17 @@ namespace Server.Medius
     {
         Task _careerWorker = Task.CompletedTask;
 
+        // Startup discovery and workers without the capability keep the old schema.
+        object ReceiptPoll()
+        {
+            lock (_gate)
+            {
+                if (_options.GameplayProtocol == 1793 && _store.CareerStatisticsEnabled && _admissionCapabilities.CareerStatistics)
+                    return new { v = 2, request_id = Id(), op = "hello", career_statistics = true };
+                return new { v = 2, request_id = Id(), op = "hello" };
+            }
+        }
+
         // One batch in flight per world. While storage stalls the worker keeps
         // the latest version per match. Never enqueue a chain of waiting tasks
         // or acquire the admission, XP or receipt semaphores for these writes.
@@ -39,8 +50,8 @@ namespace Server.Medius
                                 Logger.Warn($"Gameplay career statistics row deferred error={error.GetType().Name}");
                                 continue;
                             }
-                            bool pruned = result.Reason == LocalCharacterStore.PrunedStatistics;
-                            if (!pruned && result.Result != RT.Models.MAG.MagNetResult.Success) continue;
+                            bool retire = result.Reason is LocalCharacterStore.PrunedStatistics or "character-not-owned";
+                            if (!retire && result.Result != RT.Models.MAG.MagNetResult.Success) continue;
                             var ack = await _bridge.RequestProgressionAsync(new {
                                 v = 2, request_id = Id(), op = "progression_committed", reservation_id = owner.Id,
                                 world_id = reward.WorldId, player_id = reward.PlayerId, reward_id = reward.RewardId,
@@ -52,7 +63,7 @@ namespace Server.Medius
                                 if (!Route(ack)) break;
                                 if (ack.LoadoutSelections.Count > 0) _selectionRetry = true;
                             }
-                            if (pruned) Logger.Info("Gameplay career statistics retired after pruning");
+                            if (retire) Logger.Info($"Gameplay career statistics retired reason={result.Reason}");
                             else Logger.Info($"Gameplay career statistics committed mode={reward.Statistics.Mode} counters={reward.Statistics.Values.Count} duplicate={result.Duplicate}");
                         }
                     }

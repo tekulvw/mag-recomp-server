@@ -579,6 +579,18 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    // Discovery also serves old lobbies with strict reward parsers. Only a
+    // negotiated receipt poll may see sheets or advance the retry cursor.
+    pub(crate) fn poll_rewards(&mut self, wants_sheets: bool) -> Vec<RewardEvent> {
+        let batch = self.reward_batch(wants_sheets && self.v212.is_some());
+        if let Some(last) = batch.last().filter(|r| r.statistics.is_some()) {
+            self.reward_backlog.last_sheet_polled =
+                Some((last.match_id.clone(), last.character_id));
+        }
+        batch
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
         self.reward_batch(true)
     }
@@ -595,17 +607,31 @@ impl<W: Write> Engine<W> {
     }
 
     fn reward_batch(&self, include_sheets: bool) -> Vec<RewardEvent> {
-        self.reward_order
+        use std::ops::Bound::{Excluded, Unbounded};
+        let mut batch: Vec<_> = self
+            .reward_order
             .list(MAX_REWARD_BATCH)
             .filter_map(|id| self.pending_rewards.get(id))
-            .chain(self.reward_backlog.sheets.values().take(if include_sheets {
-                MAX_REWARD_BATCH
-            } else {
-                0
-            }))
-            .take(MAX_REWARD_BATCH)
             .cloned()
-            .collect()
+            .collect();
+        if include_sheets && batch.len() < MAX_REWARD_BATCH {
+            // Start strictly after the last offered key even if it was just
+            // retired. Wrap once so a short reply still proves completeness.
+            let sheets = &self.reward_backlog.sheets;
+            let start = self
+                .reward_backlog
+                .last_sheet_polled
+                .as_ref()
+                .map_or(Unbounded, Excluded);
+            let ordered = sheets.range((start, Unbounded)).chain(sheets.iter());
+            let room = MAX_REWARD_BATCH - batch.len();
+            batch.extend(
+                ordered
+                    .take(room.min(sheets.len()))
+                    .map(|(_, sheet)| sheet.clone()),
+            );
+        }
+        batch
     }
     /// Whether a tick of this heal still earns its healer something. One who
     /// came back has a new reservation, but the credit names the old one.

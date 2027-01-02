@@ -23,11 +23,15 @@ namespace Server.Medius
         sealed record Weapon(ushort? Item, string[] Names);
         sealed record Labels(Dictionary<byte, string> Characters, string[] Extras, Weapon[] Weapons);
         sealed record Session(string Account, long Expires);
+        sealed record Request(string Method, string Target, string Cookie, byte[] Body);
         sealed record Reply(byte[] Body, string Cookie = null, bool Binary = false);
         static readonly Reply SignInRequired = new(Array.Empty<byte>());
-        readonly Dictionary<string, Session> _sessions = new(StringComparer.Ordinal);
+        readonly OrderedDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
         readonly TcpListener _listener;
-        readonly SemaphoreSlim _clients = new(16);
+        readonly SemaphoreSlim _anonymous = new(8);
+        readonly SemaphoreSlim _signedIn = new(16);
+        readonly SemaphoreSlim _busyReplies = new(4);
+        readonly List<(IPAddress Peer, TcpClient Client)> _reading = new();
         readonly CancellationTokenSource _stop = new();
         readonly LocalCharacterStore _store;
         readonly Labels _labels;
@@ -71,7 +75,7 @@ namespace Server.Medius
 
         public int Start()
         {
-            _listener.Start(16);
+            _listener.Start(64);
             _ = Serve();
             return ((IPEndPoint)_listener.LocalEndpoint).Port;
         }
@@ -118,10 +122,15 @@ namespace Server.Medius
             string token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
             lock (_sessions)
             {
+                // Insertion order, including logins within the same second.
+                var owned = _sessions.Where(p => p.Value.Account == account).Select(p => p.Key).ToArray();
+                if (owned.Length >= 4) _sessions.Remove(owned[0]);
                 if (_sessions.Count >= SessionLimit)
-                    foreach (var key in _sessions.Where(p => p.Value.Expires <= now).Select(p => p.Key).ToArray())
-                        _sessions.Remove(key);
-                if (_sessions.Count >= SessionLimit) return null;
+                {
+                    string expired = _sessions.FirstOrDefault(p => p.Value.Expires <= now).Key;
+                    if (expired != null) _sessions.Remove(expired);
+                    else _sessions.RemoveAt(0);
+                }
                 _sessions.Add(token, new Session(account, expires));
             }
             string xml = $"<xml><account><accountID>{ticket.AccountId}</accountID><status><message>acct_login_success</message></status></account></xml>";
@@ -129,29 +138,32 @@ namespace Server.Medius
             return new Reply(Encoding.UTF8.GetBytes(xml), $"{Cookie}{token}; Path=/; Expires={expiry}; HttpOnly; Secure");
         }
 
-        Reply Route(string method, string target, string cookie, byte[] body)
+        Session Authenticate(string cookie, out string token)
         {
-            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            token = null;
+            if (cookie == null) return null;
+            var values = cookie.Split(';').Select(x => x.Trim()).Where(x => x.StartsWith(Cookie, StringComparison.Ordinal)).ToArray();
+            if (values.Length != 1) return null;
+            token = values[0][Cookie.Length..];
+            lock (_sessions)
+                return _sessions.TryGetValue(token, out var session) && session.Expires > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
+                    ? session : null;
+        }
+
+        async Task<Reply> Route(Request request, Session session, string token)
+        {
+            var (method, target, _, body) = request;
             var parts = target.Split('?', 2);
             string path = parts[0].StartsWith("/svo/", StringComparison.Ordinal) ? parts[0][4..] : parts[0];
             if (path == "/account/SP_Login_Submit_MAG.do")
-                return method == "POST" && parts.Length == 1 ? Login(body, now) : null;
+                return method == "POST" && parts.Length == 1 ? Login(body, DateTimeOffset.UtcNow.ToUnixTimeSeconds()) : null;
             if (body.Length != 0 || path is not ("/stats/Stats_CareerStatsByID.do" or
                 "/stats/Stats_BinaryStatsDownload_Submit.do" or "/account/Account_Logout.do")) return null;
-            // The client retries sign-in once on 401, including after a service restart.
-            if (cookie == null) return SignInRequired;
-            var values = cookie.Split(';').Select(x => x.Trim()).Where(x => x.StartsWith(Cookie, StringComparison.Ordinal)).ToArray();
-            if (values.Length != 1) return SignInRequired;
-            string token = values[0][Cookie.Length..];
-            Session session;
-            lock (_sessions)
+            if (session == null) return SignInRequired;
+            if (path == "/account/Account_Logout.do" && parts.Length == 1 && method is "GET" or "POST")
             {
-                if (!_sessions.TryGetValue(token, out session) || session.Expires <= now) return SignInRequired;
-                if (path == "/account/Account_Logout.do" && parts.Length == 1 && method is "GET" or "POST")
-                {
-                    _sessions.Remove(token);
-                    return new Reply("<xml/>"u8.ToArray());
-                }
+                lock (_sessions) _sessions.Remove(token);
+                return new Reply("<xml/>"u8.ToArray());
             }
             if (method != "GET" || parts.Length != 2) return null;
             var query = new Dictionary<string, uint>(StringComparer.Ordinal);
@@ -170,7 +182,21 @@ namespace Server.Medius
             }
             else if (path != "/stats/Stats_CareerStatsByID.do" || query.Count != 2 || mode > 7) return null;
             uint id = query.GetValueOrDefault(binary ? "accountID" : "PlayerID");
-            if (id == 0 || _store.ReadCareer(session.Account, id) is not { Deleted: false } character) return null;
+            if (id == 0) return null;
+            StoredCharacter character;
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+            read.CancelAfter(TimeSpan.FromMilliseconds(750));
+            try
+            {
+                // Don't hold the HTTP slot while the driver finishes cancellation.
+                character = await _store.ReadCareerAsync(session.Account, id, binary, read.Token).WaitAsync(read.Token);
+            }
+            catch (Exception error) when (error is OperationCanceledException or IOException or TimeoutException)
+            {
+                _log("MAG career statistics read unavailable");
+                return SignInRequired;
+            }
+            if (character is not { Deleted: false }) return null;
             if (binary) return _awards(character) is byte[] bytes ? new Reply(bytes, Binary: true) : null;
             string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras) : Xml(Weapons(character));
             var reply = new Reply(Encoding.UTF8.GetBytes(xml));
@@ -185,8 +211,7 @@ namespace Server.Medius
                 try
                 {
                     var client = await _listener.AcceptTcpClientAsync(_stop.Token);
-                    if (!_clients.Wait(0)) { client.Dispose(); continue; }
-                    _ = Task.Run(() => Handle(client));
+                    _ = Handle(client);
                 }
                 catch (Exception) when (_stop.IsCancellationRequested) { return; }
                 catch (SocketException error)
@@ -199,15 +224,63 @@ namespace Server.Medius
 
         // One origin-form HTTP/1.x request per connection. Binding the socket
         // directly lets the reverse proxy preserve Host without a wildcard bind.
-        async Task Handle(TcpClient client)
+        async Task<Request> Receive(TcpClient client, NetworkStream stream)
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
-            deadline.CancelAfter(TimeSpan.FromSeconds(5));
-            using var abort = deadline.Token.Register(client.Dispose);
+            deadline.CancelAfter(TimeSpan.FromSeconds(1));
+            var peer = ((IPEndPoint)client.Client.RemoteEndPoint).Address;
+            var pending = ReadRequest(stream, deadline.Token);
+            if (pending.IsCompleted) return await pending;
+
+            // Behind a buffering proxy every peer can be the same. Never
+            // trust forwarded headers. Displace the oldest incomplete read
+            // instead of refusing the next connection from that address.
+            TcpClient displaced = null;
+            lock (_reading)
+            {
+                // A burst of buffered requests can reach accept() just before
+                // the writes arrive. Allow brief overlap for these sockets.
+                int peers = _reading.Count(p => p.Peer.Equals(peer));
+                if (peers >= 4 || _reading.Count >= 32) deadline.CancelAfter(TimeSpan.FromMilliseconds(150));
+                int oldest = peers >= 24 ? _reading.FindIndex(p => p.Peer.Equals(peer))
+                    : _reading.Count >= 64 ? 0 : -1;
+                if (oldest >= 0)
+                {
+                    displaced = _reading[oldest].Client;
+                    _reading.RemoveAt(oldest);
+                }
+                _reading.Add((peer, client));
+            }
+            displaced?.Dispose();
+            try { return await pending; }
+            finally { lock (_reading) _reading.Remove((peer, client)); }
+        }
+
+        async Task Handle(TcpClient client)
+        {
+            SemaphoreSlim acquired = null;
             try
             {
                 using var stream = client.GetStream();
-                var reply = await ReadRequest(stream, deadline.Token);
+                var request = await Receive(client, stream);
+                var session = Authenticate(request?.Cookie, out string token);
+                var slots = session == null || request.Body.Length != 0 ? _anonymous : _signedIn;
+                Reply reply;
+                if (slots.Wait(0))
+                {
+                    acquired = slots;
+                    // A buffered request can complete synchronously on the accept loop.
+                    await Task.Yield();
+                    reply = request == null ? null : await Route(request, session, token);
+                }
+                else
+                {
+                    if (slots != _signedIn || !_busyReplies.Wait(0)) return;
+                    acquired = _busyReplies;
+                    reply = SignInRequired;
+                }
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                deadline.CancelAfter(TimeSpan.FromSeconds(1));
                 string status = reply == null ? "404 Not Found" : ReferenceEquals(reply, SignInRequired) ? "401 Unauthorized" : "200 OK";
                 string type = reply?.Binary == true ? "application/octet-stream" : "text/xml; charset=utf-8";
                 string cookie = reply?.Cookie == null ? "" : $"Set-Cookie: {reply.Cookie}\r\n";
@@ -216,11 +289,12 @@ namespace Server.Medius
                 await stream.WriteAsync(Encoding.ASCII.GetBytes(header), deadline.Token);
                 await stream.WriteAsync(data, deadline.Token);
             }
+            catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException) { }
             catch (Exception error) { _log($"MAG career statistics request failed error={error.GetType().Name}"); }
-            finally { client.Dispose(); _clients.Release(); }
+            finally { client.Dispose(); acquired?.Release(); }
         }
 
-        async Task<Reply> ReadRequest(NetworkStream stream, CancellationToken cancel)
+        static async Task<Request> ReadRequest(NetworkStream stream, CancellationToken cancel)
         {
             var buffer = new byte[8192];
             int end = -1, used = 0;
@@ -249,7 +323,7 @@ namespace Server.Medius
             int received = used - end - 4;
             buffer.AsSpan(end + 4, received).CopyTo(body);
             await stream.ReadExactlyAsync(body.AsMemory(received), cancel);
-            return Route(first[0], first[1], headers.GetValueOrDefault("Cookie"), body);
+            return new Request(first[0], first[1], headers.GetValueOrDefault("Cookie"), body);
         }
     }
 }

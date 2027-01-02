@@ -109,7 +109,57 @@ internal static class CareerStatisticsChecks
                     Convert.FromHexString(value.Split(';')[0].Split('=')[1]).Length != 32) throw new Exception("Session attributes");
                 return value.Split(';')[0];
             }
+            if (Environment.GetEnvironmentVariable("MAG_TEST_CAREER_CAPACITY") == "1")
+            {
+                async Task<string> Other(uint id)
+                {
+                    byte[] body = PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 100, now + 600, id,
+                        new byte[16], "local-test", $"Player{id}"));
+                    using var response = await http.PostAsync(login, new ByteArrayContent(body));
+                    response.EnsureSuccessStatusCode();
+                    return response.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+                }
+                string first = await Other(100);
+                for (int i = 0; i < 4200; i++) await SignIn();
+                await Other(101);
+                http.DefaultRequestHeaders.Add("Cookie", first);
+                await Missing(own); // Signed in, but a different owner.
+                http.DefaultRequestHeaders.Remove("Cookie");
+                for (uint i = 102; i <= 4192; i++) await Other(i);
+                http.DefaultRequestHeaders.Add("Cookie", first);
+                await Unauthorized(own);
+                http.DefaultRequestHeaders.Remove("Cookie");
+            }
+            string oldest = await SignIn();
             string cookie = await SignIn();
+            for (int i = 0; i < 3; i++) await SignIn();
+            http.DefaultRequestHeaders.Add("Cookie", oldest);
+            await Unauthorized(own);
+            http.DefaultRequestHeaders.Remove("Cookie");
+            http.DefaultRequestHeaders.Add("Cookie", cookie);
+            using (var retained = await http.GetAsync(own)) retained.EnsureSuccessStatusCode();
+            http.DefaultRequestHeaders.Remove("Cookie");
+            try
+            {
+                if (await stalled.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(2)) != 0)
+                    throw new Exception("Expected incomplete body deadline");
+            }
+            catch (IOException) { }
+            var waiting = Enumerable.Range(0, 16).Select(_ => new TcpClient()).ToList();
+            try
+            {
+                foreach (var peer in waiting)
+                {
+                    await peer.ConnectAsync(IPAddress.Loopback, port);
+                    await peer.GetStream().WriteAsync("POST /svo/account/SP_Login_Submit_MAG.do HTTP/1.0\r\nContent-Length: 128\r\n\r\nshort"u8.ToArray());
+                }
+                cookie = await SignIn();
+                http.DefaultRequestHeaders.Add("Cookie", cookie);
+                using var complete = await http.GetAsync(own);
+                complete.EnsureSuccessStatusCode();
+                http.DefaultRequestHeaders.Remove("Cookie");
+            }
+            finally { foreach (var peer in waiting) peer.Dispose(); }
             if (cookie == await SignIn()) throw new Exception("Reused session");
             http.DefaultRequestHeaders.Add("Cookie", cookie + "1");
             await Unauthorized(own);
@@ -130,14 +180,38 @@ internal static class CareerStatisticsChecks
             using var logout = await http.GetAsync("account/Account_Logout.do");
             logout.EnsureSuccessStatusCode();
             await Unauthorized(own);
-            try {
-                if (await stalled.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(7)) != 0)
-                    throw new Exception("Expected stalled socket closed");
-            } catch (IOException) { }
             if (logs.Any(line => line.Contains("synthetic", StringComparison.OrdinalIgnoreCase) || line.Contains(cookie)))
                 throw new Exception("Sensitive data in log");
         }
         finally { File.Delete(path); }
+    }
+
+    public static async Task StalledRead(LocalCharacterStore store, Action release)
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        byte[] ticket = PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 10, now + 600, 99,
+            new byte[16], "local-test", "Alpha"));
+        var verifier = new MagPortalTicketVerifier(new Dictionary<byte, byte[]> { [2] = signer.ExportSubjectPublicKeyInfo() }, "local-test");
+        using var endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, store,
+            """{"characters":{"14":"A"}}"""u8.ToArray(), verifier, _ => { }, c => new[] { (byte)c.CareerStatistics[14] });
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, UseCookies = false }) {
+            BaseAddress = new Uri($"http://127.0.0.1:{endpoint.Start()}/"), Timeout = TimeSpan.FromSeconds(2)
+        };
+        const string stats = "stats/Stats_CareerStatsByID.do?PlayerID=1&gameMode=0";
+        const string login = "account/SP_Login_Submit_MAG.do";
+        using var signed = await http.PostAsync(login, new ByteArrayContent(ticket));
+        http.DefaultRequestHeaders.Add("Cookie", signed.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+        var blocked = Enumerable.Range(0, 18).Select(_ => http.GetAsync(stats)).ToArray();
+        using var retry = await http.PostAsync(login, new ByteArrayContent(ticket));
+        retry.EnsureSuccessStatusCode();
+        foreach (var reply in await Task.WhenAll(blocked))
+            using (reply)
+                if (reply.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Expected client retry on stalled read");
+        release();
+        if (XElement.Parse(await http.GetStringAsync(stats)).Value != "3") throw new Exception("Career read did not recover");
+        var awards = await http.GetByteArrayAsync("stats/Stats_BinaryStatsDownload_Submit.do?accountID=1&gameMode=0&blobType=1");
+        if (!awards.SequenceEqual(new byte[] { 3 })) throw new Exception("Awards read did not recover");
     }
 
     public static void JsonBound()
@@ -230,6 +304,11 @@ internal static partial class LeadershipProgressionChecks
                 {
                     Check((await BeginJoin(host, session).WaitAsync(AdmissionTimeout)).Result == 0, "Synthetic statistics admission");
                     var admitted = bridge.Latest("reserve");
+                    Check(bridge.Latest("hello")["career_statistics"] == null, "Startup advertised statistics prematurely");
+                    await ((Task)typeof(LocalDmeHost).GetMethod("PollReceiptsAsync", HostInternals)!
+                        .Invoke(host, new object[] { true, false })!).WaitAsync(AdmissionTimeout);
+                    Check(bridge.Latest("hello")["career_statistics"]?.GetValue<bool>() ==
+                        (protocol == 1793 && supports ? true : (bool?)null), "Wrong receipt poll opt-in");
                     Check(admitted["character"]!["career_statistics"]?.GetValue<bool>() ==
                         (protocol == 1793 && supports ? true : (bool?)null), "Wrong statistics opt-in");
                     await Release(host, admitted).WaitAsync(AdmissionTimeout);
@@ -250,6 +329,13 @@ internal static partial class LeadershipProgressionChecks
                             (stored.Experience ?? 0) == 0, "Lost or repeated late receipt");
                         Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "test-reward",
                             "No career acknowledgement");
+                        File.Delete(Path.Combine(directory, $"stats-{protocol}-{supports}.json"));
+                        reward["reward_id"] = "orphan-sheet";
+                        Check(Parse(response, out var orphan), "Synthetic orphan receipt");
+                        await InvokeHost(host, "SettleRewardsAsync", orphan).WaitAsync(AdmissionTimeout);
+                        await ((Task)typeof(LocalDmeHost).GetField("_careerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
+                        Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "orphan-sheet",
+                            "Permanent ownership refusal kept the sheet pending");
                     }
                     else Check(stored.CareerStatistics == null && !bridge.Requests.Any(r =>
                         r["op"]!.GetValue<string>() == "progression_committed"), "Legacy statistics receipt committed");

@@ -30,6 +30,7 @@ pub(crate) struct Backlog {
     // An admitted owner can have only one match. Horizon caps outstanding
     // owners at 4096. These never occupy XP slots or retain a results cohort.
     pub next_sheet_offer: Duration,
+    pub last_sheet_polled: Option<(String, u32)>,
     pub sheets: BTreeMap<(String, u32), RewardEvent>,
     // Only until the last outstanding XP receipt for this character and round.
     pub detached: BTreeMap<(String, u32), (usize, progression::RoundParticipation)>,
@@ -230,6 +231,7 @@ impl<W: Write> Engine<W> {
         self.pending_rewards.clear();
         self.reward_backlog.detached.clear();
         self.reward_backlog.sheets.clear();
+        self.reward_backlog.last_sheet_polled = None;
         self.reward_order.clear();
     }
 

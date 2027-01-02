@@ -2696,8 +2696,12 @@ fn serve(
     let parsed = parse_request(&line);
     let hello = matches!(parsed, Ok(Request::Hello { .. }));
     let mut response = match parsed {
-        Ok(Request::Hello { request_id, .. }) if worker_identity.is_some() => match engine.lock() {
-            Ok(engine) => engine.describe_worker(request_id, fenced),
+        Ok(Request::Hello {
+            request_id,
+            career_statistics,
+            ..
+        }) if worker_identity.is_some() => match engine.lock() {
+            Ok(mut engine) => engine.describe_worker(request_id, fenced, career_statistics),
             Err(_) => Response::error(request_id, "engine_unavailable"),
         },
         Ok(request) => {

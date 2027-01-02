@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Serialization;
+using System.Threading;
+using System.Threading.Tasks;
 using RT.Models.MAG;
 
 namespace Server.Medius
@@ -71,9 +73,21 @@ namespace Server.Medius
     public sealed partial class LocalCharacterStore
     {
         public bool CareerStatisticsEnabled { get; set; }
-        // A burst of downloads cannot consume connections reserved for XP.
-        internal StoredCharacter ReadCareer(string account, uint id) => _backend is PostgresBackend pg
-            ? pg.ReadCareer(account, id) : ReadCharacter(account, id);
+        // The JSON backend has synchronous file IO. Keep it off lobby threads
+        // and bound even reads which outlive their HTTP deadline.
+        readonly SemaphoreSlim _fileReads = new(2);
+        internal async Task<StoredCharacter> ReadCareerAsync(string account, uint id, bool includeLoadouts, CancellationToken cancel)
+        {
+            if (!CareerStatisticsEnabled) return null;
+            if (_backend is PostgresBackend pg) return await ReadPostgresCareerAsync(pg, account, id, includeLoadouts, cancel);
+            await _fileReads.WaitAsync(cancel);
+            try
+            {
+                return await Task.Factory.StartNew(() => ReadCharacter(account, id), cancel,
+                    TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            }
+            finally { _fileReads.Release(); }
+        }
 
         internal const string PrunedStatistics = "statistics-match-pruned";
         static ProgressionRewardOutcome StatisticsError(string reason) => new() { Result = MagNetResult.Error, Reason = reason };

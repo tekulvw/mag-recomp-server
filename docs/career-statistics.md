@@ -195,6 +195,11 @@ Only the output of the 1793 converter is stored in Horizon.
 
 Horizon requests statistics only from a 1793 worker advertising
 `career_statistics_v1`. A previous worker gets the old admission shape.
+An opted-in worker advertises support before the first protocol selection.
+Startup discovery and `configure_match` omit sheets so a rolled-back
+lobby can parse both before binding. On enabled workers the lobby adds
+`"career_statistics":true` to subsequent receipt and owner-cleanup polls.
+The worker still requires the configured identity fence where applicable.
 Only live scoreboard changes trigger live rows. The worker sends changed
 absolute sheets every minute, at release and on outcome. An XP receipt
 can also advance an already closed participant's sheet. Quitting before
@@ -205,9 +210,13 @@ A newer sheet replaces the old one before marking it queued. A late
 acknowledgement retires only its own version. XP gets the first 32 slots
 in each reply and statistics fill unused slots. Statistics use a separate
 Horizon task and PostgreSQL pool. Results and the eight-match limit
-ignore statistics. Unacknowledged sheets are offered again until accepted
-or pruned. The outbox is in memory. Losing the worker or discarding its
-owners can lose undelivered counters. Already committed versions replay
+ignore statistics. Polls rotate through waiting sheets so a full batch
+of failures cannot hide later rows. Horizon acknowledges pruned matches
+and permanent `character-not-owned` refusals after validating admission,
+logging `Gameplay career statistics retired reason=` once on successful
+retirement. Temporary failures leave the sheet pending. The outbox is
+in memory. Losing the worker or discarding its owners can lose
+undelivered counters. Already committed versions replay
 safely with the original match identity.
 
 Migration 0005 creates `mag.career_totals` per character and
@@ -220,8 +229,13 @@ then adds only positive differences from the stored maxima. ID 19 takes
 the maximum. A mode change for the same key fails. `mag.match_history`
 prevents reopening a pruned match. XP writes omit statistics and sibling
 characters. The additive ledger holds migrations from 0005 onward so
-schema-four readers still see 0004. This replaces the unreleased 0005
-draft. A database that applied that draft will fail the digest check.
+schema-four readers still see 0004. Ordinary reads and saves skip totals
+when statistics are off. Full backups and comparisons always preserve
+career data. Saves lock character rows with `FOR NO KEY UPDATE` so the
+statistics writer's `FOR KEY SHARE` can coexist with nominations and XP.
+Statistics timeouts do not trigger the gameplay database backoff.
+This replaces the unreleased 0005 draft. A database that applied that
+draft will fail the digest check.
 
 JSON uses `career` totals and a `careerSheet` on the corresponding
 reward progress row. It retains at most eight open statistics-only rows
@@ -348,17 +362,37 @@ Loopback URLs remain available. The operator supplies trusted HTTPS
 and proxies to `http://127.0.0.1:10492/`. Both path forms with and
 without the leading `/svo` work. Preserve the method, query, cookies,
 body and Content-Length. Disable caching and sensitive request logging.
-The listener accepts a forwarded Host, up to 16 concurrent connections,
-one fixed-length HTTP/1.x request each and a five-second deadline.
+
+Keep the backend private. The proxy must buffer the entire request before
+opening an upstream connection, reject bodies over 256 bytes, and send
+one fixed-length HTTP/1.x request per connection. Keep headers within
+8 KiB. Limit requests by the player's socket IP at the proxy. Suggested
+lab starting limits are 10 requests/s with a burst of 16 and 1 login/s
+with a burst of 4 per IP. Adjust for shared addresses after measuring.
+Set short client header and body timeouts. Strip client-supplied forwarding
+headers. The backend ignores forwarded addresses.
+
+Headers and body share a one-second deadline. After four incomplete
+reads per socket peer or 32 overall, new reads get only 150 ms for the
+proxy to deliver the buffered bytes. At 24 per peer or 64 overall the
+oldest incomplete read is displaced. A request already available in full
+bypasses that queue. Eight anonymous and 16 signed-in requests can run
+separately. Four more slots can return 401 to signed-in callers during
+overload. A career read has 750 ms,
+including pool acquisition. A stall logs `MAG career statistics read unavailable`
+and returns HTTP 401 for the client's single login retry. Writes to the
+socket have a separate one-second deadline. These limits are server policy.
 
 * POST `account/SP_Login_Submit_MAG.do` with the raw lobby ticket and
   no query. The lobby verifier checks signature, identity, audience and
   validity times. The signed ticket has no application field. Application
   20231 and protocol 1793 are enforced at startup. Repeated valid tickets
   receive fresh sessions without consuming a MAS login. One Secure,
-  HttpOnly cookie holds a random 32-byte token. At most 4,096 sessions
-  live in memory until logout, one hour or ticket expiry, whichever
-  comes first. GET or POST `account/Account_Logout.do` ends the session.
+  HttpOnly cookie holds a random 32-byte token. A fifth session evicts
+  that account's oldest. At 4,096 total sessions a new login replaces
+  an expired session or the oldest remaining session. Sessions expire
+  after one hour or at ticket expiry, whichever comes first. GET or POST
+  `account/Account_Logout.do` ends the session.
 * GET `stats/Stats_CareerStatsByID.do?PlayerID=1&gameMode=0` uses
   unsigned decimal fields, at most ten digits each. Duplicate and
   extra fields are rejected.
@@ -375,7 +409,10 @@ one fixed-length HTTP/1.x request each and a five-second deadline.
 
 With a disposable PostgreSQL server configured via `MAG_TEST_POSTGRES`,
 set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
-check holds a statistics trigger until XP commits on the same new match.
+checks hold a statistics trigger until XP and nominations commit, block
+totals to test timeout, recovery and XP isolation, and check that disabled
+stores skip totals. Set `MAG_TEST_CAREER_CAPACITY=1` for the additional
+loopback check with 4,200 retries and a full global session table.
 Set `MAG_TEST_LONG_CAREER_STALL=1` to hold the trigger for two more
 minutes. Only this test extends its writer timeout. Each test creates
 and drops its own database.

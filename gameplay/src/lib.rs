@@ -525,6 +525,8 @@ pub enum Direction {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     Hello {
+        #[serde(default)]
+        career_statistics: bool,
         v: u8,
         request_id: String,
     },
@@ -732,7 +734,7 @@ impl Request {
     }
     fn header(&self) -> (u8, &str) {
         match self {
-            Self::Hello { v, request_id }
+            Self::Hello { v, request_id, .. }
             | Self::ConfigureMatch { v, request_id, .. }
             | Self::SelectMatchProfile { v, request_id, .. }
             | Self::Reserve { v, request_id, .. }
@@ -2889,6 +2891,16 @@ impl<W: Write> Engine<W> {
             return Response::error(request_id, code);
         }
         let hello = matches!(&request, Request::Hello { .. });
+        // A legacy single worker can also receive configure_match before
+        // its new control plane binds and discards the previous outbox.
+        let configuring = matches!(&request, Request::ConfigureMatch { .. });
+        let wants_sheets = matches!(
+            &request,
+            Request::Hello {
+                career_statistics: true,
+                ..
+            }
+        );
         let selection = matches!(&request, Request::SelectMatchProfile { .. });
         let terminal_allowed = matches!(
             &request,
@@ -2928,8 +2940,8 @@ impl<W: Write> Engine<W> {
             Ok(_) if refresh => Response::success(request_id),
             Ok(messages) => Response {
                 messages,
-                rewards: if hello {
-                    self.pending_reward_batch()
+                rewards: if hello || configuring {
+                    self.poll_rewards(wants_sheets)
                 } else {
                     self.offered_rewards(now)
                 },
@@ -3078,7 +3090,9 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
-        if self.v212.is_some() {
+        // The lobby learns the worker's capabilities before configure_match
+        // selects its first protocol. Admission still requires 1793.
+        if self.v212.is_some() || (!self.match_configured && self.v212_enabled.is_some()) {
             capabilities.push("career_statistics_v1".into());
         }
         if self.per_recipient_reply_budget {
@@ -3122,13 +3136,18 @@ impl<W: Write> Engine<W> {
 
     /// Configured hello never advances gameplay or settles an outbox receipt.
     /// Only the exact validated fence permits reading the pending batches.
-    pub fn describe_worker(&self, request_id: String, fenced: bool) -> Response {
+    pub fn describe_worker(
+        &mut self,
+        request_id: String,
+        fenced: bool,
+        career_statistics: bool,
+    ) -> Response {
         let mut response = self.discovery_response(request_id);
         response
             .capabilities
             .push(worker_identity::CAPABILITY.into());
         if fenced {
-            response.rewards = self.pending_reward_batch();
+            response.rewards = self.poll_rewards(career_statistics);
             response.loadout_selections = self.pending_loadout_selections();
         }
         response

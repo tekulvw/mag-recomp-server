@@ -94,25 +94,28 @@ namespace Server.Medius
             public StoredCharacter ReadPublicCharacter(uint id) => Read("SELECT " + CharacterColumns +
                 " FROM mag.characters WHERE id = @id AND deleted_at IS NULL", null, id).SingleOrDefault();
 
-            internal StoredCharacter ReadCareer(string account, uint id) => Read("SELECT " + CharacterColumns +
-                " FROM mag.characters WHERE account = @account AND id = @id AND deleted_at IS NULL",
-                account, id, statistics: true).SingleOrDefault();
-
-            private IReadOnlyList<StoredCharacter> Read(string sql, string account, uint? id = null, bool statistics = false)
+            private IReadOnlyList<StoredCharacter> Read(string sql, string account, uint? id = null)
             {
                 try
                 {
-                    using var connection = statistics ? Database.OpenStatisticsConnection() : Database.OpenConnection();
+                    using var connection = Database.OpenConnection();
                     using var command = new NpgsqlCommand(sql, connection);
                     if (account != null) command.Parameters.Add(Text("account", account));
                     if (id.HasValue) command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id.Value));
                     var characters = ReadCharacters(command);
                     LoadLoadouts(connection, null, characters);
-                    LoadCareer(connection, null, characters);
+                    LoadTotals(connection, null, characters);
                     foreach (var character in characters) Store.PrepareLoaded(character);
                     return characters;
                 }
-                catch (Exception e) { throw Database.TranslateFailure(e, statistics); }
+                catch (Exception e) { throw Database.Translate(e); }
+            }
+
+            internal void LoadTotals(NpgsqlConnection connection, NpgsqlTransaction tx, List<StoredCharacter> characters)
+            {
+                if (!Store.CareerStatisticsEnabled) return;
+                try { LoadCareer(connection, tx, characters); }
+                catch (Exception e) { throw Database.TranslateFailure(e, statistics: true); }
             }
 
             public StoreSession Open(StoreScope scope) => new PostgresSession(this, scope);
@@ -156,14 +159,14 @@ namespace Server.Medius
                     }
                     using var characters = new NpgsqlCommand("SELECT " + CharacterColumns + " FROM mag.characters " +
                         (scope.RewardId != null ? "WHERE account = @account AND id = @id FOR NO KEY UPDATE" :
-                        "WHERE account = @account OR (@name::text IS NOT NULL AND lower(name) = lower(@name::text)) ORDER BY id FOR UPDATE"),
+                        "WHERE account = @account OR (@name::text IS NOT NULL AND lower(name) = lower(@name::text)) ORDER BY id FOR NO KEY UPDATE"),
                         _connection, _transaction);
                     characters.Parameters.Add(Text("account", scope.Account ?? ""));
                     if (scope.RewardId != null) characters.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)scope.CharacterId));
                     else characters.Parameters.Add(Text("name", scope.Name));
                     var list = ReadCharacters(characters);
                     LoadLoadouts(_connection, _transaction, list);
-                    if (scope.RewardId == null) LoadCareer(_connection, _transaction, list);
+                    if (scope.RewardId == null) backend.LoadTotals(_connection, _transaction, list);
                     foreach (var character in list)
                     {
                         backend.Store.PrepareLoaded(character);
@@ -336,30 +339,35 @@ namespace Server.Medius
         {
             var list = new List<StoredCharacter>();
             using var r = command.ExecuteReader();
-            while (r.Read())
-            {
-                byte? Small(int i) => r.IsDBNull(i) ? null : checked((byte)r.GetInt16(i));
-                uint[] Mask(int i) => r.IsDBNull(i) ? null : r.GetFieldValue<long[]>(i).Select(v => checked((uint)v)).ToArray();
-                list.Add(new StoredCharacter
-                {
-                    Id = checked((uint)r.GetInt64(0)), Account = r.GetString(1), Name = r.GetString(2),
-                    Faction = Small(3).Value, HeadId = Small(4).Value, VoiceId = Small(5).Value, Flags = Small(6).Value,
-                    UniverseId = checked((uint)r.GetInt64(7)), NpId = r.GetFieldValue<byte[]>(8),
-                    Experience = r.IsDBNull(9) ? null : r.GetInt32(9), Level = Small(10), SkillPoints = Small(11),
-                    OwnedSkills = Mask(12), UnlockedItems = Mask(13), LastUsedLoadout = Small(14).Value,
-                    LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(15)), Slot = Small(21).Value,
-                    DeletedAt = r.IsDBNull(22) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(22), DateTimeKind.Utc)).ToUnixTimeSeconds(),
-                    OriginalName = r.IsDBNull(23) ? null : r.GetString(23),
-                    RespecCount = Small(24), RespecPoints = r.IsDBNull(25) ? null : checked((uint)r.GetInt64(25)),
-                    Leadership = r.IsDBNull(16) ? null : new StoredLeadershipRecord
-                    {
-                        LeadershipLevel = Small(16).Value, Nominations = Small(17).Value, MatchesSinceLastCommand = Small(18).Value,
-                        LeadershipPoints = r.IsDBNull(19) ? null : checked((uint)r.GetInt64(19)), LeadershipLevelFloor = Small(20)
-                    }
-                });
-            }
+            while (r.Read()) list.Add(ReadCharacterRow(r));
             return list;
         }
+
+        private static StoredCharacter ReadCharacterRow(NpgsqlDataReader r)
+        {
+            byte? Small(int i) => r.IsDBNull(i) ? null : checked((byte)r.GetInt16(i));
+            uint[] Mask(int i) => r.IsDBNull(i) ? null : r.GetFieldValue<long[]>(i).Select(v => checked((uint)v)).ToArray();
+            return new StoredCharacter
+            {
+                Id = checked((uint)r.GetInt64(0)), Account = r.GetString(1), Name = r.GetString(2),
+                Faction = Small(3).Value, HeadId = Small(4).Value, VoiceId = Small(5).Value, Flags = Small(6).Value,
+                UniverseId = checked((uint)r.GetInt64(7)), NpId = r.GetFieldValue<byte[]>(8),
+                Experience = r.IsDBNull(9) ? null : r.GetInt32(9), Level = Small(10), SkillPoints = Small(11),
+                OwnedSkills = Mask(12), UnlockedItems = Mask(13), LastUsedLoadout = Small(14).Value,
+                LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(15)), Slot = Small(21).Value,
+                DeletedAt = r.IsDBNull(22) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(22), DateTimeKind.Utc)).ToUnixTimeSeconds(),
+                OriginalName = r.IsDBNull(23) ? null : r.GetString(23),
+                RespecCount = Small(24), RespecPoints = r.IsDBNull(25) ? null : checked((uint)r.GetInt64(25)),
+                Leadership = r.IsDBNull(16) ? null : new StoredLeadershipRecord
+                {
+                    LeadershipLevel = Small(16).Value, Nominations = Small(17).Value, MatchesSinceLastCommand = Small(18).Value,
+                    LeadershipPoints = r.IsDBNull(19) ? null : checked((uint)r.GetInt64(19)), LeadershipLevelFloor = Small(20)
+                }
+            };
+        }
+
+        private static StoredLoadout ReadLoadoutRow(NpgsqlDataReader r) =>
+            new() { UpdateId = checked((byte)r.GetInt16(2)), Items = r.GetFieldValue<short[]>(3) };
 
         private static void LoadLoadouts(NpgsqlConnection connection, NpgsqlTransaction transaction, List<StoredCharacter> characters)
         {
@@ -374,7 +382,7 @@ namespace Server.Medius
                 {
                     uint id = checked((uint)r.GetInt64(0));
                     if (!rows.TryGetValue(id, out var kits)) rows[id] = kits = new StoredLoadout[5];
-                    kits[r.GetInt16(1)] = new StoredLoadout { UpdateId = checked((byte)r.GetInt16(2)), Items = r.GetFieldValue<short[]>(3) };
+                    kits[r.GetInt16(1)] = ReadLoadoutRow(r);
                 }
             foreach (var (id, kits) in rows)
             {

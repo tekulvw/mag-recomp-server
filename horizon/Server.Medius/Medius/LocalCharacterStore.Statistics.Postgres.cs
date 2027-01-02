@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -10,6 +12,42 @@ namespace Server.Medius
 {
     public sealed partial class LocalCharacterStore
     {
+        async Task<StoredCharacter> ReadPostgresCareerAsync(PostgresBackend pg, string account, uint id, bool includeLoadouts, CancellationToken cancel)
+        {
+            try
+            {
+                await using var connection = await pg.Database.OpenStatisticsConnectionAsync(cancel);
+                await using var command = new NpgsqlCommand("SELECT " + CharacterColumns +
+                    ", totals FROM mag.characters LEFT JOIN mag.career_totals ON character_id = id " +
+                    "WHERE account = @account AND id = @id AND deleted_at IS NULL", connection);
+                command.Parameters.Add(Text("account", account));
+                command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id));
+                StoredCharacter character;
+                await using (var reader = await command.ExecuteReaderAsync(cancel))
+                {
+                    if (!await reader.ReadAsync(cancel)) return null;
+                    character = ReadCharacterRow(reader);
+                    character.Career = ReadStatistics<CareerTotals>(reader, "totals");
+                }
+                // Preserve the full StoredCharacter contract for the optional awards callback.
+                if (includeLoadouts)
+                {
+                    command.CommandText = "SELECT character_id, slot, update_id, items FROM mag.character_loadouts WHERE character_id = @id";
+                    await using var kits = await command.ExecuteReaderAsync(cancel);
+                    while (await kits.ReadAsync(cancel))
+                    {
+                        character.Loadouts ??= new StoredLoadout[5];
+                        character.Loadouts[kits.GetInt16(1)] = ReadLoadoutRow(kits);
+                    }
+                    if (character.Loadouts?.Any(k => k == null) == true)
+                        throw new InvalidDataException("Character-store loadout rows are incomplete.");
+                }
+                PrepareLoaded(character);
+                return character;
+            }
+            catch (Exception error) { throw pg.Database.TranslateFailure(error, statistics: true); }
+        }
+
         // Serialize only statistics writers for this character. KEY SHARE keeps
         // prune from racing the merge and allows XP's non-key updates through.
         private ProgressionRewardOutcome ApplyPostgresStatistics(PostgresBackend pg, string account, uint id,

@@ -251,6 +251,52 @@ mod tests {
     };
 
     #[test]
+    fn career_discovery_omits_sheets_and_polls_rotate_past_a_full_failed_batch() {
+        use std::time::Duration;
+        let mut e = fixture();
+        e.v212 = Some(Dialect::new(
+            OptIn::from_value(Some("1")).unwrap(),
+            LiveConfig::default(),
+        ));
+        let mut owner = super::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
+        for id in 1..=33 {
+            owner.character_id = id;
+            let event =
+                super::snapshot(&owner, 0, &Default::default(), id, &Default::default()).unwrap();
+            e.reward_backlog.queue_statistics(event);
+        }
+        let mut poll = |line: &[u8]| {
+            let reply = e.handle(crate::parse_request(line).unwrap(), Duration::ZERO, 1);
+            assert!(reply.ok);
+            reply
+        };
+        let discovery = poll(br#"{"v":2,"op":"hello","request_id":"synthetic-poll"}"#);
+        assert!(discovery.rewards.is_empty());
+        let enabled =
+            br#"{"v":2,"op":"hello","request_id":"synthetic-poll","career_statistics":true}"#;
+        let first = poll(enabled);
+        assert_eq!(first.rewards.len(), 32);
+        assert_eq!(first.rewards[0].character_id, 1);
+        let second = poll(enabled);
+        assert_eq!(second.rewards[0].character_id, 33);
+        assert_eq!(e.reward_backlog.sheets.len(), 33);
+        assert!(
+            e.describe_worker("discovery".into(), false, true)
+                .rewards
+                .is_empty()
+        );
+        assert!(
+            e.describe_worker("legacy".into(), true, false)
+                .rewards
+                .is_empty()
+        );
+        assert_eq!(
+            e.describe_worker("poll".into(), true, true).rewards[0].character_id,
+            32
+        );
+    }
+
+    #[test]
     fn career_minute_checkpoints_coalesce_during_two_minute_stall() {
         use std::time::Duration;
         let mut e = fixture();
