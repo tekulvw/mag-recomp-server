@@ -288,6 +288,7 @@ Test("repair reward admission compatibility", LeadershipProgressionChecks.Repair
 Test("repair reward durable XP and match points settlement", LeadershipProgressionChecks.RepairRewardDurableSettlement);
 Test("unpriced assist receipts", LeadershipProgressionChecks.UnpricedAssistReceipts);
 Test("future assist receipt in JSON", LeadershipProgressionChecks.FutureAssistReceipt);
+Test("future assist receipt survives compaction", LeadershipProgressionChecks.FutureAssistReceiptCompaction);
 Test("future assist receipt in PostgreSQL", LeadershipProgressionChecks.PostgresFutureAssistReceipt);
 Test("2.12 vehicle and turret assist XP", LeadershipProgressionChecks.VehicleAssistRewards);
 Test("assist reward admission compatibility", LeadershipProgressionChecks.AssistRewardAdmission);

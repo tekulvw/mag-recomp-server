@@ -145,6 +145,30 @@ internal static partial class LeadershipProgressionChecks
         Check(store.ReadAll().Single().Experience == next.Experience && warnings.Count == 1, "Expected one future kind warning");
     });
 
+    public static void FutureAssistReceiptCompaction() => WithDirectory(directory =>
+    {
+        string path = Path.Combine(directory, "characters.json");
+        var catalog = Load(directory, Catalog());
+        var store = AssistStore(path, catalog);
+        Create(store, "alpha", "Alpha");
+        store.ApplyRewardForAccount("alpha", 1, "first", "past", "enemy_killed", 1);
+        var fixture = new LedgerFixture { Path = path, Document = LedgerFixture.Read(path) };
+        fixture.Progress = fixture.Rows["alpha:1:past"]!.AsObject();
+        fixture.Receipt = fixture.Receipts["first"]!.AsObject();
+        fixture.Progress["finalized"] = true;
+        for (int i = 0; i < 24; i++) AddLedgerRow(fixture, $"later-{i}", true, 1);
+        fixture.Receipt["kind"] = "future_assist";
+        PadTo(fixture, LocalCharacterStore.MaximumStoreBytes / 10 * 9);
+        store.LedgerMaintenance = fixture.Messages.Add;
+        var next = store.ApplyRewardForAccount("alpha", 1, "next", "current", "enemy_killed", 1);
+        var after = LedgerFixture.Read(path);
+        Check(next.Experience == 14 && !RowMatches(after).Contains("later-0"), "Expected settled history to compact");
+        Check(ReceiptsOf(after, "past").SequenceEqual(new[] { "first" }) && RowMatches(after).Contains("past"),
+            "Compaction discarded the unknown receipt or its match");
+        Check(store.ApplyRewardForAccount("alpha", 1, "first", "current", "enemy_killed", 1).Reason == "reward-receipt-mismatch",
+            "Compaction made a future receipt id reusable");
+    });
+
     public static void PostgresFutureAssistReceipt() => WithDirectory(directory => WithPostgres("future assist receipt", (database, connection) =>
     {
         var store = LocalCharacterStore.ForPostgres(database);
