@@ -78,7 +78,7 @@ has a verified ladder slot or a confirmed on-screen rendering.
 |29|Enemy helicopters destroyed|–|–|M C S|
 |30|Finishing moves|L|–|M C S|
 |31|Gas kills|–|–|–|
-|32|Kill/death ratio|–|–|–|
+|32|Kill/death ratio|–|–|S (derived)|
 |33|Field supports killed|–|–|–|
 |34|Rapid assaults killed|–|–|–|
 |35|Snipers killed|–|–|–|
@@ -193,10 +193,130 @@ Only the output of the 1793 converter is stored in Horizon.
   leadership outcome. Leaving early preserves earned counters without
   manufacturing a result. Record attack/defence only for asymmetric modes.
   Derive wins as 94 + 95 and losses as 96 + 97 within each mode/faction.
-* There is no guessed credit for missing rows. In particular weapon
-  accuracy, hits and shots belong to separate weapon statistics. A reader
-  can calculate kills divided by deaths when deaths are positive. The
-  native scaling and zero-death rule for ID 32 remain unresolved.
+* Weapon accuracy, hits and shots belong to separate weapon statistics.
+
+## Career kill/death ratio
+
+Horizon calculates ID 32 at read time from all five modes combined. Divide
+total enemy kills (14) by total deaths (16), using one as the divisor if
+there are no deaths. A character with five kills and no deaths gets 5.00.
+An unused character gets 0.00. The worker's `events/statistics.rs::died`
+counts a self-kill in both deaths and suicides (17), so it contributes one
+death. Leave 17 out of the calculation. Neither snapshots nor career
+totals accept a stored 32.
+
+The 2.12 English description identifies average kills per death. The
+original career service calculation, suicide accounting and zero-death
+rule are unknown. The formula above is our policy. Multiply the fraction
+by 10,000, truncate and cap at 2,147,483,647 for the XML. Use 128-bit
+integer intermediates on the full 64-bit totals, before any display caps.
+For 1 kill and 8 deaths the XML carries 1250. The client divides by
+10,000 and formats 0.125 to two places. Expect **0.13** based on the
+formatter's decimal rounding branch. Verify on hardware.
+
+### Static 2.12 evidence
+
+* Lines 45–50 of the 2.12 `character_stats.zpr` identify the custom update
+  and floating display. The compiled 489979
+  `data_scripts_headers.zrb` has ID 32, update type 3 and display type 2
+  at file offsets `0xa408e`, `0xa40ea` and `0xa4115`. This is the only
+  floating character row. None uses the percentage type. The English
+  description is at `0xd9d0` in `data_scripts_english.zrb`.
+* In the ELF, virtual addresses `0x72de80–0x72de94` route both character
+  families to `0x72dfd0–0x72e04c`. The reader parses decimal integers,
+  resolves the XML name at `0x726448` and writes separate value and
+  percentile arrays. The callback at `0xaa778` resolves the selected
+  row at `0x725a18`, reads the signed word via `0x434758` and takes the
+  display type from row offset 52. The switch at `0x7262b4` sends type
+  2 to `0x7263ec–0x726420` for single-precision division by 10,000
+  and two decimal places. The decimal formatter rounds a discarded digit
+  above four up at `0xae42a0–0xae42ac` and `0xae4684–0xae468c`.
+* In the 489979 `ui_frontend.zrb` movie at file offset `0x10790`,
+  movie offsets `0x3b18e–0x3b204` request each value and percentile by
+  account, career and row. The list assigns the value at
+  `0x3c254–0x3c26a`. The selected row supplies the name and percentile
+  for the comparison at `0x3c3bc–0x3c41c`. No gameplay mode selector
+  occurs in this path.
+* Match statistics are separate. The 0x0215 dispatch at `0x6c640` calls
+  `0x6602c`. Its final sheet path at `0x5cdb0–0x5ce20` copies supplied
+  values by ID. The worker omits 32. The results display filter at
+  `0xa24a4–0xa24f4` excludes it because its XP multiplier is zero
+  (`0x728938` dispatches to `0x728a64` for 32). The scoreboard instead
+  maps 14 and 16 to slots 3 and 5, skipping 17 and 32 (`0x5c710–0x5c784`).
+  It computes slot 7 as **kills / (deaths + 1)** even with positive
+  deaths (`0x5c834–0x5c8b0`, also `0x5d854–0x5d8b0`). With zero deaths
+  the result is the kill count. This separate value does not supply
+  the career page.
+
+## Career percentiles
+
+Every named character and weapon field in the 1793 career XML includes an
+integer `percentile`. The 2.12 executable identified above reads that optional
+attribute as base ten and defaults to zero (addresses `0x72dd80–0x72de28`,
+`0x72de98–0x72df34` and `0x72dfd0–0x72e04c`). Its UI callbacks at
+`0x0aa5c0` and `0x0ab060` retrieve a signed 32-bit integer and format it
+as decimal, adding a percent sign in the weapon callback. These paths can
+represent 0 through 100. Those readers and callbacks show no scaling,
+range clamp or reversal for deaths. The interpretation below is server
+policy inferred from the 2.12 comparison text. It does not establish how
+the original service selected players.
+
+* Count each undeleted character with positive progression XP or at least
+  one completed battle (89) once, across accounts, slots, factions and all
+  five modes. This excludes empty slots and unused characters. A departure
+  with XP counts even without a completion. Count missing values as zero.
+* Exclude the requested character by ID. Divide 100 times the number of
+  peers with a strictly smaller value by the number of peers
+  and round down. Cap at 99 to avoid displaying “more than 100%” in
+  the comparison text. Against 1, 2 and 9, a 2 earns 33 and a 10 earns
+  99. With no peers send zero. Higher means more, including deaths.
+* Compare the same capped totals and truncated weapon accuracy as the XML.
+  Each item uses all eligible peers, including those with no shots.
+  For ID 32 compare exact fractions by cross-multiplication before
+  truncation or saturation. For example, 12501/100000 beats 1/8 although
+  both encode as 1250. Unmatched items and zero-only names keep zero
+  for both value and percentile.
+
+The configured endpoint refreshes at startup and ten minutes after each
+success. No additional flag or migration is needed. JSON uses its existing
+bounded document and whole-file validation. PostgreSQL scans up to 256
+IDs per page in increasing order on one statistics connection and skips
+deleted characters. Each page runs in a separate implicit transaction with a
+one-second local statement timeout. The complete refresh has a 75-second
+budget. The plain read takes no row locks. Releasing its ACCESS SHARE
+lock between pages gives a waiting ALTER TABLE a chance to run before
+saves queued behind it reach their three-second deadline. Refreshes use
+neither the gameplay connection pool nor its outage backoff.
+
+The endpoint publishes only after finishing all pages. Pages can observe
+different commits. A peer change after its ID was read can take until
+the next refresh to appear. Each populated field retains 99 thresholds
+for each of three cases and one byte per character. To earn p percent
+among N peers, the comparison value must beat the value at position
+⌈p × N / 100⌉ in sorted order (one-based). The byte records where
+removing a member's old sample shifts the thresholds to the next value.
+This excludes self even after a score changes. A character absent from
+the snapshot compares against all its members.
+
+* Malformed PostgreSQL totals, including overflow across modes and rows
+  over 512 KiB of JSONB text, exclude the affected character. Look for
+  `MAG career percentiles skipped rows=` when the count changes, including
+  a return to zero. An individual character read can still return HTTP 503.
+* The builder allows 131,072 eligible characters and 6,291,456 cells.
+  Round the population up to a multiple of 1,024 and multiply by the
+  number of fields with any positive value, counting the ratio as four
+  cells for its two 64-bit counters. This limits sample blocks
+  to 24 MiB and ranks to 6 MiB per snapshot. With 542 counters plus K/D,
+  11,264 characters fit.
+  Exceeding either limit aborts the refresh with `reason=capacity`.
+* On failure the previous snapshot can serve until one hour after
+  publication. Retry after 15, 30, 60 and then 120 seconds until success.
+  Without a usable snapshot readable pages show zero. Look for
+  `MAG career percentiles unavailable reason=` when the reason or fallback
+  changes (`fallback=last-good` or `fallback=0`). A pending page cannot
+  suppress the first error. `MAG career percentiles ready characters=`
+  confirms publication and `MAG career statistics reply gameMode=`
+  confirms a server reply. Check rendering with a real client.
 
 ## Match-end order for awards
 
@@ -326,7 +446,7 @@ one faction. ID 1 uses its progression XP.
   status. The 0x024D and 0x0267 character records already carry progression.
   They have no identified general counter array. The 1793 review found
   no MAG plugin call assigning IDs to MediusGetLadderStatsWide. The generic
-  Medius handler remains unchanged. No global rank or percentile is supplied.
+  Medius handler remains unchanged. Percentiles are confined to career XML.
 * The separate character query command is at file offset `0x11f3af8`.
   The 2.12 query builder at address `0x72e850` uses `PlayerID` and
   `gameMode`. The response readers at `0x72e7d8` and `0x72d9bc` walk
@@ -363,9 +483,15 @@ Weapon attribution is inferred. Count credited kills and accepted
 hostile hits for identified weapons. Estimate shots from same-magazine
 decreases on accepted on-foot primary or secondary ammunition updates.
 Reloads, missing ammunition, pellets and firing between updates can skew
-the result. Accuracy is the truncated percentage of hits per shot,
-capped at 100, or zero without observed shots. These are server
-observations, with no claim of exact client bullet accounting.
+the result. Encode accuracy as 10,000 times hits divided by shots,
+truncated and capped at 10,000, or zero without observed shots. The
+2.12 reader maps the accuracy suffix to weapon field 3 at `0x72d478–0x72d494`.
+The callback at `0xab40c–0xab450` selects integer display for fields 0–2
+and type 4 for field 3. That formatter at `0x7262c8–0x726304` divides
+by 10,000, multiplies by 100 and prints two decimals and a percent sign.
+Thus 5000 represents 50.00%. Percentile attributes remain whole percents.
+The server estimates shots. Rendering of weapon accuracy still needs
+client verification.
 
 ```sh
 python3 -I tools/extraction/project-v212-career-statistics.py \
@@ -495,8 +621,12 @@ With a disposable PostgreSQL server configured via `MAG_TEST_POSTGRES`,
 set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
 checks hold a statistics trigger until XP and nominations commit, block
 totals to test timeout, recovery and XP isolation, and exercise damaged
-totals, ordinary account reads and concurrent saves. Loopback tests
-exercise 32 sign-ins and all eight query families plus medals. On both
+totals, ordinary account reads and concurrent saves. Percentile checks
+cover changed scores, ties, deleted characters, retry and expiry, damaged
+rows, the dense memory limit and a sparse 100,000-character scan. The
+isolation check stalls the refresh, queues an ALTER TABLE, then saves
+a character while the original blocker still holds the totals lock.
+Loopback tests exercise 32 sign-ins and all eight query families plus medals. On both
 JSON and PostgreSQL, a second account reads 30 times during each burst
 of 32 or 64 requests from the first account at both 16 and 32 concurrent
 requests. Set `MAG_TEST_CAREER_CAPACITY=1` for the additional
@@ -523,3 +653,8 @@ and drops its own database.
    query family and compare the visible figures with the stored totals.
    A reply proves only server delivery. Check any leaderboard requests
    separately before assigning slots or ranks.
+5. Select K/D in STATS. With one kill and eight deaths expect 0.13.
+   With three eligible peers at 0/1, 2/16 and 1/1 expect 33% after
+   `MAG career percentiles ready characters=4` and a fresh download.
+   Check a deathless character and repeat after a self-kill. Confirm
+   deaths increase once and the career ratio uses all modes combined.

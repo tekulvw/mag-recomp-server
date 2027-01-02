@@ -46,13 +46,21 @@ namespace Server.Medius
         readonly CancellationTokenSource _stop = new();
         readonly LocalCharacterStore _store;
         readonly Labels _labels;
+        readonly TimeProvider _clock;
+        readonly object _populationLock = new();
+        CareerPercentiles _percentiles;
+        long _published;
+        string _failure;
+        int _skipped;
         readonly Action<string> _log;
         readonly MagPortalTicketVerifier _verifier;
         readonly Func<StoredCharacter, byte[]> _awards;
 
         public MagCareerEndpoint(IPAddress bind, ushort port, LocalCharacterStore store, byte[] labels,
-            MagPortalTicketVerifier verifier, Action<string> log, Func<StoredCharacter, byte[]> awards = null)
+            MagPortalTicketVerifier verifier, Action<string> log, Func<StoredCharacter, byte[]> awards = null,
+            TimeProvider timeProvider = null)
         {
+            _clock = timeProvider ?? TimeProvider.System;
             _listener = new TcpListener(bind, port);
             _store = store;
             _labels = JsonSerializer.Deserialize<Labels>(labels, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -87,6 +95,7 @@ namespace Server.Medius
         public int Start()
         {
             _listener.Start(128);
+            if (_store?.CareerStatisticsEnabled == true) _ = Task.Run(RefreshPercentiles);
             _ = Serve();
             return ((IPEndPoint)_listener.LocalEndpoint).Port;
         }
@@ -98,27 +107,121 @@ namespace Server.Medius
             lock (_sessions) _sessions.Clear();
         }
 
-        static XElement Stat(string name, long value) =>
-            new("stat", new XAttribute("name", name), Math.Min(int.MaxValue, value));
-        static string Xml(IEnumerable<XElement> fields) =>
-            new XElement("xml", new XElement("stats", fields)).ToString(SaveOptions.DisableFormatting);
+        async Task RefreshPercentiles()
+        {
+            int retrySeconds = 15;
+            while (!_stop.IsCancellationRequested)
+            {
+                TimeSpan delay;
+                try
+                {
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
+                    deadline.CancelAfter(TimeSpan.FromSeconds(75));
+                    var (snapshot, skipped) = await BuildPercentiles(deadline.Token);
+                    lock (_populationLock)
+                    {
+                        _percentiles = snapshot;
+                        _published = _clock.GetTimestamp();
+                        _failure = null;
+                    }
+                    if (skipped != _skipped)
+                    {
+                        _skipped = skipped;
+                        _log($"MAG career percentiles skipped rows={skipped}");
+                    }
+                    _log($"MAG career percentiles ready characters={snapshot.Count}");
+                    retrySeconds = 15;
+                    delay = TimeSpan.FromMinutes(10);
+                }
+                catch (Exception) when (_stop.IsCancellationRequested) { return; }
+                catch (Exception error)
+                {
+                    CurrentPercentiles(error is CareerPercentiles.CapacityException ? "capacity" : error.GetType().Name);
+                    delay = TimeSpan.FromSeconds(retrySeconds);
+                    retrySeconds = Math.Min(120, retrySeconds * 2);
+                }
+                await Task.Delay(delay, _clock, _stop.Token);
+            }
+        }
 
-        public static string Render(StoredCharacter character, IReadOnlyDictionary<byte, string> labels, string[] extras = null)
+        async Task<(CareerPercentiles Snapshot, int Skipped)> BuildPercentiles(CancellationToken cancel)
+        {
+            var builder = new CareerPercentiles.Builder();
+            int skipped = await _store.ReadPercentilePopulationAsync(character =>
+            {
+                var totals = Totals(character);
+                if (character.Experience > 0 || totals.GetValueOrDefault((byte)89) > 0)
+                    builder.Add(character.Id, Characters(totals, _labels.Characters).Concat(Weapons(character)));
+            }, cancel);
+            return (builder.Build(cancel), skipped);
+        }
+
+        CareerPercentiles CurrentPercentiles(string reason = null)
+        {
+            lock (_populationLock)
+            {
+                if (_percentiles != null && _clock.GetElapsedTime(_published) >= TimeSpan.FromHours(1))
+                {
+                    _percentiles = null;
+                    reason ??= "expired";
+                }
+                // A page can report pending only before the first result.
+                if (reason == null && _percentiles == null && _failure == null) reason = "pending";
+                if (reason != null)
+                {
+                    string status = $"reason={reason} fallback={(_percentiles == null ? "0" : "last-good")}";
+                    if (status != _failure) _log($"MAG career percentiles unavailable {status}");
+                    _failure = status;
+                }
+                return _percentiles;
+            }
+        }
+
+        static int Display(long value) => (int)Math.Min(int.MaxValue, value);
+
+        static string Xml(uint id, IEnumerable<CareerField> fields, CareerPercentiles percentiles) =>
+            new XElement("xml", new XElement("stats", fields.Select(field => new XElement("stat",
+                new XAttribute("name", field.Name),
+                new XAttribute("percentile", percentiles?.Compare(id, field) ?? 0),
+                field.Value)))).ToString(SaveOptions.DisableFormatting);
+
+        static Dictionary<byte, long> Totals(StoredCharacter character)
         {
             var totals = character.CareerStatistics ?? new();
             if (character.Experience is int xp) totals[1] = xp;
-            return Xml(labels.Select(p => Stat(p.Value, totals.GetValueOrDefault(p.Key)))
-                .Concat((extras ?? Array.Empty<string>()).Select(label => Stat(label, 0))));
+            return totals;
         }
 
-        IEnumerable<XElement> Weapons(StoredCharacter character)
+        static IEnumerable<CareerField> Characters(Dictionary<byte, long> totals, IReadOnlyDictionary<byte, string> labels)
+        {
+            foreach (var (id, name) in labels)
+            {
+                if (id == 32)
+                {
+                    var ratio = new KillDeathRatio(totals.GetValueOrDefault((byte)14), totals.GetValueOrDefault((byte)16));
+                    yield return new(name, ratio.WireValue, ratio);
+                }
+                else yield return new(name, Display(totals.GetValueOrDefault(id)));
+            }
+        }
+
+        public static string Render(StoredCharacter character, IReadOnlyDictionary<byte, string> labels, string[] extras = null) =>
+            Render(character, labels, extras, null);
+
+        static string Render(StoredCharacter character, IReadOnlyDictionary<byte, string> labels, string[] extras,
+            CareerPercentiles percentiles) =>
+            Xml(character.Id, Characters(Totals(character), labels)
+                .Concat((extras ?? Array.Empty<string>()).Select(label => new CareerField(label, 0))), percentiles);
+
+        IEnumerable<CareerField> Weapons(StoredCharacter character)
         {
             foreach (var weapon in _labels.Weapons)
             {
                 long[] row = weapon.Item is ushort item ? character.Career?.Weapons.GetValueOrDefault(item) : null;
-                for (int i = 0; i < 3; i++) yield return Stat(weapon.Names[i], row?[i] ?? 0);
-                long accuracy = row == null || row[1] == 0 ? 0 : (long)Math.Min(100m, 100m * row[2] / row[1]);
-                yield return Stat(weapon.Names[3], accuracy);
+                for (int i = 0; i < 3; i++) yield return new(weapon.Names[i], Display(row?[i] ?? 0));
+                // The 2.12 percentage formatter multiplies the fraction by 100.
+                int accuracy = row == null || row[1] == 0 ? 0 : (int)Int128.Min(10000, (Int128)10000 * row[2] / row[1]);
+                yield return new(weapon.Names[3], accuracy);
             }
         }
 
@@ -202,7 +305,9 @@ namespace Server.Medius
                 var character = await _store.ReadCareerAsync(session.Account, id, binary, read.Token).WaitAsync(read.Token);
                 if (character is not { Deleted: false }) return null;
                 if (binary) return _awards(character) is byte[] bytes ? new Reply(bytes, Binary: true) : null;
-                string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras) : Xml(Weapons(character));
+                var percentiles = CurrentPercentiles();
+                string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras, percentiles)
+                    : Xml(id, Weapons(character), percentiles);
                 var reply = new Reply(Encoding.UTF8.GetBytes(xml));
                 if (ShouldLog(ref _nextReplyLog[mode]))
                     _log($"MAG career statistics reply gameMode={mode} bytes={reply.Body.Length}");
