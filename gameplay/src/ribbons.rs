@@ -506,6 +506,14 @@ mod tests {
                 std::iter::empty(),
             )
         };
+        let advertises_awards = |engine: &Engine<Vec<u8>>| {
+            engine
+                .discovery_response("hello".into())
+                .capabilities
+                .iter()
+                .any(|c| c == "v212_awards_v1")
+        };
+        assert!(!advertises_awards(&e));
         assert!(result(&e).awards.is_none());
         e.award_catalog = Some(Catalog(vec![
             Rule {
@@ -527,6 +535,7 @@ mod tests {
                 mode: Mode::Any,
             },
         ]));
+        assert!(advertises_awards(&e));
         let dialect = e.v212.take().unwrap();
         assert!(result(&e).awards.is_none());
         e.v212 = Some(dialect);

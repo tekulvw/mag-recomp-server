@@ -3079,14 +3079,14 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
-        if self.award_catalog.is_some() {
-            capabilities.push("v212_awards_v1".into());
-        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }
         if self.voice.is_some() {
             capabilities.push(voice_routing::CAPABILITY.into());
+        }
+        if self.award_catalog.is_some() {
+            capabilities.push("v212_awards_v1".into());
         }
         let match_profiles = self
             .match_profiles
