@@ -856,6 +856,10 @@ impl<W: Write> Engine<W> {
             }
             for dose in &mut commit.helo_doses {
                 dose.source_team = Some(team);
+                if self.firearm_assists.vehicle_rules().is_some() {
+                    dose.command_allocation =
+                        running.assist_owner.map(|(allocation, _)| allocation);
+                }
             }
             Ok(commit)
         })();

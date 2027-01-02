@@ -313,6 +313,17 @@ struct GroundCrew {
 }
 
 impl GroundCrew {
+    fn human<W: Write>(engine: &Engine<W>, actor: &Active) -> Victim {
+        Victim {
+            actor: Actor {
+                index: actor.reservation.player,
+                allocation: Allocation::Human(actor.allocation_sequence),
+                team: engine.v212.map(|_| actor.team()),
+            },
+            generation: Fighter::human(actor).generation,
+        }
+    }
+
     fn capture<W: Write>(engine: &Engine<W>, gunner: &Active) -> Option<Self> {
         let seat = gunner.ground_seat?;
         // An admitted 1793 shot may precede the owner's seated-state echo.
@@ -323,36 +334,59 @@ impl GroundCrew {
         {
             return None;
         }
-        let vehicle = engine.ground_runtime.as_ref()?.get(seat.vehicle_index)?;
+        Self::from_seat(
+            engine,
+            Self::human(engine, gunner),
+            gunner.reservation.world,
+            gunner.team(),
+            seat.vehicle_index,
+            confirmed,
+        )
+    }
+
+    fn bot<W: Write>(engine: &Engine<W>, world: u32, gunner: Victim) -> Option<Self> {
+        engine.v212?;
+        if !gunner.matches(engine, world, true) {
+            return None;
+        }
+        let bot_gunners::GunMount::Ground(index) =
+            engine.gun_of_bot(gunner.actor.index, gunner.generation)?
+        else {
+            return None;
+        };
+        Self::from_seat(engine, gunner, world, gunner.actor.team?, index, true)
+    }
+
+    fn from_seat<W: Write>(
+        engine: &Engine<W>,
+        gunner: Victim,
+        world: u32,
+        team: u8,
+        index: u16,
+        confirmed: bool,
+    ) -> Option<Self> {
+        let vehicle = engine.ground_runtime.as_ref()?.get(index)?;
         let mut drivers = engine
             .active
             .iter()
             .chain(engine.peers.values())
             .filter(|driver| {
                 confirmed
-                    && driver.reservation.world == gunner.reservation.world
-                    && driver.team() == gunner.team()
+                    && driver.reservation.world == world
+                    && driver.team() == team
                     && driver.reservation.character.faction == vehicle.faction
                     && driver
                         .owner_fields
                         .state
                         .is_some_and(|state| state.state == 14)
-                    && engine.ground_driver_authority(driver, seat.vehicle_index)
+                    && engine.ground_driver_authority(driver, index)
             });
         let driver = drivers.next().filter(|_| drivers.next().is_none());
-        let identity = |actor: &Active| Victim {
-            actor: Actor {
-                index: actor.reservation.player,
-                allocation: Allocation::Human(actor.allocation_sequence),
-                team: engine.v212.map(|_| actor.team()),
-            },
-            generation: Fighter::human(actor).generation,
-        };
         Some(Self {
-            gunner: identity(gunner),
+            gunner,
             vehicle: vehicle.key,
             spawn_counter: vehicle.spawn_counter,
-            driver: driver.map(identity),
+            driver: driver.map(|actor| Self::human(engine, actor)),
         })
     }
 }
@@ -375,6 +409,11 @@ impl Source {
     fn matches<W: Write>(&self, engine: &Engine<W>, world: u32) -> bool {
         match *self {
             Self::Firearm(source) => source.matches(engine, world, true),
+            Self::GroundPrimary(crew)
+                if matches!(crew.gunner.actor.allocation, Allocation::Bot(_)) =>
+            {
+                GroundCrew::bot(engine, world, crew.gunner) == Some(crew)
+            }
             Self::GroundPrimary(crew) => {
                 engine
                     .active
@@ -477,6 +516,33 @@ impl Plan {
             now,
             owner,
             FragOwner::capture(owner),
+            target,
+            collapsed,
+        )
+    }
+
+    pub(super) fn prepare_bot_ground_primary<W: Write>(
+        engine: &Engine<W>,
+        world: u32,
+        now: Duration,
+        source: Fighter<'_>,
+        target: Fighter<'_>,
+        collapsed: bool,
+    ) -> Option<Self> {
+        let (actor, team) = source.current(engine, world)?;
+        let crew = GroundCrew::bot(
+            engine,
+            world,
+            Victim {
+                actor,
+                generation: source.generation,
+            },
+        )?;
+        Self::prepare_hit(
+            engine,
+            world,
+            now,
+            (actor, team, Source::GroundPrimary(crew)),
             target,
             collapsed,
         )

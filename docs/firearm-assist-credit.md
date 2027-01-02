@@ -50,16 +50,23 @@ Character credit also covers admitted mounted hits, melee, driver impacts,
 attributed command strikes and gas, including registered bot victims.
 Launchers using the rocket path share launch attribution. Damage must come
 from a supported runtime with its own inputs. A bare attacker slot cannot
-establish a delayed effect's owner. A confirmed ground crew shares gunner
-credit with its driver. Each contributor's team must still match at settlement.
+establish a delayed effect's owner. A confirmed human driver shares character
+credit from either a human or a bot holding the ground gun grant. Each
+contributor's team must still match at settlement.
 
 Human hits on ground vehicles, carriers and bunker turrets use separate
 target ledgers. The server waits for destruction, including critical decay,
-and excludes the responsible attacker. Applying the character replacement
-policy to these five-entry lists and sharing nonlethal crew hits are server
-choices. Horizon negotiates `vehicle_assist_rewards_v1` with both awards
+and excludes the responsible attacker. A command blast can settle carrier
+assists only with a retained commander allocation and team. Carrier recovery
+advances the hull life even after its wave marker clears. Applying the
+character replacement policy to these five-entry lists and sharing nonlethal
+crew hits are server choices.
+
+Horizon negotiates `vehicle_assist_rewards_v1` with both awards
 in a 1793 catalog. Each eligible human receives a single-unit receipt without
-a FRAGO modifier. No separate spotting or support assist was identified
+a FRAGO modifier. If an already admitted reward arrives after its optional
+price disappears, Horizon commits a zero-XP receipt and preserves fractional
+carry. No separate spotting or support assist was identified
 in the 2.12 award table.
 
 ## Rollout and rollback

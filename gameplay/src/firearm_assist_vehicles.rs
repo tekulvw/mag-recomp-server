@@ -45,11 +45,11 @@ impl Damage {
             wire: vehicle.damage_wire(),
         }
     }
-    fn helo(carrier: &domination_helo::Carrier) -> Self {
+    pub(crate) fn helo(carrier: &domination_helo::Carrier) -> Self {
         // The Domination fleet is assigned team zero by its creation record.
         Self {
             object: 0x0280_0000 | u32::from(carrier.source.object_index),
-            spawn: (carrier.respawn_wave.unwrap_or_default(), 0),
+            spawn: (carrier.damage.life, 0),
             team: 0,
             wire: carrier.damage.wire,
         }
@@ -89,7 +89,9 @@ impl<W: Write> Engine<W> {
             fleet,
         ) {
             for (old, new) in before.carriers.iter().zip(&after.carriers) {
-                if new.damage.health_hp() < old.damage.health_hp() {
+                if new.damage.life == old.damage.life
+                    && new.damage.health_hp() < old.damage.health_hp()
+                {
                     hits.push(Damage::helo(new));
                 }
             }
@@ -287,6 +289,43 @@ impl<W: Write> Engine<W> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl Engine<Vec<u8>> {
+    pub(crate) fn enable_test_vehicle_assists(&mut self) {
+        self.firearm_assists.rules = Some(Rules::synthetic_1793());
+        self.v212.get_or_insert_with(|| {
+            protocol_v212::live::Dialect::new(
+                protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+                protocol_v212::live::LiveConfig::default()
+                    .with_vehicles(Some("ground,helo,emplacement,turret"), None, None)
+                    .unwrap(),
+            )
+        });
+        self.match_started = true;
+    }
+
+    pub(crate) fn assert_active_contributed(&self, object: u32) {
+        let actor = self.active.as_ref().unwrap();
+        let expected = Actor {
+            index: actor.reservation.player,
+            allocation: Allocation::Human(actor.allocation_sequence),
+            team: Some(actor.team()),
+        };
+        assert!(
+            self.firearm_assists
+                .vehicles
+                .get(&object)
+                .is_some_and(|rows| rows
+                    .hits
+                    .0
+                    .iter()
+                    .flatten()
+                    .any(|entry| entry.actor == expected)),
+            "no contribution for {object:#x} from {expected:?}"
+        );
     }
 }
 

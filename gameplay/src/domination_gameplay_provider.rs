@@ -781,11 +781,15 @@ impl<W: Write> Provider<'_, W> {
             .helo_damage
             .as_deref()
             .ok_or("domination_helo_damage_rules_required")?;
-        let (packets, audit) = self
+        let result = self
             .engine
             .stage_helo_radial_doses(fleet, rules, catalog, doses, self.now)?;
-        self.packets.extend(packets);
-        self.audit.extend(audit);
+        for (world, player, hit) in result.command_hits {
+            self.engine
+                .credit_vehicle_hits(world, player, vec![hit], self.now);
+        }
+        self.packets.extend(result.packets);
+        self.audit.extend(result.audit);
         Ok(())
     }
 
@@ -2540,5 +2544,166 @@ mod ability_number_tests {
             assert_eq!(ability_number(ability, CommandTable::V1), v1);
             assert_eq!(ability_number(ability, CommandTable::V212), v212);
         }
+    }
+}
+
+#[cfg(test)]
+mod carrier_assist_tests {
+    use super::*;
+    use crate::{domination_helo_damage::RadialDose, firearm_assists::VEHICLE_STAT};
+
+    fn scenario(recover: bool) -> Engine<Vec<u8>> {
+        let mut engine = crate::hospital_rocket_runtime::tests::tick_fixture();
+        engine.enable_test_vehicle_assists();
+        crate::domination_structural_world::hospital_rocket_helo_damage::tests::install_helo_fixture(
+            &mut engine, crate::replication::CharacterPosition { x: 1., y: 2., z: 3. });
+        let shooter = engine.active.as_mut().unwrap();
+        shooter.reservation.character.vehicle_assist_rewards_enabled = Some(true);
+        shooter.reservation.character.account_id = Some("synthetic-shooter".into());
+        shooter.reservation.character.character_id = Some(72);
+        let world = shooter.reservation.world;
+        let player = shooter.reservation.player;
+        let killer = engine.peers.values_mut().next().unwrap();
+        killer.squad_catalog = shooter.squad_catalog.clone();
+        let dose = |player, amount| RadialDose {
+            index: 0,
+            world,
+            attacker: 0x0380_0000 | u32::from(player),
+            source_team: Some(1),
+            command_allocation: None,
+            scale: 1.,
+            source_object: u32::MAX,
+            damage: crate::item_catalog::TargetDamageParameters {
+                amount,
+                armor_pierce: 0.,
+                armor_redux: 0.,
+            },
+        };
+        let lethal = RadialDose {
+            command_allocation: Some(killer.allocation_sequence),
+            ..dose(killer.reservation.player, 1000.)
+        };
+        let mut state = engine.domination_gameplay.as_ref().unwrap().state.clone();
+        let fleet = state.helo.as_mut().unwrap();
+        let rules = state.helo_damage.as_ref().unwrap();
+        let catalog = engine.bunker_world.as_ref().unwrap().damage_catalog();
+        let now = Duration::from_secs(1);
+        engine
+            .stage_helo_radial_doses(fleet, rules, catalog, &[dose(player, 50.)], now)
+            .unwrap();
+        assert!(fleet.carriers[0].damage.health_hp() < 100.);
+        let hits = engine.vehicle_assist_damage(None, Some(fleet), None);
+        engine.credit_vehicle_hits(world, player, hits, now);
+        engine.assert_active_contributed(0x0280_0000);
+        if recover {
+            // A destruction with no eligible owner leaves the old shot in the ledger.
+            let catalog = engine.bunker_world.as_ref().unwrap().damage_catalog();
+            engine
+                .stage_helo_radial_doses(
+                    fleet,
+                    rules,
+                    catalog,
+                    &[RadialDose {
+                        attacker: u32::MAX,
+                        ..lethal
+                    }],
+                    now,
+                )
+                .unwrap();
+            let carrier = &mut fleet.carriers[0];
+            let profile = rules.profile(carrier.source.faction).unwrap();
+            carrier.damage.update_state(profile, 0.).unwrap();
+            carrier.damage.update_state(profile, 2.).unwrap();
+            assert_eq!(carrier.damage.health_hp(), 100.);
+            carrier.damage.state = crate::replication::VehicleState::Operational;
+            assert!(carrier.respawn_wave.is_none());
+            engine.domination_gameplay.as_mut().unwrap().state.helo = Some(fleet.clone());
+            engine
+                .stage_helo_radial_doses(fleet, rules, catalog, &[lethal], now)
+                .unwrap();
+            let hits = engine.vehicle_assist_damage(None, Some(fleet), None);
+            engine.credit_vehicle_hits(world, lethal.attacker as u16, hits, now);
+        } else {
+            let mut provider = Provider {
+                ground: None,
+                bunkers: engine.bunker_world.clone(),
+                engine: &mut engine,
+                native: &mut BTreeMap::new(),
+                state,
+                phase: MatchPhase::Playing,
+                now,
+                audit: vec![],
+                messages: vec![],
+                packets: vec![],
+            };
+            // Check the same rollback boundary used by prepare_active_abilities.
+            // A refused batch or a replaced invoker cannot settle the earlier hit.
+            let before = provider.state.helo.clone();
+            let invalid = RadialDose {
+                index: u16::MAX,
+                ..lethal
+            };
+            assert!(provider.stage_helo_radial(&[lethal, invalid]).is_err());
+            assert!(
+                !provider
+                    .engine
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .reward_statistics
+                    .contains_key(&VEHICLE_STAT)
+            );
+            provider.state.helo = before.clone();
+            provider
+                .stage_helo_radial(&[RadialDose {
+                    command_allocation: Some(u64::MAX),
+                    ..lethal
+                }])
+                .unwrap();
+            assert!(
+                !provider
+                    .engine
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .reward_statistics
+                    .contains_key(&VEHICLE_STAT)
+            );
+            provider.state.helo = before;
+            provider.stage_helo_radial(&[lethal]).unwrap();
+            assert_eq!(
+                provider.state.helo.unwrap().carriers[0].damage.health_hp(),
+                0.
+            );
+        }
+        engine
+    }
+
+    #[test]
+    fn v212_assist_artillery_finishes_another_shooters_carrier() {
+        let engine = scenario(false);
+        let rewards = engine.pending_reward_batch();
+        assert_eq!(rewards.len(), 1);
+        assert_eq!(
+            rewards[0].kind,
+            crate::progression::RewardKind::EnemyVehicleAssist
+        );
+        assert_eq!(rewards[0].character_id, 72);
+        assert_eq!(
+            engine.active.unwrap().reward_statistics.get(&VEHICLE_STAT),
+            Some(&1)
+        );
+    }
+
+    #[test]
+    fn v212_assist_recovered_carrier_cannot_inherit_a_hit() {
+        let engine = scenario(true);
+        assert!(
+            !engine
+                .active
+                .unwrap()
+                .reward_statistics
+                .contains_key(&VEHICLE_STAT)
+        );
     }
 }

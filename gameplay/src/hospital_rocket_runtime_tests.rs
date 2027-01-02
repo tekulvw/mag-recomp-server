@@ -983,6 +983,41 @@ mod combined_helo_terminal {
             .collect()
     }
 
+    fn nonlethal_rocket() -> Engine<Vec<u8>> {
+        let mut engine = fixture(true);
+        engine.enable_test_vehicle_assists();
+        let Some(Slot::Flying(rocket)) = engine
+            .active
+            .as_mut()
+            .unwrap()
+            .hospital_rocket_flights
+            .slots[3]
+            .as_mut()
+        else {
+            panic!()
+        };
+        rocket.blast.vehicle_hp = 80.;
+        engine
+    }
+
+    #[test]
+    fn v212_assist_hospital_rocket_hits_ground() {
+        let mut engine = nonlethal_rocket();
+        let before = health(&engine);
+        finish(&mut engine).unwrap();
+        assert!(health(&engine)[1] < before[1]);
+        engine.assert_active_contributed(0x0100_0000);
+    }
+
+    #[test]
+    fn v212_assist_hospital_rocket_hits_carrier() {
+        let mut engine = nonlethal_rocket();
+        let before = health(&engine);
+        finish(&mut engine).unwrap();
+        assert!(health(&engine)[2] < before[2]);
+        engine.assert_active_contributed(0x0280_0000);
+    }
+
     #[test]
     fn combined_helo_terminal_records_all_three_domains_and_respects_creation_order() {
         let mut engine = fixture(true);

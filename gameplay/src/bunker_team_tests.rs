@@ -563,3 +563,53 @@ fn retail_hospital_repair_requires_bound_wire_tool_and_fans_out() {
         .unwrap();
     assert_eq!(engine.peers["other"].pending_shared.back(), Some(reporter));
 }
+
+#[test]
+fn v212_assist_bunker_bullet_hits_turret() {
+    let mut engine = fixture(1, 0, false);
+    engine.enable_test_vehicle_assists();
+    assert_eq!(bullet(&mut engine, 500).len(), 1);
+    assert_eq!(health(&engine), 183.);
+    engine.assert_active_contributed(0x0d80_0000);
+}
+
+#[test]
+fn v212_assist_indexed_hospital_bullet_hits_turret() {
+    let mut engine = crate::hospital_rocket_runtime::tests::tick_fixture();
+    engine.enable_test_vehicle_assists();
+    super::domination_bunker_seat_tests::only_hospital(&mut engine, 5, (0, 0));
+    engine.item_catalog = human_kill_reward_tests::combat_items_for_ground_test(50.);
+    let armed = human_kill_reward_tests::fixture().active.take().unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    actor.mounted_bunker = None;
+    actor.mounted_seat = None;
+    actor.spawned_loadout = armed.spawned_loadout;
+    actor.current_inventory_handle = armed.current_inventory_handle;
+    actor.observed_primary = armed.observed_primary;
+    actor.primary_equipped = true;
+    let hp = |e: &Engine<Vec<u8>>| e.bunker_world.as_ref().unwrap().bunkers[&5].health.hp();
+    let before = hp(&engine);
+    engine
+        .structure_event(
+            &Ok(protocol::GameMessage::Hit(bullet_hit::NetMessageHit {
+                gear_index: 0,
+                fire_mode: 0,
+                hit_location: 0,
+                client_data: 0,
+                defender: 0x0d80_0005,
+                hit_origin: [0.; 3],
+                hit_dest: [1.; 3],
+                penetration_milli: 1000,
+            })),
+            Duration::from_secs(1),
+            1,
+        )
+        .unwrap()
+        .unwrap();
+    assert!(
+        hp(&engine) < before,
+        "{}",
+        String::from_utf8_lossy(&engine.writer)
+    );
+    engine.assert_active_contributed(0x0d80_0005);
+}
