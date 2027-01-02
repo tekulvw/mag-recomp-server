@@ -51,7 +51,7 @@ fn state(engine: &Engine<Vec<u8>>) -> &State {
 fn flight(engine: &Engine<Vec<u8>>, slot: usize) -> &Flight {
     &state(engine).slots[slot].as_ref().unwrap().flight
 }
-fn audit(engine: &Engine<Vec<u8>>, operation: &str) -> Vec<Value> {
+pub(super) fn audit(engine: &Engine<Vec<u8>>, operation: &str) -> Vec<Value> {
     engine
         .writer
         .split(|byte| *byte == b'\n')

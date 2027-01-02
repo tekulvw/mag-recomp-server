@@ -1482,7 +1482,10 @@ impl Dialect {
                 handles_at(&mut out, &offsets[..1], |id| Ok(flagless_ground(id)))?;
             }
             Message::RocketLockState if guided => {
-                handles_at(&mut out, &[2], |id| rocket_target(id, inbound))?;
+                // Release has no target dependency, including a filtered slot.
+                if !matches!(bytes, [_, _, _, _, _, _, 0]) {
+                    handles_at(&mut out, &[2], |id| rocket_target(id, inbound))?;
+                }
             }
             Message::FireGrenade => {
                 // The target and shooter follow the 10-bit power, unaligned.

@@ -92,6 +92,7 @@ pub(crate) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
                 faction: 0,
                 team: bunker_team,
                 last_health_update: Duration::ZERO,
+                attacker_allocation: None,
                 repair_points: vec![],
                 profile,
                 health,

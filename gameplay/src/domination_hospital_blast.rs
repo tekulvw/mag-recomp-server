@@ -21,6 +21,7 @@ pub(crate) struct HospitalBlastCandidate {
 const NEAR_MISS_MARGIN_M: f32 = 10.;
 
 struct HospitalBlastCredit {
+    allocation: u64,
     world: u32,
     attacker: u32,
     team: u8,
@@ -83,6 +84,7 @@ impl<W: Write> Engine<W> {
         self.prepare_hospital_vehicle_blasts(
             HospitalBlastCredit {
                 world: actor.reservation.world,
+                allocation: actor.allocation_sequence,
                 attacker: 0x0380_0000 | player,
                 team: actor.team(),
             },
@@ -128,6 +130,7 @@ impl<W: Write> Engine<W> {
         self.prepare_hospital_vehicle_blasts(
             HospitalBlastCredit {
                 world: source.world,
+                allocation: source.allocation_sequence,
                 attacker,
                 team: source.team,
             },
@@ -348,7 +351,10 @@ impl<W: Write> Engine<W> {
             }
         }
         if let Some(after) = after {
-            candidate.patch = after.hospital_damage_patch(&changed)?;
+            candidate.patch = after.hospital_damage_patch(
+                &changed,
+                self.v212.map(|_| (credit.world, credit.allocation)),
+            )?;
             candidate.packet = candidate.patch.encode(now, self.wire_profile)?;
         }
         Ok(candidate)

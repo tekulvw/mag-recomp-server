@@ -52,27 +52,46 @@ pub(crate) fn install_hospital_fixture(engine: &mut Engine<Vec<u8>>, enabled: bo
         state.hospital_blast_areas =
             Some(Arc::new(crate::hospital_blast_areas::Catalog::synthetic()));
     }
+    let assets = hospital_assets(false);
+    for index in [TARGET, 6] {
+        state
+            .collisions
+            .install_operational_hospital(bunkers.hospital(index).unwrap(), &assets)
+            .unwrap();
+    }
+    state.hospital_hulks = Some(Arc::new(assets));
+    state.hospital_turret_yaws = Arc::new(BTreeMap::from([(TARGET, 0.), (6, 0.)]));
+}
+
+pub(crate) fn hospital_assets(projectile: bool) -> HospitalHulkAssets {
+    // The projectile fixture needs a face covering the elevated guidance point.
+    let top = if projectile { 4. } else { 2. };
     let mesh = collision::CollisionWorld::from_bytes(
         &serde_json::to_vec(&json!({
             "format":"mag_collision_world","schema_version":1,"coordinate_space":"world",
             "metadata":{"map_name":"synthetic","build":"synthetic",
                 "coverage":"provisional","provenance":["synthetic"],"unknowns":[]},
-            "instances":[{"id":"hospital-side","material_index":255,
-                "vertices_xyz":[[0.5,-2.,-2.],[0.5,2.,-2.],[0.5,0.,2.]],
+            "instances":[{"id":"hospital-face","material_index":255,
+                "vertices_xyz":[[0.5,-2.,-2.],[0.5,top,-2.],[0.5,0.,2.]],
                 "triangles":[[0,1,2]]}]
         }))
         .unwrap(),
         Default::default(),
     )
     .unwrap();
-    let assets = HospitalHulkAssets {
+    HospitalHulkAssets {
         by_faction: BTreeMap::from([(
             0,
             HospitalHulk {
                 layer: 17,
                 mesh: mesh.clone(),
                 operational: Some(mesh),
-                projectile: None,
+                projectile: projectile.then(|| BodyBinding {
+                    asset_sha256: "a".repeat(64),
+                    faction: 0,
+                    packfile_sha256: "a".repeat(64),
+                    part_ids: vec!["hospital-face".into()],
+                }),
                 damage: HospitalDestruction {
                     raw_hp: 20.,
                     half_radius: 1.,
@@ -82,15 +101,7 @@ pub(crate) fn install_hospital_fixture(engine: &mut Engine<Vec<u8>>, enabled: bo
                 },
             },
         )]),
-    };
-    for index in [TARGET, 6] {
-        state
-            .collisions
-            .install_operational_hospital(bunkers.hospital(index).unwrap(), &assets)
-            .unwrap();
     }
-    state.hospital_hulks = Some(Arc::new(assets));
-    state.hospital_turret_yaws = Arc::new(BTreeMap::from([(TARGET, 0.), (6, 0.)]));
 }
 
 pub(crate) fn damage(engine: &Engine<Vec<u8>>) -> replication::VehicleDamage {

@@ -910,3 +910,228 @@ fn guided_1793_vehicle_dose_wrecks_only_acquisition_gun_and_kills_its_gunner() {
             .any(|row| row["op"] == "hospital_occupant_damage" && row["seat"] == 0)
     );
 }
+
+#[test]
+fn guided_1793_release_ignores_the_reported_target() {
+    for stale in [u32::MAX, 0x0e80_0005, 0x1580_0009] {
+        let mut e = turret_fixture("emplacement,turret", false);
+        let observer = e.peers.values_mut().next().unwrap();
+        observer.emplacement_creation = Some(vec![]);
+        observer.pending_shared.clear();
+        for (id, state) in [(0x0e80_000bu32, 1), (stale, 0)] {
+            let mut w = vec![2, 0x3d];
+            w.extend(id.to_be_bytes());
+            w.push(state);
+            let bytes = inbound_1793(&mut e, &w);
+            dispatch(&mut e, &bytes, 1000 + u64::from(1 - state)).unwrap();
+            assert_emplacement_warning(&mut e, state.into());
+        }
+    }
+}
+
+// SYNTHETIC: the guided rocket travels along +Z for 11 m before meeting
+// the operational face. No injection of a terminal or an occupant effect.
+fn acquisition_contact(vehicle_hp: f32, expected_quarters: u16) -> Engine<Vec<u8>> {
+    use crate::domination_structural_world::domination_hospital_blast::tests::hospital_assets;
+    use crate::domination_projectile_collision::{ContactBindings, acquisition_tests};
+    use crate::structures::domination_bunker_seat_tests::{enable_critical_loss, fixture_for_mode};
+    use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::frag_ground_damage::ground_blast_fixture;
+    let mut e = ground_blast_fixture(false);
+    let donor = turret_fixture("ground,emplacement,turret", false);
+    e.bunker_world = fixture_for_mode(1).bunker_world;
+    crate::hospital_turrets::tests::enable_synthetic_hospital_turrets(&mut e);
+    enable_critical_loss(&mut e, 5);
+    let bunkers = e.bunker_world.as_mut().unwrap();
+    bunkers
+        .damage_catalog_mut()
+        .truncate_body_rows(crate::vehicle_hit_areas::V212_ROWS);
+    let q = std::f32::consts::FRAC_1_SQRT_2;
+    bunkers.set_synthetic_hospital_transform(
+        5,
+        crate::vehicle_exit::BunkerTransform {
+            position: replication::CharacterPosition {
+                x: 1.25,
+                y: 1.5,
+                z: 12.,
+            },
+            rotation_xyzw: [0., q, 0., q],
+        },
+    );
+    let bodies = Arc::new(hospital_assets(true));
+    let mut raw = acquisition_tests::acquisition();
+    raw["map_name"] = json!(e.map_name());
+    raw["static_world_sha256"] = json!(e.collision_world.as_ref().unwrap().source_sha256());
+    raw["dynamic_catalog_sha256"] = json!(
+        e.dynamic_body_resources
+            .as_ref()
+            .unwrap()
+            .catalog
+            .fingerprint()
+    );
+    let mut contacts =
+        ContactBindings::from_acquisition_json(&serde_json::to_vec(&raw).unwrap()).unwrap();
+    contacts.bind_guided_emplacements(bodies.projectile_bindings());
+    let contacts = Arc::new(contacts);
+    let setup = Arc::get_mut(&mut e.acquisition_gameplay.as_mut().unwrap().setup).unwrap();
+    setup.filter_rows[23] = raw["filter_row23"].as_u64().unwrap() as u32;
+    setup.projectile_contacts = Some(contacts.clone());
+    setup.guided_emplacements = Some(Arc::new(crate::guided_emplacements::Assets {
+        bodies,
+        areas: Arc::new(crate::hospital_blast_areas::Catalog::synthetic_v212()),
+    }));
+    e.projectile_contacts = Some(contacts);
+    e.v212 = donor.v212;
+    let spawns = e.spawn_catalog.as_ref().unwrap();
+    let rules = character_damage_rules::Rules::from_json(&json!({
+        "schema_version":1,"application_id":20231,"map_name":spawns.map_name(),"game_type":1,
+        "friendly_fire_multiplier":0.25,"provenance":{"spawn_catalog_sha256":spawns.source_sha256(),"source":"synthetic"}
+    }).to_string()).unwrap();
+    e = e.with_character_damage_rules(rules).unwrap();
+    e.active = donor.active;
+    e.active.as_mut().unwrap().reservation.world = 1;
+    e.active.as_mut().unwrap().reservation.account = 3;
+    e.active.as_mut().unwrap().squad_catalog =
+        Arc::new(e.spawn_catalog.as_ref().unwrap().for_squad(0).unwrap());
+    e.peers = donor.peers;
+    let gunner = e.peers.values_mut().next().unwrap();
+    gunner.reservation.world = 1;
+    gunner.reservation.account = 2;
+    gunner.mounted_bunker = Some(5);
+    gunner.mounted_seat = Some(0);
+    gunner.squad_catalog = Arc::new(e.spawn_catalog.as_ref().unwrap().for_squad(16).unwrap());
+    gunner.spawned_loadout.as_mut().unwrap().inventories[0].slots[12] = None;
+    let mut variants = synthetic_variants();
+    for v in &mut variants {
+        v.blast.vehicle_hp = vehicle_hp;
+    }
+    e.guided_launchers = Some(Arc::new(crate::guided_launchers::Catalog::synthetic_v212(
+        variants,
+    )));
+    let mut w = wire(&e, 0, 0x0e80_000b);
+    w[..2].copy_from_slice(&0x0222u16.to_be_bytes());
+    let bytes = inbound_1793(&mut e, &w);
+    dispatch(&mut e, &bytes, 3300).unwrap();
+    assert!(e.active.as_ref().unwrap().infantry_rocket_state.occupies(0));
+    let flight = &e.active.as_ref().unwrap().infantry_rocket_state.slots[0]
+        .as_ref()
+        .unwrap()
+        .flight;
+    assert!(
+        flight.guided_target.is_some(),
+        "{:?}",
+        tests::audit(&e, "infantry_rocket_launch")
+    );
+    for ms in (3350..=3550).step_by(50) {
+        e.tick_infantry_rockets(Duration::from_millis(ms), 4)
+            .unwrap();
+    }
+    let terminal = tests::audit(&e, "infantry_rocket_terminal");
+    assert_eq!(
+        terminal.len(),
+        1,
+        "retirements {:?}",
+        tests::audit(&e, "infantry_rocket_retired")
+    );
+    let row = &terminal[0];
+    assert_eq!(row["terminal"], "contact", "{row}");
+    assert!(
+        row["contact"]["obstacle"]
+            .as_str()
+            .unwrap()
+            .contains("hospital-5"),
+        "{row}"
+    );
+    assert_eq!(row["hospital_effects"][0]["vehicle_index"], 5, "{row}");
+    assert_eq!(
+        row["hospital_effects"][0]["health_after_quarter_points"], expected_quarters,
+        "{row}"
+    );
+    assert!(e.peers.values().next().unwrap().life.is_alive());
+    e
+}
+
+#[test]
+fn guided_1793_acquisition_contact_commits_unarmored_gunner_death_once() {
+    let mut e = acquisition_contact(500., 0);
+    e.max_log = e.written;
+    let now = Duration::from_millis(3750);
+    assert_eq!(
+        e.tick_acquisition_objectives(now, 5).unwrap_err(),
+        "log_limit_reached"
+    );
+    assert!(e.peers.values().next().unwrap().life.is_alive());
+    assert_eq!(e.peers.values().next().unwrap().mounted_seat, Some(0));
+    let mut e = acquisition_contact(500., 0);
+    for step in 0..3 {
+        e.tick_acquisition_objectives(now + Duration::from_millis(step * 50), 5 + step)
+            .unwrap();
+        let gunner = e.peers.values().next().unwrap();
+        assert!(!gunner.life.is_alive());
+        assert_eq!(gunner.mounted_seat, None);
+        assert_eq!(gunner.last_damage.last_attacker, 0x0380_0000);
+        let b = e.bunker_world.as_ref().unwrap().hospital(5).unwrap();
+        assert!(b.operational && !b.turret_operational);
+    }
+    let ticks = tests::audit(&e, "acquisition_objective_tick");
+    assert_eq!(
+        ticks
+            .iter()
+            .flat_map(|t| t["effects"].as_array().unwrap())
+            .filter(|r| r["op"] == "hospital_occupant_damage")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn guided_1793_acquisition_critical_gun_does_not_credit_reused_index() {
+    for reuse in [true, false] {
+        // (386 - 6) × 0.5 leaves 10 HP. The gun loses 6 HP per second.
+        let mut e = acquisition_contact(386., 40);
+        e.tick_acquisition_objectives(Duration::from_millis(3800), 5)
+            .unwrap();
+        assert!(e.peers.values().next().unwrap().life.is_alive());
+        if reuse {
+            let shooter = e.active.as_ref().unwrap();
+            let allocation = shooter.allocation_sequence;
+            let released = e.handle(
+                Request::Release {
+                    v: BRIDGE_VERSION,
+                    request_id: "synthetic-shooter-leaves".into(),
+                    reservation_id: shooter.reservation.id.clone(),
+                },
+                Duration::from_millis(3900),
+                6,
+            );
+            assert!(released.ok, "{:?}", released.error);
+            let join = crate::spawn_progression::tests::reserve_identity(
+                &mut e,
+                0,
+                1,
+                "synthetic-replacement-0000",
+            );
+            assert!(join.ok, "{:?}", join.error);
+            let replacement = e.active.as_mut().unwrap();
+            assert_eq!(replacement.reservation.player, 0);
+            assert_ne!(replacement.allocation_sequence, allocation);
+            crate::spawn_progression::ready(replacement);
+        }
+        e.tick_acquisition_objectives(Duration::from_millis(5700), 6)
+            .unwrap();
+        let gunner = e.peers.values().next().unwrap();
+        assert!(!gunner.life.is_alive());
+        if reuse {
+            assert!(
+                !e.active
+                    .as_ref()
+                    .unwrap()
+                    .reward_statistics
+                    .contains_key(&10)
+            );
+        }
+        assert_eq!(
+            gunner.last_damage.last_attacker,
+            if reuse { 0x0380_0001 } else { 0x0380_0000 }
+        );
+    }
+}

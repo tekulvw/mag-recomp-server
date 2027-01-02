@@ -561,7 +561,7 @@ impl<W: Write> Provider<'_, W> {
         };
         bunkers.set_wreck_wire(wire);
         for (update, attribution) in
-            bunkers.advance_domination_hospital_damage_with(self.now, turret_only)?
+            bunkers.advance_hospital_damage(self.engine, self.now, turret_only)?
         {
             self.stage_hospital_update(update, attribution)?;
         }

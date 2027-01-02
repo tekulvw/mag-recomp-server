@@ -525,6 +525,11 @@ impl<W: Write> Engine<W> {
         }
         let owner = Owner::capture(actor, self.round_number)
             .ok_or("rocket_lock_requires_current_living_owner")?;
+        // A 1793 release belongs to the current owner even when its old
+        // handle no longer resolves. Live flights contribute independently.
+        if report.state == 0 && self.depot_locks() {
+            return self.prepare_guided_warnings(None, None, &[owner.reservation], now);
+        }
         let target = self.guided_enemy(actor, report.target)?;
         self.prepare_guided_warnings(Some((owner, target, report.state)), None, &[], now)
     }

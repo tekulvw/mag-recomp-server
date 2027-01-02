@@ -128,6 +128,16 @@ pub(crate) fn rebuild_hospital(engine: &mut Engine<Vec<u8>>, index: u16) {
     let world = engine.bunker_world.as_mut().unwrap();
     world.bunkers.get_mut(&index).unwrap().vehicle_state = VehicleState::Operational;
 }
+pub(crate) fn enable_critical_loss(engine: &mut Engine<Vec<u8>>, index: u16) {
+    let world = engine.bunker_world.as_mut().unwrap();
+    world
+        .bunkers
+        .get_mut(&index)
+        .unwrap()
+        .profile
+        .critical_loss_percent_per_second = 3.;
+}
+
 /// Hospital `index` with no health left, as the last hit on it leaves it.
 pub(crate) fn empty_health(engine: &mut Engine<Vec<u8>>, index: u16, attacker: u32) {
     let world = engine.bunker_world.as_mut().unwrap();

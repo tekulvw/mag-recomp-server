@@ -124,7 +124,7 @@ impl<W: Write> Engine<W> {
         }
         let mut after = world.clone();
         after.set_wreck_wire(self.turret_wreck_wire());
-        for (update, attacker) in after.advance_domination_hospital_damage_with(now, true)? {
+        for (update, attacker) in after.advance_hospital_damage(self, now, true)? {
             let index = update.object_index();
             if update.kills_gunner() {
                 let previous = self.bunker_world.replace(after.clone());

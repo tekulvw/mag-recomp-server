@@ -579,6 +579,8 @@ struct Bunker {
     profile: StructureProfile,
     health: BunkerHealth,
     damage: VehicleDamage,
+    // For 1793, the world and allocation sequence of the player in last_attacker.
+    attacker_allocation: Option<(u32, u64)>,
     exit: Option<vehicle_exit::BunkerExitPolicy>,
     hospital: Option<HospitalAccess>,
     vehicle_state: VehicleState,
@@ -766,6 +768,7 @@ pub(crate) struct HospitalBlastHit {
 }
 
 struct HospitalDamageState {
+    attacker_allocation: Option<(u32, u64)>,
     health: BunkerHealth,
     damage: VehicleDamage,
     last_health_update: Duration,
@@ -780,6 +783,7 @@ impl HospitalDamagePatch {
                 .expect("prepared hospital damage target");
             bunker.health = state.health;
             bunker.damage = state.damage;
+            bunker.attacker_allocation = state.attacker_allocation;
             bunker.last_health_update = state.last_health_update;
         }
     }
@@ -923,6 +927,7 @@ impl BunkerWorld {
                     faction: profile.faction,
                     team: p.team,
                     last_health_update: Duration::ZERO,
+                    attacker_allocation: None,
                     repair_points,
                     profile,
                     health,
@@ -1029,6 +1034,7 @@ impl BunkerWorld {
                     faction,
                     team: 1,
                     last_health_update: Duration::ZERO,
+                    attacker_allocation: None,
                     repair_points,
                     profile,
                     health,
@@ -1253,6 +1259,7 @@ impl BunkerWorld {
     pub(crate) fn hospital_damage_patch(
         &self,
         changed: &BTreeSet<u16>,
+        attacker_allocation: Option<(u32, u64)>,
     ) -> Result<HospitalDamagePatch, &'static str> {
         let changes = changed
             .iter()
@@ -1264,6 +1271,7 @@ impl BunkerWorld {
                 Ok((
                     *index,
                     HospitalDamageState {
+                        attacker_allocation,
                         health: bunker.health,
                         damage: bunker.damage,
                         last_health_update: bunker.last_health_update,
@@ -1282,6 +1290,38 @@ impl BunkerWorld {
         now: Duration,
     ) -> Result<Vec<(HospitalUpdate, u32)>, &'static str> {
         self.advance_domination_hospital_damage_with(now, false)
+    }
+
+    /// A critical hit can precede the wreck by several seconds. Recheck its
+    /// owner on the staged world before producing either damage or kill credit.
+    pub(crate) fn advance_hospital_damage<W: Write>(
+        &mut self,
+        engine: &Engine<W>,
+        now: Duration,
+        turret_only: bool,
+    ) -> Result<Vec<(HospitalUpdate, u32)>, &'static str> {
+        for bunker in self.bunkers.values_mut() {
+            let Some((world, allocation)) = bunker.attacker_allocation else {
+                continue;
+            };
+            if bunker.health.conditions() & 12 != 0
+                && !bunker.turret_wrecked
+                && !engine
+                    .active
+                    .iter()
+                    .chain(engine.peers.values())
+                    .any(|actor| {
+                        actor.reservation.world == world
+                            && actor.allocation_sequence == allocation
+                            && bunker.damage.last_attacker
+                                == (0x0380_0000 | u32::from(actor.reservation.player))
+                    })
+            {
+                bunker.damage.last_attacker = u32::MAX;
+                bunker.attacker_allocation = None;
+            }
+        }
+        self.advance_domination_hospital_damage_with(now, turret_only)
     }
 
     /// With `turret_only` (2.12), damage that empties a hospital's health
@@ -1439,12 +1479,14 @@ impl BunkerWorld {
                 bunker.health = BunkerHealth::for_profile(&bunker.profile, &self.catalog)?;
                 bunker.damage.last_location_and_type = 0;
                 bunker.damage.last_attacker = u32::MAX;
+                bunker.attacker_allocation = None;
             }
         } else {
             if state_changed {
                 bunker.health.damage(bunker.health.hp())?;
             }
             bunker.damage.last_attacker = damage_attribution;
+            bunker.attacker_allocation = None;
             bunker.turret_destruction_started = true;
         }
         bunker.vehicle_state = state;
@@ -1542,6 +1584,7 @@ impl BunkerWorld {
             b.damage.health_quarter_points = b.health.wire_health();
             b.damage.conditions = 0;
             b.damage.last_attacker = u32::MAX;
+            b.attacker_allocation = None;
             b.damage.last_source_object = u32::MAX;
             b.damage.last_user_data = 0;
         }
@@ -1910,8 +1953,16 @@ impl<W: Write> Engine<W> {
                 catalog.body(request.hit_location)?,
             )?;
             let mut candidate = current.clone();
-            let packet = candidate
-                .apply_domination_hospital_bullet(index, amount, attacker, request, now)?
+            let update = candidate
+                .apply_domination_hospital_bullet(index, amount, attacker, request, now)?;
+            if update.is_some() {
+                candidate
+                    .bunkers
+                    .get_mut(&index)
+                    .unwrap()
+                    .attacker_allocation = self.v212.map(|_| (world, active.allocation_sequence));
+            }
+            let packet = update
                 .map(|update| update.encode(1, now.as_millis() as u32, self.wire_profile))
                 .transpose()?
                 .flatten();

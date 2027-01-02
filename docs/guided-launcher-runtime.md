@@ -104,7 +104,10 @@ Only guided launcher rounds, including unlocked ones, use the additional
 operational surfaces. The shared area, armor, team, visibility and
 falloff checks determine the dose. A lethal turret hit kills seat 0 through
 the existing occupant path and preserves passengers and the forward spawn.
-Structural destruction retains its separate whole-bunker lifecycle.
+In both modes, a 1793 critical gun retains the firing player’s world and
+allocation until the wreck. If that player has left, the gunner’s damage
+uses the existing self fallback. A new player at the same index receives
+no kill. Structural destruction retains its separate whole-bunker lifecycle.
 Inspect `infantry_rocket_terminal.hospital_effects`, then the
 `acquisition_turret_damage` and `hospital_occupant_damage` records for a
 wreck with a gunner.
@@ -156,9 +159,12 @@ objective damage alone does not enable an unqualified logical objective route.
 ## Warnings
 
 Internal `0x0229` carries seven bytes including the opcode, big-endian
-target and full state byte 0–2. State 0 must name a real represented vehicle. The
-payload supplies no shooter. The worker checks the enemy team for 1793 guided
-rules. It adds no lock-time, LOS or range requirement and never uses
+target and full state byte 0–2. With 1793 guided rules, state 0 releases
+the current owner’s aim even if the target is stale, filtered or MAX.
+Any rocket in flight keeps its own warning. Protocol 1740 still requires
+a represented target for state 0. The payload supplies no shooter.
+The worker checks the enemy team for 1793 guided rules.
+It adds no lock-time, LOS or range requirement and never uses
 the warning state as a launch gate. This bounded
 owner route requires current living on-foot readiness and an existing Character.
 Aim contributions and live guided-flight state 2 contributions remain separate;
