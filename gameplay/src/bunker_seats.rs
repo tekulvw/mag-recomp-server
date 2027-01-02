@@ -33,6 +33,13 @@ impl<W: Write> Engine<W> {
             .min_by_key(|(player, seat)| (*seat != 0, *player));
         replication::AlphaVehicleOwnership {
             owner: owner.map_or(0x105, |(player, _)| player),
+            turret_fields: self
+                .bunker_world
+                .as_ref()
+                .and_then(|world| world.hospital_turrets.get(&index))
+                .filter(|_| owner.is_none_or(|(_, seat)| seat != 0))
+                .map(crate::hospital_turrets::Runtime::release_fields)
+                .unwrap_or_default(),
             turret_owner: owner
                 .filter(|(_, seat)| *seat == 0)
                 .map_or(u16::MAX, |(player, _)| player),

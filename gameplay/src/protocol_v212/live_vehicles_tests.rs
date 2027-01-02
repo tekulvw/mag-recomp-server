@@ -1666,7 +1666,15 @@ fn gunport_releases_before_roof_grant_on_wire() {
         9,
         seat.character_state(),
         None,
-        (None, Some(grant), Some(32)),
+        (
+            None,
+            Some(grant),
+            Some(TurretUpdate {
+                index: 32,
+                turret_owner: Some(u16::MAX),
+                ..Default::default()
+            }),
+        ),
         retail(),
     )
     .unwrap();

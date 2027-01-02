@@ -431,7 +431,7 @@ pub(crate) fn transition_with_turret(
 type GunChanges = (
     Option<(u16, u16)>,
     Option<ground_vehicles::TurretUpdate>,
-    Option<u16>,
+    Option<ground_vehicles::TurretUpdate>,
 );
 
 pub(crate) fn transition_guns(
@@ -457,12 +457,7 @@ pub(crate) fn transition_guns(
     .encode(&mut bits)?;
     if let Some(mut turret) = turret {
         if let Some(old) = release {
-            ground_vehicles::TurretUpdate {
-                index: old,
-                turret_owner: Some(u16::MAX),
-                ..Default::default()
-            }
-            .write_row(&mut bits)?;
+            old.write_row(&mut bits)?;
         }
         if let Some((index, owner)) = authority {
             if index != ground_turrets::vehicle_of(turret.index) {

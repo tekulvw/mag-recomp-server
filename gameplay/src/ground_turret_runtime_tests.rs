@@ -558,7 +558,11 @@ fn ground_turret_current_pose_exit_and_remount_require_fresh_equipment() {
         }
         dispatch(engine, &bytes, now).unwrap()
     };
-    assert!(!dismount(&mut engine, 40).is_empty());
+    let exit = dismount(&mut engine, 40);
+    assert_eq!(
+        released_gun(&exit[0], engine.wire_profile, 8),
+        (Fields::default(), None)
+    );
     let active = engine.active.as_ref().unwrap();
     assert_eq!(active.tracking.sample.unwrap().position.x, 105.);
     assert!(active.ground_seat.is_none());
@@ -1701,4 +1705,277 @@ fn gunport_firing_tick_cost() {
             );
         }
     }
+}
+
+fn released_gun(
+    frame: &crate::OutboundMessage,
+    profile: crate::wire_profile::WireProfile,
+    key: u16,
+) -> (crate::hospital_turret_wire::Fields, Option<u32>) {
+    use crate::{hospital_turret_wire::Fields, replication::BitReader};
+    let bytes = protocol::decode_hex(&frame.payload_hex);
+    let mut bits = BitReader::with_profile(&bytes, profile);
+    bits.position = profile.header_bits();
+    assert_eq!(bits.read(17), Ok(65536 + u32::from(key)));
+    assert_eq!(bits.read(7), Ok(1));
+    assert_eq!(bits.read(16), Ok(65535));
+    let mut released = Fields::default();
+    for field in 7..30 {
+        if bits.read(1).unwrap() == 1 {
+            assert!(released.read_present(field, &mut bits).unwrap());
+        }
+    }
+    (
+        released,
+        (bits.read(1).unwrap() == 1).then(|| bits.read(16).unwrap()),
+    )
+}
+
+fn next_gunner(engine: &mut Engine<Vec<u8>>, now: u64) {
+    let live = engine.v212.take();
+    ready_on_foot(engine, 1, now);
+    engine.v212 = live;
+    let actor = engine.active.as_mut().unwrap();
+    actor.ground_vehicle_batch = 2;
+    actor.tracking.accept_client(
+        CharacterPosition {
+            x: 100.,
+            y: 3.,
+            z: 100.,
+        },
+        actor.latest_owner_sequence,
+        now,
+    );
+}
+
+#[test]
+fn v212_gun_release_finishes_the_old_row_and_late_join_before_another_player_fires() {
+    use crate::{
+        hospital_turret_wire::{Fields, Pitch, Yaw},
+        replication::BitReader,
+    };
+    for (seat, key) in [(3, 72), (1, 8)] {
+        let mut engine = live_ports();
+        mount(&mut engine, 8, seat, 20).unwrap();
+        let fields = Fields {
+            primary: Some(primary(3)),
+            yaw: Some(Yaw::new(60).unwrap()),
+            pitch: Some(Pitch::new(9).unwrap()),
+            overheat_info: Some(5),
+            ..Default::default()
+        };
+        let row = |fields| TurretUpdate {
+            index: key,
+            fields,
+            ..Default::default()
+        };
+        let count = |version, ammo_count| Fields {
+            primary: Some(InventoryItem {
+                ammo_count,
+                ..primary(version)
+            }),
+            ..Default::default()
+        };
+        report(&mut engine, 20, row(fields), None, 30).unwrap();
+        report(&mut engine, 21, row(count(3, 19)), None, 40).unwrap();
+        let expected = Fields {
+            primary: count(3, 19).primary,
+            ..fields
+        };
+        let switched = mount(&mut engine, 8, 4, 50).unwrap();
+        let (released, next) = released_gun(&switched[0], engine.wire_profile, key);
+        assert_eq!(released, expected);
+        assert_eq!(next, Some(104));
+
+        // Old reports arrive after the move. They cannot drive an empty gun.
+        report(&mut engine, 22, row(count(3, 18)), None, 60).unwrap();
+        let empty = engine.ground_turret_snapshot(key).unwrap();
+        assert_eq!(empty.turret_owner, Some(u16::MAX));
+        assert_eq!(empty.fields, expected);
+        let join = engine.current_ground_batch(1, 30, 70).unwrap();
+        assert_eq!(
+            read_creation_turret(&join, engine.wire_profile, key.into()).2,
+            3
+        );
+
+        next_gunner(&mut engine, 80);
+        mount(&mut engine, 8, seat, 90).unwrap();
+        assert_eq!(own_seat(&engine), Some(seat), "{:?}", logged_mount(&engine));
+        let actor = engine.active.as_ref().unwrap();
+        assert!(
+            engine
+                .ground_turret(key)
+                .unwrap()
+                .primary_for(actor)
+                .is_none()
+        );
+        report(&mut engine, 20, row(count(3, 16)), None, 100).unwrap();
+        assert!(
+            engine
+                .ground_turret(key)
+                .unwrap()
+                .primary_for(engine.active.as_ref().unwrap())
+                .is_none()
+        );
+        for (seq, actual, visible) in [(21, 16, 19), (22, 16, 19), (23, 15, 18), (24, 20, 20)] {
+            report(
+                &mut engine,
+                seq,
+                row(count(4, actual)),
+                None,
+                100 + u64::from(seq),
+            )
+            .unwrap();
+            let gun = engine.ground_turret(key).unwrap();
+            assert_eq!(
+                gun.primary_for(engine.active.as_ref().unwrap())
+                    .unwrap()
+                    .1
+                    .ammo_count,
+                actual
+            );
+            assert_eq!(
+                engine.ground_turret_snapshot(key).unwrap().fields.primary,
+                count(4, visible).primary
+            );
+            let event: Value = serde_json::from_slice(
+                engine
+                    .writer
+                    .split(|&b| b == b'\n')
+                    .rev()
+                    .find(|s| !s.is_empty())
+                    .unwrap(),
+            )
+            .unwrap();
+            let packet = protocol::decode_hex(event["ground_turret_packets"][0].as_str().unwrap());
+            let mut bits = BitReader::with_profile(&packet, engine.wire_profile);
+            bits.position = engine.wire_profile.header_bits();
+            let sent = crate::ground_vehicles::decode_owner_list(&mut bits, true, true).unwrap();
+            assert_eq!(sent[0].turret.primary, count(4, visible).primary);
+            if seq == 23 && seat == 3 {
+                // The observer saw 18. The final accepted count is 15.
+                let mut exit = 0x0217u16.to_be_bytes().to_vec();
+                for word in [0x0100_0008u32, 3, 0x0380_0001, 90] {
+                    exit.extend(word.to_be_bytes());
+                }
+                let frames = dispatch(&mut engine, &exit, 140).unwrap();
+                let (last, next) = released_gun(&frames[0], engine.wire_profile, key);
+                assert_eq!(next, None);
+                assert_eq!(
+                    last,
+                    Fields {
+                        primary: count(4, 15).primary,
+                        ..fields
+                    }
+                );
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn v212_gun_release_on_timeout_reaches_the_driver_with_final_state() {
+    let mut engine = live_ports();
+    next_gunner(&mut engine, 25);
+    mount(&mut engine, 8, 3, 30).unwrap();
+    assert_eq!(own_seat(&engine), Some(3), "{:?}", logged_mount(&engine));
+    let fields = crate::hospital_turret_wire::Fields {
+        primary: Some(primary(3)),
+        overheat_info: Some(7),
+        ..Default::default()
+    };
+    report(
+        &mut engine,
+        20,
+        TurretUpdate {
+            index: 72,
+            fields,
+            ..Default::default()
+        },
+        None,
+        50,
+    )
+    .unwrap();
+    assert_eq!(engine.ground_turret_snapshot(72).unwrap().fields, fields);
+    let now = crate::IDLE_TIMEOUT + Duration::from_secs(1);
+    let driver = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+    driver.pending_shared.clear();
+    driver.last_event = now;
+    engine
+        .expire_world_peers_with(now, 1, &Default::default())
+        .unwrap();
+    let expected = TurretUpdate::encode_gun_rows(
+        1,
+        now.as_millis() as u32,
+        &[TurretUpdate {
+            index: 72,
+            turret_owner: Some(u16::MAX),
+            fields,
+            ..Default::default()
+        }],
+        engine.wire_profile,
+        1 << 8,
+    )
+    .unwrap();
+    let driver = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .next()
+        .unwrap();
+    assert!(driver.pending_shared.contains(&expected[0]));
+    assert!(!engine.ground_turret(72).unwrap().has_grant());
+}
+
+#[test]
+fn v212_gun_release_survives_the_vehicle_lifecycle_delta() {
+    use crate::protocol_v212::live_objects::{BitIn, to_v212};
+    let mut engine = live_ports();
+    mount(&mut engine, 8, 3, 20).unwrap();
+    let fields = crate::hospital_turret_wire::Fields {
+        primary: Some(primary(3)),
+        overheat_info: Some(4),
+        ..Default::default()
+    };
+    report(
+        &mut engine,
+        20,
+        TurretUpdate {
+            index: 72,
+            fields,
+            ..Default::default()
+        },
+        None,
+        30,
+    )
+    .unwrap();
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground.revoke_turret(72);
+    let delta = crate::ground_vehicles::encode_runtime_delta(
+        engine.ground_vehicles.as_ref().unwrap(),
+        ground,
+        &[(8, (1 << 5) | (1 << 6))],
+        20,
+        50,
+    )
+    .unwrap();
+    let done = to_v212(&delta, 1, u32::MAX, &engine.v212.unwrap().config().indices);
+    assert!(done.notes.is_empty());
+    let mut bits = BitIn::new(&done.bytes);
+    for width in [64, 64, 23, 17, 21 + 8 + 1] {
+        bits.read(width).unwrap();
+    }
+    for slot in [40, 48, 49, 50] {
+        assert_eq!(bits.read(17), Ok(65536 + slot));
+        assert_eq!(bits.read(19), Ok(0x1ffff));
+        assert_eq!(bits.read(3), Ok(0));
+        if slot == 49 {
+            assert_eq!(bits.read(25), Ok((1 << 24) | (3 << 16) | (20 << 1)));
+            assert_eq!(bits.read(10), Ok(256 + 4));
+        } else {
+            assert_eq!(bits.read(3), Ok(0));
+        }
+    }
+    assert_eq!(bits.read(1), Ok(0));
 }

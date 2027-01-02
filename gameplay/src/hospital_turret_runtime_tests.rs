@@ -895,3 +895,61 @@ fn bunker_grant_version_wraps_on_1793() {
     assert!(!mount(&mut engine, 5, 1000).unwrap().is_empty());
     assert_eq!(turret(&engine, 5).version, 1);
 }
+
+#[test]
+fn v212_gun_release_at_a_hospital_keeps_the_last_items_without_a_grant() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), Some("3"), None)
+            .unwrap(),
+    ));
+    mount(&mut engine, 5, 1000).unwrap();
+    let fields = Fields {
+        primary: Some(primary(3)),
+        secondary: Some(InventoryItem {
+            gear_slot: 1,
+            ammo_count: 2,
+            ..primary(3)
+        }),
+        yaw: Some(wire::Yaw::new(71).unwrap()),
+        pitch: Some(wire::Pitch::new(4).unwrap()),
+        overheat_info: Some(2),
+    };
+    report(&mut engine, 5, 10, fields, Transport::Udp).unwrap();
+    let exit = mount_seat(&mut engine, 5, 1, 1030).unwrap();
+    let packet = protocol::decode_hex(&exit[0].payload_hex);
+    let mut bits = replication::BitReader::with_profile(&packet, engine.wire_profile);
+    bits.position = engine.wire_profile.header_bits() + 17 + 22 + 32 + 1;
+    assert_eq!(bits.read(17), Ok(65536 + 5));
+    let mut released = Fields::default();
+    for field in 0..25 {
+        if bits.read(1).unwrap() != 0 {
+            match field {
+                1 => assert_eq!(bits.read(16), Ok(0)),
+                6 => assert_eq!(bits.read(16), Ok(65535)),
+                _ => assert!(released.read_present(field, &mut bits).unwrap()),
+            }
+        }
+    }
+    assert_eq!(released, fields);
+    assert!(!turret(&engine, 5).has_grant());
+    let join = engine
+        .hospital_turret_late_join(Duration::from_millis(1040))
+        .unwrap();
+    let rows = [5, 6].map(|index| ServerUpdate {
+        index,
+        definition: Some(turret(&engine, index).definition(false)),
+        fields: if index == 5 {
+            fields
+        } else {
+            Fields::default()
+        },
+    });
+    assert_eq!(
+        join,
+        wire::encode_updates(1, 1040, &rows, engine.wire_profile).unwrap()
+    );
+}

@@ -337,6 +337,14 @@ pub(super) fn mount<W: Write>(
                 }
             }
         }
+        let mut ownership =
+            ctx.engine
+                .bunker_ownership_after(index, active.reservation.player, Some(seat));
+        if seat == 0
+            && let Some((_, gun)) = &plan.hospital_turret
+        {
+            ownership.turret_fields = gun.grant_fields();
+        }
         let packet = replication::AlphaSeatTransition {
             sequence: ctx.next_sequence,
             timestamp_ms: ctx.now.as_millis() as u32,
@@ -348,10 +356,7 @@ pub(super) fn mount<W: Write>(
         .encode_bunker_with_definition(
             index,
             active.reservation.player,
-            Some(
-                ctx.engine
-                    .bunker_ownership_after(index, active.reservation.player, Some(seat)),
-            ),
+            Some(ownership),
             definition,
             ctx.engine.wire_profile,
         )?;

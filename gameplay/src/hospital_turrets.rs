@@ -239,7 +239,10 @@ impl Rules {
 pub(crate) struct Runtime {
     items: [Option<u16>; 3],
     version: u8,
+    // Accepted pose and, for 1793 players only, selected items. Survives
+    // revocation, unlike the grant that authorizes damage.
     aim: Fields,
+    observer_counts: Option<[u8; 2]>,
     grant: Option<Grant>,
     pub(crate) rocket_magazine: Option<crate::hospital_rocket_runtime::Magazine>,
 }
@@ -284,6 +287,7 @@ impl Runtime {
             items: [Some(primary), secondary, None],
             version: 2,
             aim: Fields::default(),
+            observer_counts: None,
             grant: None,
             rocket_magazine: None,
         }
@@ -292,6 +296,7 @@ impl Runtime {
     pub(crate) fn reset(&mut self) {
         self.version = 2;
         self.aim = Fields::default();
+        self.observer_counts = None;
         self.grant = None;
         self.rocket_magazine = None;
     }
@@ -383,6 +388,19 @@ impl Runtime {
             None if v212 => 1,
             None => return Err("hospital_turret_grants_exhausted"),
         };
+        if v212 && matches!(gunner, Gunner::Player { .. }) {
+            next.observer_counts.get_or_insert([0; 2]);
+            for item in [&mut next.aim.primary, &mut next.aim.secondary]
+                .into_iter()
+                .flatten()
+            {
+                item.inventory_update_id = next.version;
+            }
+        } else {
+            next.observer_counts = None;
+            next.aim.primary = None;
+            next.aim.secondary = None;
+        }
         next.grant = Some(Grant {
             gunner,
             primary: None,
@@ -394,7 +412,11 @@ impl Runtime {
 
     pub(crate) fn definition(&self, granted: bool) -> InventoryDefinition {
         InventoryDefinition {
-            version: if granted { self.version } else { 2 },
+            version: if granted || self.aim.primary.is_some() {
+                self.version
+            } else {
+                2
+            },
             items: self.items,
         }
     }
@@ -448,12 +470,47 @@ impl Runtime {
     }
 
     pub(crate) fn snapshot(&self, actor: Option<&Active>, operational: bool) -> Fields {
+        self.join_fields(actor.and_then(|actor| self.grant_for(actor)), operational)
+    }
+
+    /// Only a 1793 player leaves a count behind. Bots have a separate refill
+    /// policy, and 1740 ownership changes never carry item or aim fields.
+    pub(crate) fn release_fields(&self) -> Fields {
+        if self.observer_counts.is_some() {
+            self.aim
+        } else {
+            Fields::default()
+        }
+    }
+
+    pub(crate) fn grant_fields(&self) -> Fields {
+        let mut fields = self.release_fields();
+        // A departing bot already published its pose and a full magazine.
+        // Only a retained player item needs a baseline on the new grant.
+        if fields.primary.is_none() {
+            return Fields::default();
+        }
+        if let Some([primary, secondary]) = self.observer_counts {
+            if let Some(item) = &mut fields.primary {
+                item.ammo_count = primary;
+            }
+            if let Some(item) = &mut fields.secondary {
+                item.ammo_count = secondary;
+            }
+        }
+        fields
+    }
+
+    fn join_fields(&self, grant: Option<&Grant>, operational: bool) -> Fields {
         let mut fields = if operational {
             self.aim
         } else {
             Fields::default()
         };
-        if let Some(grant) = actor.and_then(|actor| self.grant_for(actor)) {
+        if let Some(grant) = grant {
+            if self.aim.primary.is_some() {
+                return self.grant_fields();
+            }
             fields.primary = grant.primary;
             fields.secondary = grant.secondary;
         }
@@ -513,6 +570,7 @@ impl Runtime {
             .grant
             .as_mut()
             .ok_or("hospital_turret_grant_required")?;
+        let previous = [grant.primary, grant.secondary];
         if let Some(primary) = fields.primary {
             grant.primary = Some(primary);
         }
@@ -532,6 +590,28 @@ impl Runtime {
             relay.yaw = None;
             relay.pitch = None;
             relay.overheat_info = None;
+        }
+        // The 2.12 remote controller treats a lower count as a held trigger.
+        // A new gunner's first report may include shots from before the
+        // switch. Count only decreases within this grant, until a refill
+        // catches up. Never use the observer count for equipment authority.
+        if let Some(counts) = &mut next.observer_counts {
+            for (i, (item, accepted)) in [
+                (&mut relay.primary, &mut next.aim.primary),
+                (&mut relay.secondary, &mut next.aim.secondary),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if let Some(item) = item {
+                    *accepted = Some(*item);
+                    let fired = previous[i].map_or(0, |before| {
+                        before.ammo_count.saturating_sub(item.ammo_count)
+                    });
+                    counts[i] = item.ammo_count.max(counts[i].saturating_sub(fired));
+                    item.ammo_count = counts[i];
+                }
+            }
         }
         Ok((next, relay))
     }
@@ -848,14 +928,8 @@ impl<W: Write> Engine<W> {
                 let operational = world
                     .hospital(index)
                     .is_some_and(|bunker| bunker.turret_operational);
-                let mut fields = if operational {
-                    turret.aim
-                } else {
-                    Fields::default()
-                };
-                if let Some(grant) = gunner {
-                    fields.primary = grant.primary;
-                    fields.secondary = grant.secondary;
+                let fields = turret.join_fields(gunner, operational);
+                if gunner.is_some() {
                     ownership.push(
                         self.bunker_ownership_after(index, u16::MAX, None)
                             .encode_bunker_update_with_profile(

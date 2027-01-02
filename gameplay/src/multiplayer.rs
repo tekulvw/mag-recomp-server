@@ -1267,6 +1267,9 @@ impl<W: Write> Engine<W> {
             }
         }
         if any_expired {
+            if self.v212.is_some() && !expired_bunkers.is_empty() {
+                self.revoke_inactive_hospital_turrets();
+            }
             self.queue_roster(now)?;
             for index in &expired_bunkers {
                 self.queue_bunker_ownership(*index, now)?;
@@ -1842,10 +1845,10 @@ impl<W: Write> Engine<W> {
             .filter_map(|p| p.mounted_seat.map(|s| (p.reservation.player, s)))
             .chain(seat.map(|s| (player, s)));
         let owner = occupants.min_by_key(|(p, s)| (*s != 0, *p));
-        replication::AlphaVehicleOwnership {
-            owner: owner.map_or(0x105, |(p, _)| p),
-            turret_owner: owner.filter(|(_, s)| *s == 0).map_or(u16::MAX, |(p, _)| p),
-        }
+        replication::AlphaVehicleOwnership::new(
+            owner.map_or(0x105, |(p, _)| p),
+            owner.filter(|(_, s)| *s == 0).map_or(u16::MAX, |(p, _)| p),
+        )
     }
     pub(super) fn squad_spawn_for(&self, squad: u16) -> Option<u16> {
         self.peers

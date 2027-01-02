@@ -524,7 +524,12 @@ fn ground_mount<W: Write>(
             active.reservation.player,
             seat.character_state(),
             None,
-            (authority, turret, plan.ground_gun_left),
+            (
+                authority,
+                turret,
+                plan.ground_gun_left
+                    .map(|key| ctx.engine.ground_gun_release(key)),
+            ),
             ctx.engine.wire_profile,
         )?;
         plan.outgoing = Some(packet.clone());
@@ -558,18 +563,19 @@ fn stage_ground_turret_seat<W: Write>(
     let (turret, definition) = ctx
         .engine
         .ground_turret_seat_change(ctx.active, index, entering)?;
+    let update = if entering {
+        ground_vehicles::TurretUpdate {
+            index,
+            driver_owner: None,
+            turret_owner: Some(ctx.active.reservation.player),
+            definition,
+            fields: turret.grant_fields(),
+        }
+    } else {
+        ctx.engine.ground_gun_release(index)
+    };
     plan.ground_turret = Some((index, turret));
-    Ok(ground_vehicles::TurretUpdate {
-        index,
-        driver_owner: None,
-        turret_owner: Some(if entering {
-            ctx.active.reservation.player
-        } else {
-            u16::MAX
-        }),
-        definition,
-        fields: Default::default(),
-    })
+    Ok(update)
 }
 
 fn ground_dismount<W: Write>(

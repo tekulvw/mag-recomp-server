@@ -1168,10 +1168,7 @@ impl CharacterRespawn {
         self.encode_in_alpha_with_ownership_with_profile(
             loadout,
             client_index,
-            AlphaVehicleOwnership {
-                owner: client_index,
-                turret_owner: u16::MAX,
-            },
+            AlphaVehicleOwnership::new(client_index, u16::MAX),
             profile,
         )
     }
@@ -2155,10 +2152,7 @@ impl AlphaSeatTransition {
         }
         bits.write(0, 1)?; // End Character list.
         ownership
-            .unwrap_or(AlphaVehicleOwnership {
-                owner,
-                turret_owner,
-            })
+            .unwrap_or_else(|| AlphaVehicleOwnership::new(owner, turret_owner))
             .encode_at(bunker_index, definition, &mut bits)?;
         Ok(bits.finish())
     }
@@ -2169,8 +2163,17 @@ impl AlphaSeatTransition {
 pub struct AlphaVehicleOwnership {
     pub owner: u16,
     pub turret_owner: u16,
+    pub(crate) turret_fields: crate::hospital_turret_wire::Fields,
 }
 impl AlphaVehicleOwnership {
+    pub fn new(owner: u16, turret_owner: u16) -> Self {
+        Self {
+            owner,
+            turret_owner,
+            turret_fields: Default::default(),
+        }
+    }
+
     pub fn encode_update(&self, sequence: u32, timestamp_ms: u32) -> Result<Vec<u8>, &'static str> {
         self.encode_update_with_profile(
             sequence,
@@ -2236,18 +2239,13 @@ impl AlphaVehicleOwnership {
         bits.write(1, 1)?;
         bits.write(index.into(), 16)?;
         for field in 0..25 {
-            bits.write(
-                u32::from([1, 6].contains(&field) || (field == 10 && definition.is_some())),
-                1,
-            )?;
+            if self.turret_fields.write_field(field, definition, bits)? {
+                continue;
+            }
+            bits.write(u32::from([1, 6].contains(&field)), 1)?;
             match field {
                 1 => bits.write(self.owner.into(), 16)?,
                 6 => bits.write(self.turret_owner.into(), 16)?,
-                10 => {
-                    if let Some(definition) = definition {
-                        definition.encode(bits)?;
-                    }
-                }
                 _ => (),
             }
         }

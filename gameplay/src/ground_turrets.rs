@@ -842,6 +842,18 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
+    pub(crate) fn ground_gun_release(&self, index: u16) -> TurretUpdate {
+        TurretUpdate {
+            index,
+            turret_owner: Some(u16::MAX),
+            fields: self
+                .ground_turret(index)
+                .map(Turret::release_fields)
+                .unwrap_or_default(),
+            ..Default::default()
+        }
+    }
+
     pub(crate) fn ground_turret_revocation_packet(
         &self,
         index: u16,
@@ -850,13 +862,7 @@ impl<W: Write> Engine<W> {
         TurretUpdate::encode_gun_rows(
             1,
             now.as_millis() as u32,
-            &[TurretUpdate {
-                index,
-                turret_owner: Some(u16::MAX),
-                driver_owner: None,
-                definition: None,
-                fields: Default::default(),
-            }],
+            &[self.ground_gun_release(index)],
             self.wire_profile,
             self.ground_vehicles
                 .as_ref()

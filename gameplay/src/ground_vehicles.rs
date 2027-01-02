@@ -1856,14 +1856,39 @@ pub(crate) fn encode_runtime_delta(
         let current = runtime
             .get(vehicle.index)
             .ok_or("ground_vehicle_runtime_required")?;
+        // A tick can revoke the guns before killing the occupants. Publish
+        // their retained reports with that same ownership change.
+        let mask = masks[&vehicle.index];
+        let release = |index| {
+            let fields = current.gun(index)?.release_fields();
+            fields.has_changes().then_some(TurretUpdate {
+                index,
+                turret_owner: Some(u16::MAX),
+                fields,
+                ..Default::default()
+            })
+        };
+        let clears_guns = mask & (1 << 6) != 0;
         vehicle.encode_masked_fields(
             bits,
             current.damage_wire(),
-            masks[&vehicle.index],
+            mask,
             SERVER_OWNER,
             Default::default(),
-            None,
-        )
+            if clears_guns {
+                release(vehicle.index)
+            } else {
+                None
+            },
+        )?;
+        if clears_guns && catalog.seat_gun(vehicle.index, 2).is_some() {
+            for block in 1..=3 {
+                if let Some(port) = release(vehicle.index + 32 * block) {
+                    port.write_row(bits)?;
+                }
+            }
+        }
+        Ok(())
     })
 }
 /// The vehicles a ground or helicopter delta names, when it carries nothing but
