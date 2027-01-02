@@ -240,6 +240,7 @@ mod ground_exits;
 mod ground_seats;
 mod ground_turrets;
 pub mod ground_vehicles;
+mod guided_emplacements;
 pub mod guided_launcher_motion;
 mod guided_launcher_warnings;
 pub mod guided_launchers;
@@ -2409,7 +2410,16 @@ impl<W: Write> Engine<W> {
                 Err(code) => return Err(Box::new(Response::error(request_id.clone(), code))),
             }
         }
-        match dialect.inbound(&bytes) {
+        let guided = matches!(wire, 0x0222 | 0x023d)
+            && self.depot_locks()
+            && (wire == 0x023d
+                || self.reservation_actor(reservation_id).is_some_and(|actor| {
+                    matches!(
+                        self.equipped_launcher(actor),
+                        Ok(infantry_rocket_runtime::EquippedLauncher::Guided(_))
+                    )
+                }));
+        match dialect.inbound_with_guidance(&bytes, guided) {
             Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {
                 // NAKs and correction acknowledgements name 2.12 sequences.
                 if let Some(map) = self.v212_sequences.get(reservation_id.as_str())
@@ -3269,6 +3279,12 @@ impl<W: Write> Engine<W> {
                 }
                 if self.map_border.is_some() && dialect.is_none() {
                     return Err("map_border_requires_protocol_1793");
+                }
+                if dialect.is_none()
+                    && (self.guided_launchers.as_ref().is_some_and(|c| c.is_v212())
+                        || self.underbarrel_launchers.as_ref().is_some_and(|c| c.v212))
+                {
+                    return Err("v212_launchers_require_protocol_1793");
                 }
                 // Three teams exist only for a selected Escalation profile on a
                 // 1793 world; anything else is refused here, never at runtime.

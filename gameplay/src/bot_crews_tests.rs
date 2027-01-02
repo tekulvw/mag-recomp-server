@@ -2420,6 +2420,10 @@ fn untimed(writer: &[u8]) -> String {
     fn strip(value: &mut serde_json::Value) {
         match value {
             serde_json::Value::Object(fields) => {
+                // The waiting record derives this flag from planning_query_us > 0.
+                if fields.contains_key("planning_query_us") {
+                    fields.remove("planning_query");
+                }
                 fields.retain(|name, _| !name.ends_with("_us"));
                 fields.values_mut().for_each(strip);
             }

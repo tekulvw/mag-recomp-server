@@ -19,7 +19,7 @@ pub(crate) struct State {
     slots: [Option<Box<Slot>>; projectile::MAX_PROJECTILE_SLOTS],
     budget: Option<LifeBudget>,
     guided_budget: Option<LifeBudget>,
-    underbarrel_budgets: [Option<LifeBudget>; underbarrel_launchers::MAX_VARIANTS_PER_FACTION],
+    underbarrel_budgets: [Option<LifeBudget>; underbarrel_launchers::MAX_VARIANTS],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -37,6 +37,7 @@ struct Slot {
 
 #[derive(Clone, Debug)]
 struct Flight {
+    v212: bool,
     source: LaunchSource,
     creation: ProjectileCreation,
     fingerprint: [u8; REQUEST_BYTES],
@@ -185,11 +186,25 @@ pub(crate) struct Launch {
     pub(crate) audit: Value,
 }
 
-fn equipped<'a>(actor: &Active, catalog: &'a Catalog) -> Option<&'a RocketVariant> {
-    let kit = actor.equipped_loadout()?;
-    let inventory = kit.current_inventory()?;
-    let item = inventory.slots[usize::from(infantry_rockets::GEAR_SLOT)]?;
-    catalog.variant(actor.reservation.character.faction, item)
+pub(crate) const SIGHT_DENIAL: &str = "infantry_rocket_sight_unqualified";
+
+pub(crate) fn launcher_items(actor: &Active) -> (Option<u16>, Option<u16>) {
+    actor
+        .equipped_loadout()
+        .as_ref()
+        .and_then(|kit| kit.current_inventory())
+        .map_or((None, None), |inv| {
+            (
+                inv.slots[usize::from(infantry_rockets::GEAR_SLOT)],
+                inv.slots[infantry_rockets::SIGHT_SLOT],
+            )
+        })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum EquippedLauncher<'a> {
+    Stock(&'a RocketVariant),
+    Guided(&'a guided_launchers::Variant),
 }
 
 fn equipped_underbarrel<'a>(
@@ -228,40 +243,6 @@ impl State {
             })
             .filter_map(|s| s.flight.guided_target.as_ref())
     }
-    pub(crate) fn can_resupply_guided(
-        actor: &Active,
-        catalog: &crate::guided_launchers::Catalog,
-    ) -> bool {
-        crate::guided_launchers::owns(actor, catalog)
-            && crate::guided_launchers::equipped(actor, catalog).is_some()
-    }
-    pub(crate) fn refill_guided_for(
-        actor: &Active,
-        catalog: &crate::guided_launchers::Catalog,
-        staged: Option<Self>,
-    ) -> Result<Option<Self>, &'static str> {
-        let CharacterLife::Alive { generation, .. } = actor.life else {
-            return Ok(staged);
-        };
-        let Some(v) = crate::guided_launchers::equipped(actor, catalog) else {
-            return Ok(staged);
-        };
-        let current = staged.as_ref().unwrap_or(&actor.infantry_rocket_state);
-        let Some(budget) = current
-            .guided_budget
-            .filter(|b| b.life == generation && b.item == v.item_id)
-        else {
-            return Ok(staged);
-        };
-        let rounds = budget.rounds.refilled();
-        if rounds == budget.rounds {
-            return Ok(staged);
-        }
-        let mut next = staged.unwrap_or_else(|| actor.infantry_rocket_state.clone());
-        next.guided_budget = Some(LifeBudget { rounds, ..budget });
-        Ok(Some(next))
-    }
-
     pub(crate) fn occupies(&self, slot: u8) -> bool {
         self.slots
             .get(usize::from(slot))
@@ -295,20 +276,11 @@ impl State {
             .map(|slot| slot.flight.removal())
     }
 
-    pub(crate) fn can_resupply(actor: &Active, catalog: &Catalog) -> bool {
-        equipped(actor, catalog).is_some()
-    }
-
     pub(crate) fn can_resupply_underbarrel(
         actor: &Active,
         catalog: &underbarrel_launchers::Catalog,
     ) -> bool {
         equipped_underbarrel(actor, catalog).is_some()
-    }
-
-    /// An exchanged weapon comes with full ammunition.
-    pub(crate) fn forget_underbarrel_rounds(&mut self) {
-        self.underbarrel_budgets = Default::default();
     }
 
     fn underbarrel_budget_index(&self, life: u32, item: u16) -> Option<usize> {
@@ -344,30 +316,29 @@ impl State {
         Ok(Some(next))
     }
 
-    pub(crate) fn refill_for(
-        actor: &Active,
-        catalog: &Catalog,
-    ) -> Result<Option<Self>, &'static str> {
+    pub(crate) fn refill_for(actor: &Active, launcher: EquippedLauncher<'_>) -> Option<Self> {
         let CharacterLife::Alive { generation, .. } = actor.life else {
-            return Ok(None);
+            return None;
         };
-        let Some(variant) = equipped(actor, catalog) else {
-            return Ok(None);
+        let state = &actor.infantry_rocket_state;
+        let (budget, item) = match launcher {
+            EquippedLauncher::Stock(v) => (state.budget?, v.item_id),
+            EquippedLauncher::Guided(v) => (state.guided_budget?, v.item_id),
         };
-        let Some(budget) = actor
-            .infantry_rocket_state
-            .budget
-            .filter(|budget| budget.life == generation && budget.item == variant.item_id)
-        else {
-            return Ok(None);
-        };
+        if budget.life != generation || budget.item != item {
+            return None;
+        }
         let rounds = budget.rounds.refilled();
         if rounds == budget.rounds {
-            return Ok(None);
+            return None;
         }
-        let mut next = actor.infantry_rocket_state.clone();
-        next.budget = Some(LifeBudget { rounds, ..budget });
-        Ok(Some(next))
+        let mut next = state.clone();
+        let updated = Some(LifeBudget { rounds, ..budget });
+        match launcher {
+            EquippedLauncher::Stock(_) => next.budget = updated,
+            EquippedLauncher::Guided(_) => next.guided_budget = updated,
+        }
+        Some(next)
     }
 }
 
@@ -381,6 +352,51 @@ impl Flight {
 }
 
 impl<W: Write> Engine<W> {
+    /// Use the same current-life kit for wire target translation, fire and supply.
+    /// A 1793 Armory edit can change gear 3 independently of slot 21. Only
+    /// the weapon selects propulsion. A present sight must still belong to
+    /// one of this faction's source-qualified launcher rows.
+    pub(crate) fn equipped_launcher(
+        &self,
+        actor: &Active,
+    ) -> Result<EquippedLauncher<'_>, &'static str> {
+        let (gear, sight) = launcher_items(actor);
+        let faction = actor.reservation.character.faction;
+        let guided = self.guided_launchers.as_deref();
+        let launcher = if let Some(catalog) = guided
+            && let Some(v) = gear.and_then(|id| catalog.variant(faction, id))
+            && (self.depot_locks() || sight == Some(v.stock_sight_item_id))
+        {
+            if !guided_launchers::owns(actor, catalog) {
+                return Err("guided_launcher_requires_owned_skill25");
+            }
+            EquippedLauncher::Guided(v)
+        } else {
+            let catalog = self
+                .infantry_rockets
+                .as_ref()
+                .ok_or("infantry_rocket_rules_required")?;
+            let v = gear
+                .and_then(|id| catalog.variant(faction, id))
+                .ok_or_else(|| self.unqualified_launcher(gear))?;
+            EquippedLauncher::Stock(v)
+        };
+        if self.depot_locks()
+            && let Some(id) = sight
+        {
+            let stock_sight = self
+                .infantry_rockets
+                .as_ref()
+                .and_then(|c| c.variants().get(usize::from(faction)))
+                .map(|v| v.stock_sight_item_id);
+            let guided_sight = guided.and_then(|c| c.sight_for(faction));
+            if Some(id) != stock_sight && Some(id) != guided_sight {
+                return Err(SIGHT_DENIAL);
+            }
+        }
+        Ok(launcher)
+    }
+
     pub(crate) fn plan_infantry_rocket_launch(
         &self,
         actor: &Active,
@@ -391,28 +407,10 @@ impl<W: Write> Engine<W> {
         modifiers: &skill_catalog::OwnedModifiers,
     ) -> Result<LaunchDisposition, &'static str> {
         let variant = match request.ammo_index {
-            infantry_rockets::GEAR_SLOT => {
-                if let Some((catalog, v)) = self
-                    .guided_launchers
-                    .as_deref()
-                    .and_then(|c| crate::guided_launchers::equipped(actor, c).map(|v| (c, v)))
-                {
-                    if !crate::guided_launchers::owns(actor, catalog) {
-                        return Err("guided_launcher_requires_owned_skill25");
-                    }
-                    Variant::Guided(*v)
-                } else {
-                    Variant::Rocket(
-                        *equipped(
-                            actor,
-                            self.infantry_rockets
-                                .as_deref()
-                                .ok_or("infantry_rocket_rules_required")?,
-                        )
-                        .ok_or_else(|| self.unqualified_launcher(actor))?,
-                    )
-                }
-            }
+            infantry_rockets::GEAR_SLOT => match self.equipped_launcher(actor)? {
+                EquippedLauncher::Guided(v) => Variant::Guided(*v),
+                EquippedLauncher::Stock(v) => Variant::Rocket(*v),
+            },
             17 => {
                 let catalog = self
                     .underbarrel_launchers
@@ -501,8 +499,22 @@ impl<W: Write> Engine<W> {
             rotation[axis][2] * f64::from(speed) + f64::from(request.initial_velocity[axis])
         });
         let maximum_speed = velocity.into_iter().fold(0.0_f64, f64::hypot) * (1.0 + 1e-12);
+        let mut fallback = None;
         let target = if matches!(variant, Variant::Guided(_)) && request.target_id != u32::MAX {
-            Some(self.guided_target(actor.reservation.world, request.target_id)?)
+            match self.guided_enemy(actor, request.target_id) {
+                Ok(target) => Some(target),
+                Err(reason)
+                    if self.depot_locks()
+                        && !matches!(
+                            reason,
+                            "guided_target_world_mismatch" | "guided_target_world_unavailable"
+                        ) =>
+                {
+                    fallback = Some(reason);
+                    None
+                }
+                Err(reason) => return Err(reason),
+            }
         } else {
             None
         };
@@ -541,6 +553,7 @@ impl<W: Write> Engine<W> {
                     authored_millis(v.flight.armed_time_seconds)?,
                     anchor,
                     seed,
+                    self.v212.is_some(),
                 )?)
             }
             Variant::Rocket(v) => FlightMotion::Rocket(Motion::launch(
@@ -598,6 +611,15 @@ impl<W: Write> Engine<W> {
             }
             _ => RoundBudget::new(variant.weapon())?,
         };
+        // A swap can display a full attachment without a refill. Otherwise
+        // trust client-only resupply, including gear 3 which never changes hands.
+        if self.v212.is_some()
+            && underbarrel_index.is_some()
+            && actor.weapon_scavenge.exchanged_life == Some(generation)
+            && before.remaining() == 0
+        {
+            return Err("launcher_ammo_empty");
+        }
         let rounds = before.after_shot(now)?;
         let source = LaunchSource {
             allocation_sequence: actor.allocation_sequence,
@@ -630,6 +652,9 @@ impl<W: Write> Engine<W> {
             "motion_authority":if variant.is_underbarrel() { "server_bounded_ballistic" } else if matches!(variant,Variant::Guided(_)){"server_guided_or_unlocked_dumb"}else { "server_straight" },
             "launch_target":request.target_id,
             "rounds_remaining":rounds.remaining()});
+        if let Some(reason) = fallback {
+            audit["guided_fallback"] = json!({"motion":"unguided","reason":reason});
+        }
         if before.remaining() == 0 {
             audit
                 .as_object_mut()
@@ -651,6 +676,7 @@ impl<W: Write> Engine<W> {
         }
         state.slots[usize::from(slot)] = Some(Box::new(Slot {
             flight: Flight {
+                v212: self.v212.is_some(),
                 source,
                 creation,
                 fingerprint,
@@ -789,24 +815,30 @@ impl Flight {
         now_ms: u64,
         associated_character: Option<TargetKey>,
         target_anchor: Option<[f64; 3]>,
-        mut query: impl FnMut(CapsuleSweep) -> Result<Option<OwnedContact>, &'static str>,
+        mut query: impl FnMut(CapsuleSweep, Option<u8>) -> Result<Option<OwnedContact>, &'static str>,
     ) -> Result<Step, &'static str> {
         let spine = self.variant.spine();
+        // Filter before finding the nearest hit so a teammate at the
+        // muzzle cannot hide a wall in the same unarmed substep.
+        let ignore_team = |prearm: bool| (self.v212 && prearm).then_some(self.source.team);
         if let FlightMotion::Guided(motion) = &self.motion {
             use crate::guided_launcher_motion::{Advance as GuidedAdvance, Terminal as Reason};
             return Ok(
                 match motion.advance(
                     now_ms,
                     || target_anchor,
-                    |start, end, heading| {
-                        query(CapsuleSweep {
-                            start,
-                            end,
-                            radius: self.variant.radius(),
-                            associated_character,
-                            spine: [spine.map(|v| -0.5 * v), spine.map(|v| 0.5 * v)],
-                            rotation: rigid_rotation(heading_quaternion(heading))?,
-                        })
+                    |start, end, heading, prearm| {
+                        query(
+                            CapsuleSweep {
+                                start,
+                                end,
+                                radius: self.variant.radius(),
+                                associated_character,
+                                spine: [spine.map(|v| -0.5 * v), spine.map(|v| 0.5 * v)],
+                                rotation: rigid_rotation(heading_quaternion(heading))?,
+                            },
+                            ignore_team(prearm),
+                        )
                         .map(|hit| {
                             hit.map(|hit| Contact {
                                 fraction: hit.fraction,
@@ -837,19 +869,26 @@ impl Flight {
             );
         }
         if let FlightMotion::Ballistic(motion) = &self.motion {
-            let advance = motion.advance(now_ms, |start, end| {
-                query(CapsuleSweep {
-                    start,
-                    end,
-                    radius: self.variant.radius(),
-                    associated_character,
-                    spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
-                    rotation: self.rotation,
-                })
+            let advance = motion.advance(now_ms, |start, end, prearm| {
+                query(
+                    CapsuleSweep {
+                        start,
+                        end,
+                        radius: self.variant.radius(),
+                        associated_character,
+                        spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
+                        rotation: self.rotation,
+                    },
+                    ignore_team(prearm),
+                )
                 .map(|hit| {
                     hit.map(|obstacle| ballistic_projectile_motion::Contact {
                         fraction: obstacle.fraction,
                         normal: obstacle.normal,
+                        moving_body: self.v212
+                            && matches!(&obstacle.obstacle,
+                            projectile_scene::OwnedObstacleId::Dynamic { key, .. }
+                                if key.id >> 24 == 3),
                         key: obstacle.obstacle.clone(),
                         obstacle,
                     })
@@ -882,14 +921,17 @@ impl Flight {
             return Err("launcher_motion_kind_mismatch");
         };
         let advance = motion.advance(now_ms, |start, end, radius| {
-            query(CapsuleSweep {
-                start,
-                end,
-                radius,
-                associated_character,
-                spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
-                rotation: self.rotation,
-            })
+            query(
+                CapsuleSweep {
+                    start,
+                    end,
+                    radius,
+                    associated_character,
+                    spine: [spine.map(|axis| -0.5 * axis), spine.map(|axis| 0.5 * axis)],
+                    rotation: self.rotation,
+                },
+                None,
+            )
             .map(|hit| {
                 hit.map(|obstacle| Contact {
                     fraction: obstacle.fraction,
@@ -1083,22 +1125,39 @@ impl<W: Write> Engine<W> {
             })
             .ok_or("infantry_rocket_collision_required")?;
         let snapshot = self.dynamic_collision_snapshot(collision.filter_rows[6])?;
-        let scene = Scene::new(
-            self.collision_world
-                .as_ref()
-                .ok_or("infantry_rocket_static_world_required")?,
-            collision.sequences,
-            &snapshot,
-            self.projectile_contacts
-                .as_deref()
-                .ok_or("infantry_rocket_contact_bindings_required")?,
-            *collision.filter_rows,
-        )
-        .with_dynamic_catalog(self)?;
+        let make_scene = |overlays| {
+            Scene::new(
+                self.collision_world
+                    .as_ref()
+                    .ok_or("infantry_rocket_static_world_required")?,
+                overlays,
+                &snapshot,
+                self.projectile_contacts
+                    .as_deref()
+                    .ok_or("infantry_rocket_contact_bindings_required")?,
+                *collision.filter_rows,
+            )
+            .with_dynamic_catalog(self)
+        };
+        let scene = make_scene(collision.sequences)?;
+        let overlays = if flights
+            .iter()
+            .any(|f| matches!(f.variant, Variant::Guided(_)))
+        {
+            self.guided_hospital_scene(collision.sequences)?
+        } else {
+            None
+        };
+        let guided_scene = overlays.as_ref().map(make_scene).transpose()?;
         let mut budget = QueryLimits::default().max_support_points;
         Ok(flights
             .iter()
             .map(|flight| {
+                let scene = if matches!(flight.variant, Variant::Guided(_)) {
+                    guided_scene.as_ref().unwrap_or(&scene)
+                } else {
+                    &scene
+                };
                 let attacker = self.infantry_attacker(flight)?;
                 let associated = snapshot.bodies().iter().find_map(|body| {
                     (body.target.kind == TargetKind::Character
@@ -1112,7 +1171,13 @@ impl<W: Write> Engine<W> {
                         .guided_target
                         .as_ref()
                         .and_then(|t| self.guided_anchor(t)),
-                    |query| scene.query(query, &mut budget),
+                    |query, ignore_team| {
+                        if flight.v212 && !matches!(flight.variant, Variant::Rocket(_)) {
+                            scene.query_launcher(query, ignore_team, &mut budget)
+                        } else {
+                            scene.query(query, &mut budget)
+                        }
+                    },
                 )
             })
             .collect())
@@ -1467,12 +1532,29 @@ impl<W: Write> Engine<W> {
                 packet: ground.packet,
                 audit: ground.audit,
             });
+            let hospital = if matches!(flight.variant, Variant::Guided(_))
+                && let Some(overlays) = self.guided_hospital_scene(collision.sequences)?
+            {
+                Some(self.prepare_equipment_hospital_blast(
+                    &flight.source,
+                    position,
+                    vehicle_damage,
+                    blast,
+                    BlastCollision {
+                        sequences: &overlays,
+                        ..collision
+                    },
+                    now,
+                )?)
+            } else {
+                None
+            };
             Ok(Effects {
                 character,
                 native,
                 ground,
                 helo: None,
-                hospital: None,
+                hospital,
             })
         }
     }

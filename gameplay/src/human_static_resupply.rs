@@ -130,19 +130,19 @@ const V212_LEVELS: [(&str, i8, &str, &str, usize); 15] = [
     ),
 ];
 
+/// Shared level identity check, including the two add-on Escalation maps.
+pub(crate) fn v212_level(map: &str, mode: i8, archive: &str, clv: &str) -> Option<usize> {
+    V212_LEVELS
+        .iter()
+        .find(|row| (row.0, row.1, row.2, row.3) == (map, mode, archive, clv))
+        .map(|row| row.4)
+}
+
 /// Authored provider count for a catalog: a 2.12 catalog must name a pinned
 /// 2.12 level and CLV; any other catalog keeps the v1.0 inventory.
 fn provider_count(map: &str, mode: i8, source: &Source) -> Option<usize> {
     if source.retail_elf_sha256 == V212_ENGINE_SHA256 {
-        return V212_LEVELS
-            .iter()
-            .find(|(name, level_mode, level, clv, _)| {
-                *name == map
-                    && *level_mode == mode
-                    && *level == source.level_archive_sha256
-                    && *clv == source.clv_sha256
-            })
-            .map(|row| row.4);
+        return v212_level(map, mode, &source.level_archive_sha256, &source.clv_sha256);
     }
     authored_provider_count(map, mode)
 }
@@ -493,14 +493,7 @@ impl<W: Write> Engine<W> {
         let generation = living_generation(actor).ok_or("static_resupply_character_ineligible")?;
         if provider.percent_refresh_rate == 0.0
             && equipped_grenades(actor, self).iter().all(Option::is_none)
-            && !self
-                .infantry_rockets
-                .as_deref()
-                .is_some_and(|catalog| infantry_rocket_runtime::State::can_resupply(actor, catalog))
-            && !self
-                .guided_launchers
-                .as_deref()
-                .is_some_and(|c| infantry_rocket_runtime::State::can_resupply_guided(actor, c))
+            && self.equipped_launcher(actor).is_err()
             && !self
                 .underbarrel_launchers
                 .as_deref()
@@ -559,14 +552,7 @@ impl<W: Write> Engine<W> {
             }
             let generation = living_generation(actor);
             let frags = equipped_grenades(actor, self);
-            let launcher = self
-                .infantry_rockets
-                .as_deref()
-                .filter(|catalog| infantry_rocket_runtime::State::can_resupply(actor, catalog));
-            let guided = self
-                .guided_launchers
-                .as_deref()
-                .filter(|c| infantry_rocket_runtime::State::can_resupply_guided(actor, c));
+            let launcher = self.equipped_launcher(actor).ok();
             let underbarrel = self.underbarrel_launchers.as_deref().filter(|catalog| {
                 infantry_rocket_runtime::State::can_resupply_underbarrel(actor, catalog)
             });
@@ -591,7 +577,6 @@ impl<W: Write> Engine<W> {
                     && frags.iter().all(Option::is_none)
                     && launcher.is_none()
                     && underbarrel.is_none()
-                    && guided.is_none()
                 {
                     changed = true;
                     audit.push(json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"cancel"}));
@@ -626,16 +611,9 @@ impl<W: Write> Engine<W> {
                 let after: [u8; 2] =
                     std::array::from_fn(|gear| frags[gear].map_or(remaining[gear], |(_, cap)| cap));
                 if launcher_state.is_none()
-                    && let Some(catalog) = launcher
+                    && let Some(launcher) = launcher
                 {
-                    launcher_state = infantry_rocket_runtime::State::refill_for(actor, catalog)?;
-                }
-                if let Some(catalog) = guided {
-                    launcher_state = infantry_rocket_runtime::State::refill_guided_for(
-                        actor,
-                        catalog,
-                        launcher_state,
-                    )?;
+                    launcher_state = infantry_rocket_runtime::State::refill_for(actor, launcher);
                 }
                 if let Some(catalog) = underbarrel {
                     launcher_state = infantry_rocket_runtime::State::refill_underbarrel_for(

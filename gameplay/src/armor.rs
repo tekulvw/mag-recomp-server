@@ -46,10 +46,38 @@ impl ArmorProfile {
         let inventory = loadout
             .current_inventory()
             .ok_or("unsupported_inventory_index")?;
-        let item = inventory.slots[12].ok_or("missing_armor_item")?;
-        let armor = catalog
-            .armor_for_reduction(item)
-            .map_err(|_| "unsupported_retail_armor")?;
+        // A single live character cannot invalidate a world damage batch.
+        // Keep the configured body rows and resistances even without armor.
+        let item = inventory.slots[12];
+        let parameters = match item.and_then(|id| catalog.armor_for_reduction(id).ok()) {
+            Some(armor) => ArmorParameters {
+                armor_type: armor.armor_type,
+                rating: armor.rating as f32,
+                prevention: armor.prevention as f32,
+                coverage: armor.coverage.map(|v| v as f32),
+            },
+            None => {
+                static WARN: std::sync::Once = std::sync::Once::new();
+                WARN.call_once(|| {
+                    use std::io::Write;
+                    let reason = if item.is_some() {
+                        "unsupported_retail_armor"
+                    } else {
+                        "missing_armor_item"
+                    };
+                    let event = serde_json::json!({
+                        "event":"character_unarmored","reason":reason,"slot":12,"item":item
+                    });
+                    let _ = writeln!(std::io::stderr(), "{event}");
+                });
+                ArmorParameters {
+                    armor_type: 0,
+                    rating: 0.,
+                    prevention: 0.,
+                    coverage: [0.; 4],
+                }
+            }
+        };
         let mut body = [BodyParameters {
             armor_area: 0,
             multiplier: 0.0,
@@ -61,12 +89,7 @@ impl ArmorProfile {
             };
         }
         Ok(Self {
-            parameters: ArmorParameters {
-                armor_type: armor.armor_type,
-                rating: armor.rating as f32,
-                prevention: armor.prevention as f32,
-                coverage: armor.coverage.map(|v| v as f32),
-            },
+            parameters,
             body,
             incoming_base: 1.0,
             damage_taken: 0.0,
@@ -126,7 +149,7 @@ impl ArmorProfile {
             .ok_or("unsupported_inventory_index")?;
         Self::from_item_id_with_catalog(inventory.slots[12].ok_or("missing_armor_item")?, catalog)
     }
-    /// Public value is the authored one-based item type. Native stores type-1.
+    /// One-based authored item type, or zero for an unarmored character.
     pub fn armor_type(self) -> u8 {
         self.parameters.armor_type
     }

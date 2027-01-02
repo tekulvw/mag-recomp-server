@@ -4,7 +4,7 @@
 //! 2.12 rules (`acquisition: supply_depot`, the 2.12 engine) sell them in the
 //! Supply Depot: 2.12 skills grant no equipment, and Horizon checks a kit's
 //! items against the character's Depot ownership bits before the kit reaches
-//! gameplay, so the equipped launcher and sight are the ownership evidence.
+//! gameplay, so the equipped weapon is the ownership evidence.
 use crate::{
     guided_launcher_motion::Steering,
     hospital_rockets::ammo_crc32,
@@ -313,6 +313,10 @@ impl Acquisition {
     }
 }
 impl Catalog {
+    pub(crate) fn is_v212(&self) -> bool {
+        self.acquisition == Acquisition::SupplyDepot
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
         Self {
@@ -340,6 +344,12 @@ impl Catalog {
             hospital: V212_ANCHORS[2],
         };
         catalog
+    }
+
+    pub(crate) fn sight_for(&self, faction: u8) -> Option<u16> {
+        self.variants
+            .get(usize::from(faction))
+            .map(|v| v.stock_sight_item_id)
     }
 
     pub fn variant(&self, faction: u8, item: u16) -> Option<&Variant> {
@@ -398,12 +408,6 @@ impl Catalog {
         })
     }
 }
-pub(crate) fn equipped<'a>(actor: &crate::Active, catalog: &'a Catalog) -> Option<&'a Variant> {
-    let kit = actor.equipped_loadout()?;
-    let slots = &kit.current_inventory()?.slots;
-    let v = catalog.variant(actor.reservation.character.faction, slots[3]?)?;
-    (slots[21] == Some(v.stock_sight_item_id)).then_some(v)
-}
 /// Whether the actor may use the catalog's launchers: v1.0 needs owned Skill
 /// 25; a 2.12 Supply Depot launcher in an accepted kit is owned.
 pub(crate) fn owns(actor: &crate::Active, catalog: &Catalog) -> bool {
@@ -418,7 +422,7 @@ pub(crate) fn owns(actor: &crate::Active, catalog: &Catalog) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::retail_build::{V1, V212};
     use serde_json::json;
@@ -529,10 +533,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rocket_damage_pins_follow_the_build() {
-        let ammo = |character: f64, vehicle: f64| {
-            json!({"propulsion_strategy":"kWepPropulsionStrategyRocketGuided",
+    pub(crate) fn ammo(character: f64, vehicle: f64) -> Value {
+        json!({"propulsion_strategy":"kWepPropulsionStrategyRocketGuided",
                 "collisionType":"kWepProjCollisionShapeCapsule",
                 "detonation_strategy":"kWepDetonationStrategyImpact",
                 "explosion_strategy":"kWepExplosionStrategyDebris","detonation_timer":0.0,
@@ -544,46 +546,10 @@ mod tests {
                 "half_damage_radius":2.0,"full_damage_radius":5.0,"MaterialPenetration":1.7,
                 "damage":{"character":character,"vehicle":vehicle,"objective":vehicle,
                     "vehicleAPierce":0.0,"vehicleARedux":0.0}})
-        };
-        let variant = |character: f32, vehicle: f32| Variant {
-            faction: 0,
-            item_id: 1089,
-            stock_sight_item_id: 1091,
-            ammo_token: 1,
-            weapon: infantry_rockets::Weapon {
-                magazine_size: 1,
-                initial_magazine_count: 3,
-                refire_seconds: 0.9,
-                reload_seconds: 4.3,
-            },
-            flight: Flight {
-                radius_m: 0.05,
-                capsule_spine_local_xyz: [0., 0., 0.05],
-                speed_mps: 60.,
-                armed_time_seconds: 0.1,
-                auto_explode_distance_m: 150.,
-                lifetime_seconds: 10.,
-                age_grace_seconds: 2.,
-            },
-            blast: Blast {
-                half_radius_m: 2.,
-                outer_radius_m: 5.,
-                material_penetration: 1.7,
-                character_hp: character,
-                vehicle_hp: vehicle,
-            },
-            steering: Steering {
-                guided_decision_min_seconds: 0.01,
-                guided_decision_max_seconds: 0.1,
-                guided_max_direction_change: 0.07,
-                dumb_decision_min_seconds: 0.01,
-                dumb_decision_max_seconds: 0.01,
-                dumb_direction_change_min: 0.005,
-                dumb_direction_change_max: 0.005,
-                dumb_cruise_range_m: 2.,
-                dumb_max_range_m: 150.,
-            },
-        };
+    }
+
+    #[test]
+    fn rocket_damage_pins_follow_the_build() {
         assert!(variant(175., 1200.).matches(&ammo(175., 1200.), false));
         assert!(!variant(175., 1200.).matches(&ammo(175., 1200.), true));
         assert!(variant(200., 1300.).matches(&ammo(200., 1300.), true));

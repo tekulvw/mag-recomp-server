@@ -277,7 +277,11 @@ world only. The worker logs
   Resuscitate, FireGrenade, rocket lock and command ability bodies move back
   to v1.0 numbering, and a command ability's own number to the engine's; a handle to a Deployable, Turret or GroundDrone is
   refused, except that a Repair or Hit aimed at a Turret goes to its parent
-  vehicle (see the ground vehicles below). Two entity families past the
+  vehicle (see the ground vehicles below). The optional [guided launcher](guided-launcher-runtime.md#retail-212-turret-lock)
+  admits a gear-3 launch with an unrepresentable target as logged
+  unguided fire. The shooter still has to resolve. Both aim and launch use
+  the mapped family 14 parent for a defensive emplacement.
+  Two entity families past the
   replication types were renumbered too and move back the same way: spawn
   points (2.12 family 39, v1.0 35) and static supply providers (2.12 45,
   v1.0 42), so a Resupply target reaches the engine as `0x2A80_0000 | slot`.
@@ -435,7 +439,7 @@ to one of them:
 | `MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST` | on with `turret` | By default, the Turrets an update creates go out in an update of their own, ahead of the update that creates their parent with its `turret_N` (`v212_turret_created_first`). That update has the same header and only the Turret list: active, owner 0x105, `turret_owner`, inventory. `0` restores the single update. The 2.12 client decodes an update's lists in ascending type order. An emplacement (14) created in the same update as its Turret (21) therefore names a Turret that does not exist yet, and the seat's turret kit is never attached. Live (2026-11-30), only the separate order gave the gunner its tracers, heat bar and hits, and gave other clients the turret's rotation, fire and kills. |
 | `MAG_GAMEPLAY_V212_GROUND_ONLY` | unset | Test aid: `<v1 index>` (0-31) sends that one ground vehicle and its Turrets and drops every other (`v212_ground_filtered`), to bisect a client hang on the ground list. The vehicle keeps its index, so its seats, handles, driver reports and Turret slots need no remap. A life whose spawn would seat it in another vehicle starts on foot (`spawn_fallback` reason `v212_ground_vehicle_not_sent`). |
 | `MAG_GAMEPLAY_V212_GROUND_THROTTLE` | `1` | Fallback: `0` strips the GroundVehicle throttle (2.12 f19, v1.0 28) in both directions (`v212_ground_throttle_stripped`). The width is one constant, `GROUND_THROTTLE_BITS` in `live_vehicles.rs` (10, client-confirmed); stripping cannot fix a wrong width in client reports, only the constant can. |
-| `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` | unset | Test aid: `f<n>=<value>,...` (decimal or `0x` hex) fills 2.12 GroundVehicle fields the engine leaves out of a creation: f2 (update rate), f6–f9 (turret_N), f11–f15 (team, spawn point, overheat, scramble, rocket lock), each within its width. For example `f2=0,f7=0xffff,f13=0,f14=0,f15=0`. A field the engine sends keeps its value; updates that are no creation get nothing. With f2, no `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` is sent. Recorded as `v212_ground_create_fields`. |
+| `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` | unset | Test aid: `f<n>=<value>,...` (decimal or `0x` hex) fills 2.12 GroundVehicle fields the engine leaves out of a creation: f2 (update rate), f6–f9 (turret_N), f11–f15 (team, spawn point, overheat, rocket lock, timed flag), each within its width. For example `f2=0,f7=0xffff,f13=0,f14=0,f15=0`. A field the engine sends keeps its value; updates that are no creation get nothing. With f2, no `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` is sent. Recorded as `v212_ground_create_fields`. |
 | `MAG_GAMEPLAY_V212_VEHICLE_FOLLOW_MS` | `150` | How long, in ms, the client of a player aboard a ground vehicle takes to follow each position the server sends of it (GroundVehicle f2, update rate). It gets the value in an update of its own right behind the one that seats its player, in any seat, and 0 (the client's own default, 50 ms) behind the one that ends it. Only that client gets it: a longer interval shows the vehicle further behind (at 9 m/s about 2.6 m instead of 1.5 m, calculated), and the server judges rockets, and whom a bot's vehicle runs over, by where the vehicle really is. Why: the vehicle rolls on for about 0.28 s after its last position instead of about 0.17 s (calculated), so that it is still moving on that screen when the pause of `MAG_GAMEPLAY_WHEEL_PAUSE_MS` is over. The interval does not decide whether the vehicle stands still for a new driver: 6 of the lab's 13 standstills happened at 150 ms. That the client applies a new value to a vehicle it already has is supported by the lab's data (about 90 % sure, **not certain**). `0` sends none; any other whole number up to 65535 is used; anything else refuses startup (`invalid_v212_vehicle_follow`). Sent only with `escorts` or `apcs` in `MAG_GAMEPLAY_V212_BOT_CREWS`: without them no bot drives, and every packet is as it was before. Not sent either when `MAG_GAMEPLAY_V212_GROUND_CREATE_FIELDS` names f2, which then holds for everyone. Helicopters and v1.0 have none. Recorded with these crews as `v212_vehicle_follow_ms`. |
 | `MAG_GAMEPLAY_WHEEL_PAUSE_MS` | `100` | How long, in ms, a player aboard a ground vehicle waits for the wheel when a bot drives it at 1 m/s or faster. From the request on, that player's client is sent no position or rotation of this vehicle; the bot drives on, and everyone else sees it. The wheel is given on the first world tick (every 50 ms) after the pause. Why: of 39 lab takeovers at 9 m/s, the vehicle stood still on the new driver's screen in 13 of the 18 in which the client's first report as driver came at most 278 ms after the last position it was sent, and in none of the 21 in which it came after 288 ms or more. The likely reason is that a client that takes in the last position together with the wheel puts the vehicle, now its own, right onto that position. That the pause cures it is **not confirmed** in the lab yet. The wheel is given at once if the vehicle becomes slower than 1 m/s or the bot is gone, and not at all if the player leaves the seat or dies ([more](bot-crews.md#how-a-bot-drives)). `0` turns it off; at most `500`; anything else refuses startup (`invalid_wheel_pause`). Recorded with `escorts` or `apcs` as `wheel_pause_ms`; each pause is a `wheel_pause` record. |
 | `MAG_GAMEPLAY_V212_GROUND_ROTATION` | `1` | Test aid: `0` leaves the rotation (2.12 f17, 44 bits as v1.0's field 26) out of every server-sent GroundVehicle (`v212_ground_rotation_stripped`), to A/B the rotation codec. |
@@ -490,9 +494,12 @@ no change here.
 With `emplacement`, a v1.0 emplacement (type 13, 25 fields) goes out as a 2.12
 emplacement (type 14, 16 fields): fields 0-5 as in v1.0 (active, owner, update
 rate, type token, faction and modifier, state), `turret_0..3` (6-9, Turret slot
-indices), then damage, team, spawn point, overheat, scramble info and rocket
-lock from v1.0 fields 18-23. Client updates naming an emplacement are still
-refused: every emplacement field is server-owned.
+indices), then damage, team, spawn point and overheat from internal fields
+18-21. The bridge copies the [rocket warning](guided-launcher-runtime.md)
+from internal field 24 to 2.12 field 14, preserving the state byte on
+ground vehicles, helos and emplacements. Field 15 is a separate timed
+Boolean. Every emplacement field is server-owned. Client updates naming
+an emplacement are still refused.
 
 Without `turret`, the v1.0 turret owners and turret blocks are dropped
 (`v212_field_without_212_slot`) and `turret_N` keeps its constructor value.
@@ -891,8 +898,9 @@ player's reserve ammunition. A client that joins later gets the single
 inventories in its snapshots. The body can be used again, by the same player or
 by another one.
 
-Every swap gives a full weapon: the worker sets its own magazine count to full
-and starts underbarrel launcher rounds afresh. Hits, kill notices, armor,
+The worker sets the rifle magazine to full. Each underbarrel attachment keeps
+its own spent rounds and refire deadline for the player’s current life, even
+when the player takes back a rifle from a body. Hits, kill notices, armor,
 healing, repairs and resupply read the inventory the handle selects. The
 player's reports may still name the old update ID for a moment. Their movement
 counts, their weapon fields are dropped, and there is no correction.

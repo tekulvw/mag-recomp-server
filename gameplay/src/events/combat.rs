@@ -921,9 +921,15 @@ fn fire_infantry_rocket<W: Write>(
         Err(reason) => {
             plan.gameplay_denial = Some(reason);
             plan.combat.released_projectile_slot = refused_projectile_slot(ctx, &request);
-            json!({"type":"infantry_rocket_launch","disposition":"denied",
+            let mut audit = json!({"type":"infantry_rocket_launch","disposition":"denied",
                 "slot":request.projectile_index,"reason":reason,
-                "released_projectile_slot":plan.combat.released_projectile_slot})
+                "released_projectile_slot":plan.combat.released_projectile_slot});
+            if reason == infantry_rocket_runtime::SIGHT_DENIAL {
+                let (gear, sight) = infantry_rocket_runtime::launcher_items(ctx.active);
+                audit["gear"] = json!(gear);
+                audit["sight"] = json!(sight);
+            }
+            audit
         }
     }
 }

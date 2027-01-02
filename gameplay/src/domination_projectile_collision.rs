@@ -186,6 +186,22 @@ impl ContactBindings {
         Ok(parsed)
     }
 
+    /// Use only the three already validated operational packs. Their
+    /// layer and triangle contact policy are the same as Domination's.
+    pub(crate) fn bind_guided_emplacements(&mut self, bodies: BTreeSet<BodyBinding>) {
+        self.hospital = bodies
+            .into_iter()
+            .map(|binding| BodyRow {
+                binding,
+                contact: Properties {
+                    root_filter_info: 22,
+                    child_filter_info: 0,
+                    convex_radius: 0.,
+                },
+            })
+            .collect();
+    }
+
     fn sort_sequence(&mut self) {
         self.sequence
             .sort_by(|left, right| left.binding.cmp(&right.binding));
@@ -332,7 +348,10 @@ impl SurfaceBinding {
         &self,
         bindings: &ContactBindings,
     ) -> Result<(u8, Option<Properties>), &'static str> {
-        if bindings.scope != Scope::Domination && !matches!(self, Self::Sequence(_)) {
+        if bindings.scope != Scope::Domination
+            && !matches!(self, Self::Sequence(_))
+            && !(matches!(self, Self::Hospital(_)) && !bindings.hospital.is_empty())
+        {
             return Err("projectile_overlay_scope_mismatch");
         }
         let properties = match self {
@@ -437,7 +456,23 @@ pub(crate) mod acquisition_tests {
                 .layers(&contacts)
                 .is_err()
         );
-        assert!(SurfaceBinding::Helo(body).layers(&contacts).is_err());
+        let mut contacts = contacts;
+        contacts.bind_guided_emplacements(BTreeSet::from([body.clone()]));
+        let surface = SurfaceBinding::Hospital(body.clone());
+        assert_eq!(surface.layers(&contacts).unwrap().0, 22);
+        assert!(
+            SurfaceBinding::HospitalHulk { layer: 17 }
+                .layers(&contacts)
+                .is_err()
+        );
+        assert!(
+            SurfaceBinding::Helo(body.clone())
+                .layers(&contacts)
+                .is_err()
+        );
+        let mut stale = body;
+        stale.faction = 1;
+        assert!(SurfaceBinding::Hospital(stale).layers(&contacts).is_err());
         let sequence = SurfaceBinding::Sequence(contacts.sequence[0].binding.clone());
         assert_eq!(sequence.layers(&contacts).unwrap().0, 9);
     }

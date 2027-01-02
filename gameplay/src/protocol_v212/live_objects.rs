@@ -1155,15 +1155,15 @@ fn layout(
 
 /// The v1.0 field lists the engine writes for the vehicle family: ground
 /// vehicles (1), helos (2) and defensive emplacements (13). Their 2.12 lists
-/// are different (turret blocks become Turret objects), so these lists are
-/// only parsed, to drop them without losing the rest of the update.
+/// are different (turret blocks become Turret objects). The bridge must
+/// also consume these fields when the corresponding family is disabled.
 ///
 /// Every vehicle starts with the same 25 fields: active, owner, u16, type
 /// token, faction/modifier u8, state u8, two turret owners (u16), two turret
 /// blocks {yaw 11, pitch 10, inventory, primary, secondary}, damage model,
-/// team u8, spawn point u16, overheat u8 and three fields the engine never
-/// writes. Ground vehicles add position, rotation, brake, throttle and smoke;
-/// helos add path time and flight state.
+/// team u8, spawn point u16, overheat u8, two unused fields and lock state u8.
+/// Ground vehicles add position, rotation, brake, throttle and smoke.
+/// Helos add path time and flight state.
 pub(super) fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
     let turret = [
         Bits(11),
@@ -1191,7 +1191,7 @@ pub(super) fn v1_vehicle_codecs(v1_type: u8) -> Option<Vec<Codec>> {
         Bits(8),
         Unknown,
         Unknown,
-        Unknown,
+        Bits(8),
     ]);
     match v1_type {
         1 => codecs.extend([Bits(49), Bits(44), Bits(1), Bits(10), Bits(1)]),

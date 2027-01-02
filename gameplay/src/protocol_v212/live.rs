@@ -1396,6 +1396,14 @@ impl Dialect {
     /// A 2.12 client message → its v1.0 form. `Err` means the bytes are not a
     /// valid 2.12 message (or carry a value v1.0 cannot express).
     pub fn inbound(&self, bytes: &[u8]) -> Result<Inbound, &'static str> {
+        self.inbound_with_guidance(bytes, false)
+    }
+
+    pub(crate) fn inbound_with_guidance(
+        &self,
+        bytes: &[u8],
+        guided: bool,
+    ) -> Result<Inbound, &'static str> {
         let wire = u16::from_be_bytes(
             bytes
                 .get(..2)
@@ -1473,12 +1481,18 @@ impl Dialect {
                 handles_at(&mut out, offsets, back)?;
                 handles_at(&mut out, &offsets[..1], |id| Ok(flagless_ground(id)))?;
             }
+            Message::RocketLockState if guided => {
+                // Release has no target dependency, including a filtered slot.
+                if !matches!(bytes, [_, _, _, _, _, _, 0]) {
+                    handles_at(&mut out, &[2], |id| rocket_target(id, inbound))?;
+                }
+            }
             Message::FireGrenade => {
                 // The target and shooter follow the 10-bit power, unaligned.
                 if bytes.len() != 57 {
                     return Err("invalid_v212_grenade_length");
                 }
-                out = bit_handles(&out, &[354, 386], self.cx(live_objects::Direction::ToV1))?;
+                out = projectile_handles(&out, inbound, guided)?;
             }
             Message::Heal => {
                 let count = usize::from(u16::from_be_bytes(
@@ -1994,22 +2008,49 @@ fn handles_at(
     Ok(())
 }
 
-/// Renumbers u32 handles at bit offsets (ascending) in an unaligned body.
-fn bit_handles(
+// The sight and launch name the same vehicle, with or without the flag.
+// Reject unmapped aliases (e.g. the old slot after moving 5 to 11).
+fn rocket_target(id: u32, cx: live_objects::Cx<'_>) -> Result<u32, &'static str> {
+    if id >> 24 != 14 {
+        return cx.object_id(id);
+    }
+    let wire = id as u16;
+    let kind = live_objects::IndexKind::Emplacement;
+    let index = if let Some((only, at)) = cx.map.vehicles().emplacement_only() {
+        if wire != at {
+            return Err("v212_emplacement_filtered");
+        }
+        only
+    } else {
+        let index = cx.map.to_v1(kind, wire);
+        if cx.map.to_v212(kind, index) != wire {
+            return Err("v212_vehicle_index_taken");
+        }
+        index
+    };
+    Ok(0x0d00_0000 | (id & 0x00ff_0000) | u32::from(index))
+}
+
+fn projectile_handles(
     bytes: &[u8],
-    offsets: &[usize],
     cx: live_objects::Cx<'_>,
+    guided: bool,
 ) -> Result<Vec<u8>, &'static str> {
     let mut src = BitIn::new(bytes);
     let mut dst = BitOut::new();
-    let mut position = 0;
-    for &offset in offsets {
-        dst.copy(&mut src, offset - position)?;
-        let handle = src.read(32)? as u32;
-        dst.write(cx.handle(handle)?.into(), 32)?;
-        position = offset + 32;
-    }
-    dst.copy(&mut src, bytes.len() * 8 - position)?;
+    // Opcode, ten f32, gear byte, ten power bits.
+    dst.copy(&mut src, 354)?;
+    let target = src.read(32)? as u32;
+    // Only a guided target is optional. Keep an unrepresentable family
+    // for the recorded fallback. The shooter always translates strictly.
+    let target = if guided && bytes[42] == crate::infantry_rockets::GEAR_SLOT {
+        rocket_target(target, cx).unwrap_or(target)
+    } else {
+        cx.handle(target)?
+    };
+    dst.write(target.into(), 32)?;
+    dst.write(cx.handle(src.read(32)? as u32)?.into(), 32)?;
+    dst.copy(&mut src, bytes.len() * 8 - 418)?;
     Ok(dst.finish())
 }
 

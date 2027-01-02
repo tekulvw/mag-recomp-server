@@ -333,6 +333,34 @@ fn acquisition_ground_effects_critical_death_kills_occupant_and_recapture_restor
 }
 
 #[test]
+fn unarmored_occupant_does_not_block_destruction_or_following_objective_ticks() {
+    for item in [None, Some(2), Some(4094)] {
+        let mut engine = destruction_fixture(false);
+        let occupant = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+        occupant.spawned_loadout.as_mut().unwrap().inventories[0].slots[12] = item;
+        for step in 0..3 {
+            engine
+                .tick_acquisition_objectives(Duration::from_millis(7300 + 50 * step), 4 + step)
+                .unwrap();
+            let occupant = &engine.peers["synthetic-reservation-0000"];
+            assert!(!occupant.life.is_alive());
+            assert!(occupant.ground_seat.is_none());
+            assert_eq!(occupant.last_damage.last_attacker, 0x0380_0001);
+            assert_eq!(
+                engine
+                    .ground_runtime
+                    .as_ref()
+                    .unwrap()
+                    .get(4)
+                    .unwrap()
+                    .state,
+                4
+            );
+        }
+    }
+}
+
+#[test]
 fn acquisition_ground_effects_blocked_blast_and_failed_record_preserve_authority() {
     let mut engine = destruction_fixture(true);
     let ground = engine.ground_runtime.clone();

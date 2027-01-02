@@ -25,6 +25,8 @@ native client presentation or a completed live-match test.
 ## Launch and ammunition
 
 Authenticated retail `0210` requests select the current equipped gear-3 item.
+On 1793 the [launcher sight rules](guided-launcher-runtime.md#gear-3-and-sight-slot-21)
+also apply to stock weapons. Equipping a guided sight leaves stock flight straight.
 The owner must be alive, entered, initialized, on foot and in an open round.
 The shared projectile slot must be free of active frags, rockets and pending
 cleanup. An exact active-flight retry does not spend another round.
@@ -129,8 +131,8 @@ Acquisition or Domination rows (`"scene":"represented_projectile_scene"`), or
 carries the selected profile's status under `character_weapons`.
 
 2.12 Escalation and Interdiction profiles (internal game types 4 and 5) follow
-the same registry rule and the same static-world flights; everything below
-applies to them too.
+the same registry rule and use the same static-world flights. Interdiction
+also checks configured APC bodies for contact, guided tracking and damage.
 
 Sabotage loads no represented projectile scene, so its launcher flights use the
 static collision world instead:
@@ -153,8 +155,10 @@ static collision world instead:
   friendly-fire multiplier from `--character-damage-rules`, incapacitation,
   death notices, statistics and rewards.
 
-Vehicles, objectives, guided launchers, underbarrel launchers and static
-resupply refills are not handled in Sabotage. A gear-3 item without a launcher
+Sabotage has no vehicle targets or launcher damage to logical objectives.
+The three static-world modes can load [2.12 underbarrel and guided launchers](underbarrel-launcher-runtime.md#retail-212-configuration)
+in their profile rows. A configured static supply pulse refills equipped
+launchers. A gear-3 item without a launcher
 row is refused with `infantry_rocket_gear_empty` (nothing equipped),
 `infantry_rocket_guided_launcher_unqualified` (a guided launcher) or
 `infantry_rocket_weapon_unqualified` (anything else). Coverage outside the static

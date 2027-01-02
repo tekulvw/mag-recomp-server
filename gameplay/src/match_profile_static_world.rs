@@ -44,6 +44,57 @@ fn static_world_refusal(profile: &Loaded) -> Option<&'static str> {
     None
 }
 
+pub(super) fn launcher_source(path: Option<&Path>) -> io::Result<Option<Arc<[u8]>>> {
+    path.map(|path| {
+        let mut raw = Vec::new();
+        std::fs::File::open(path)?
+            .take((1 << 20) + 1)
+            .read_to_end(&mut raw)?;
+        if raw.len() > 1 << 20 {
+            return Err(io::Error::other("static_world_launcher_catalog_too_large"));
+        }
+        Ok(Arc::from(raw))
+    })
+    .transpose()
+}
+
+/// An explicit launcher must fail startup if its scene or build is wrong.
+/// Escalation names the level files instead of an objective engine.
+pub(super) fn validate_launcher_world(profile: &Loaded) -> Result<(), &'static str> {
+    use crate::retail_build::V212;
+    if profile.collision.is_none() || profile.damage.is_none() {
+        return Err("static_world_launcher_requires_collision_and_damage");
+    }
+    if let Some(reason) = static_world_refusal(profile) {
+        return Err(reason);
+    }
+    let bound = if let Some(config) = &profile.escalation {
+        config
+            .source
+            .get("level_archive")
+            .zip(config.source.get("level_clv"))
+            .is_some_and(|(archive, clv)| {
+                human_static_resupply::v212_level(
+                    profile.spawns.map_name(),
+                    profile.summary.game_type,
+                    archive,
+                    clv,
+                )
+                .is_some()
+            })
+    } else if let Some(config) = &profile.interdiction {
+        config.source.get("native_image").map(String::as_str) == Some(V212.engine)
+    } else {
+        profile
+            .objectives
+            .as_ref()
+            .is_some_and(|catalog| catalog.source().source_image_sha256 == V212.engine)
+    };
+    bound
+        .then_some(())
+        .ok_or("static_world_launchers_require_v212_map")
+}
+
 impl Registry {
     /// Qualify every Sabotage, Escalation and Interdiction profile that loads its own
     /// static collision world for item-catalog launcher rows and frag Character blast. Other

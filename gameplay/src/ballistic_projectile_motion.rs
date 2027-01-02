@@ -35,6 +35,8 @@ pub(crate) struct Contact<T, K> {
     pub fraction: f64,
     pub normal: Option<Point>,
     pub key: K,
+    /// A moving body can enter the projectile between two snapshots.
+    pub moving_body: bool,
     pub obstacle: T,
 }
 
@@ -122,7 +124,7 @@ impl<K: Clone + Eq> Motion<K> {
     pub fn advance<T>(
         &self,
         now_ms: u64,
-        mut query: impl FnMut(Point, Point) -> Result<Option<Contact<T, K>>, &'static str>,
+        mut query: impl FnMut(Point, Point, bool) -> Result<Option<Contact<T, K>>, &'static str>,
     ) -> Result<Advance<T, K>, &'static str> {
         if now_ms < self.advanced_at_ms {
             return Err("ballistic_time_reversed");
@@ -157,7 +159,7 @@ impl<K: Clone + Eq> Motion<K> {
         &mut self,
         update_end: u64,
         armed: bool,
-        query: &mut impl FnMut(Point, Point) -> Result<Option<Contact<T, K>>, &'static str>,
+        query: &mut impl FnMut(Point, Point, bool) -> Result<Option<Contact<T, K>>, &'static str>,
     ) -> Result<Option<Terminal<T>>, &'static str> {
         let start_ms = self.advanced_at_ms;
         let step_ms = (update_end - start_ms).min(STEP_MS);
@@ -178,8 +180,13 @@ impl<K: Clone + Eq> Motion<K> {
             fraction,
             normal,
             key,
+            moving_body,
             obstacle,
-        }) = query(start, end)?
+        }) = query(
+            start,
+            end,
+            start_ms - self.launched_at_ms < self.limits.armed_ms,
+        )?
         else {
             self.blocked_contact = None;
             self.position = end;
@@ -189,7 +196,9 @@ impl<K: Clone + Eq> Motion<K> {
             return Err("invalid_ballistic_contact_fraction");
         }
         let approaching = normal.and_then(unit).filter(|&n| {
-            fraction > 0. && self.blocked_contact.as_ref() != Some(&key) && dot(delta, n) < 0.
+            (fraction > 0. || moving_body)
+                && self.blocked_contact.as_ref() != Some(&key)
+                && dot(delta, n) < 0.
         });
         if let Some(n) = approaching {
             if armed {

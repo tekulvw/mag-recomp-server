@@ -186,6 +186,9 @@ struct Source {
     bot_body_profile: Option<PathBuf>,
     ground_vehicles: Option<PathBuf>,
     character_damage_rules: Option<PathBuf>,
+    /// Static-world 2.12 modes only. Represented worlds use their gameplay config.
+    underbarrel_launchers: Option<PathBuf>,
+    guided_launchers: Option<PathBuf>,
     acquisition_gameplay: Option<PathBuf>,
     domination_round: Option<PathBuf>,
     domination_gameplay: Option<PathBuf>,
@@ -248,6 +251,8 @@ impl Source {
             bot_body_profile,
             ground_vehicles,
             character_damage_rules,
+            underbarrel_launchers,
+            guided_launchers,
             acquisition_gameplay,
             domination_round,
             domination_gameplay,
@@ -279,6 +284,8 @@ impl Source {
                 bot_body_profile,
                 ground_vehicles,
                 character_damage_rules,
+                underbarrel_launchers,
+                guided_launchers,
                 acquisition_gameplay,
                 domination_round,
                 domination_gameplay,
@@ -958,7 +965,8 @@ impl Registry {
                 let runtime = acquisition_ground_runtime::Runtime::from_catalog(ground)
                     .map_err(io::Error::other)?;
                 let config = acquisition_gameplay_config::Configuration::load(path)?;
-                let setup = config.build(&spawns, catalog, &runtime)?;
+                let setup =
+                    config.build_with_bunkers(&spawns, catalog, &runtime, bunkers.as_ref())?;
                 setup
                     .validate_projectile_contact_static(Some(world))
                     .map_err(io::Error::other)?;
@@ -1114,6 +1122,21 @@ impl Registry {
                     acquisition_underbarrel_source,
                 )
             };
+            let (guided_launcher_source, underbarrel_launcher_source) =
+                if source.guided_launchers.is_some() || source.underbarrel_launchers.is_some() {
+                    if !teams::static_world_weapons(policy.game_type) {
+                        return Err(profile_error(
+                            &profile_id,
+                            &"launchers_require_gameplay_config",
+                        ));
+                    }
+                    (
+                        static_world::launcher_source(source.guided_launchers.as_deref())?,
+                        static_world::launcher_source(source.underbarrel_launchers.as_deref())?,
+                    )
+                } else {
+                    (guided_launcher_source, underbarrel_launcher_source)
+                };
             if source.active_abilities_disabled && source.active_abilities.is_some() {
                 return Err(profile_error(
                     &source.profile_id,
@@ -1531,6 +1554,16 @@ impl Registry {
             let Some(source) = profile.underbarrel_launcher_source.as_ref() else {
                 continue;
             };
+            if teams::static_world_weapons(profile.summary.game_type) {
+                static_world::validate_launcher_world(profile)?;
+                profile.underbarrel_launchers =
+                    Some(Arc::new(crate::underbarrel_launchers::Catalog::from_bytes(
+                        source,
+                        items,
+                        crate::retail_build::V212.engine,
+                    )?));
+                continue;
+            }
             crate::underbarrel_launchers::map_support(
                 match (
                     profile.summary.game_type,
@@ -1624,6 +1657,16 @@ impl Registry {
             let Some(source) = profile.guided_launcher_source.as_ref() else {
                 continue;
             };
+            if teams::static_world_weapons(profile.summary.game_type) {
+                static_world::validate_launcher_world(profile)?;
+                profile.guided_launchers =
+                    Some(Arc::new(crate::guided_launchers::Catalog::from_bytes(
+                        source,
+                        items,
+                        crate::retail_build::V212.engine,
+                    )?));
+                continue;
+            }
             match (
                 profile.summary.game_type,
                 &profile.acquisition,
@@ -2265,7 +2308,10 @@ impl<W: Write> Engine<W> {
         registry.bind_flash_grenades(&self.item_catalog)?;
         registry.bind_underbarrel_launchers(&self.item_catalog)?;
         if self.dynamic_body_resources.is_none() {
-            if registry.has_guided_launchers() {
+            if registry.profiles.values().any(|profile| {
+                profile.guided_launchers.is_some()
+                    && !teams::static_world_weapons(profile.summary.game_type)
+            }) {
                 return Err("guided_launchers_require_dynamic_bodies");
             }
             if registry.has_flash_grenades() {

@@ -111,6 +111,7 @@ impl Catalog {
         let source = &catalog.source;
         catalog.variants.sort_by_key(|row| row.faction);
         if catalog.schema != "mag_domination_hospital_blast_areas_v1"
+            || source.retail_elf_sha256 == crate::retail_build::V212.engine
             || ![
                 &source.retail_elf_sha256,
                 &source.retail_main_sha256,
@@ -421,6 +422,8 @@ pub(crate) mod tests {
         assert!(parse(&extra).is_err());
         // A v1 document never takes the 2.12 path, and the reverse.
         let mut v1 = fixture();
+        v1["source"]["retail_elf_sha256"] = json!(crate::retail_build::V212.engine);
+        assert!(parse(&v1).is_err());
         v1["schema"] = json!(V2_SCHEMA);
         assert!(parse(&v1).is_err());
         let mut v2 = fixture_v212();

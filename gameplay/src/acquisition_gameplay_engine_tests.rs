@@ -16,7 +16,7 @@ const FIRST_CAPTURE: u16 = 100;
 #[path = "acquisition_deploy_screen_tests.rs"]
 mod deploy_screen;
 #[path = "acquisition_frag_ground_damage_tests.rs"]
-mod frag_ground_damage;
+pub(crate) mod frag_ground_damage;
 #[path = "acquisition_hold_exit_tests.rs"]
 mod hold_exits;
 
@@ -416,6 +416,7 @@ fn acquisition_setup_fixture(
             frag_ground_areas: None,
             human_static_resupply: None,
             projectile_contacts: None,
+            guided_emplacements: None,
         },
     )
 }

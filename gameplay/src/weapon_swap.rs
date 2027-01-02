@@ -100,8 +100,14 @@ impl Active {
         }
         self.primary_equipped = kit.primary_equipped;
         self.spawned_loadout = Some(kit);
-        self.infantry_rocket_state.forget_underbarrel_rounds();
-        self.weapon_scavenge.exchanged = true;
+        // Launcher rounds and refire stay keyed by attachment and life.
+        // Changing the inventory version must not reset either.
+        self.weapon_scavenge.exchanged_life = match self.life {
+            CharacterLife::Alive { generation, .. }
+            | CharacterLife::Incapacitated { generation, .. }
+            | CharacterLife::AwaitingRespawn { generation } => Some(generation),
+            CharacterLife::AwaitingFirstSpawn => None,
+        };
         self.ordered_health_pending = true;
     }
 
@@ -115,7 +121,7 @@ impl Active {
         let mut fields = fields.clone();
         let Some(handle) = self
             .current_inventory_handle
-            .filter(|_| self.weapon_scavenge.exchanged)
+            .filter(|_| self.weapon_scavenge.exchanged_life.is_some())
         else {
             return fields;
         };

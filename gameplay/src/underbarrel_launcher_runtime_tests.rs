@@ -278,7 +278,7 @@ fn underbarrel_ammo_is_independent_of_rockets_and_refills_merge_atomically() {
     launch(&mut engine, 17, 0, 508, 2500);
     assert_eq!(rounds(&engine), 0);
     let actor = engine.active.as_ref().unwrap();
-    let rocket = State::refill_for(actor, engine.infantry_rockets.as_deref().unwrap()).unwrap();
+    let rocket = State::refill_for(actor, engine.equipped_launcher(actor).unwrap());
     let combined = State::refill_underbarrel_for(
         actor,
         engine.underbarrel_launchers.as_deref().unwrap(),
@@ -334,7 +334,7 @@ fn underbarrel_native_capsule_uses_gravity_and_preserves_prearm_contact() {
     let mut flight = state(&engine).slots[3].as_ref().unwrap().flight.clone();
     let origin = flight.motion.position();
     let Step::Move(motion) = flight
-        .step(1100, None, None, |shape| {
+        .step(1100, None, None, |shape, _| {
             assert_eq!(shape.radius, flight.variant.radius());
             Ok(None)
         })
@@ -346,7 +346,7 @@ fn underbarrel_native_capsule_uses_gravity_and_preserves_prearm_contact() {
     assert!(motion.position()[2] > origin[2]);
     flight.motion = motion;
     let Step::Move(motion) = flight
-        .step(1150, None, None, |shape| {
+        .step(1150, None, None, |shape, _| {
             Ok(Some(OwnedContact {
                 obstacle: projectile_scene::OwnedObstacleId::Static {
                     instance: "wall".into(),
@@ -365,7 +365,7 @@ fn underbarrel_native_capsule_uses_gravity_and_preserves_prearm_contact() {
     assert!(
         matches!(
             flight
-                .step(1200, None, None, |shape| Ok(Some(OwnedContact {
+                .step(1200, None, None, |shape, _| Ok(Some(OwnedContact {
                     obstacle: projectile_scene::OwnedObstacleId::Static {
                         instance: "wall".into(),
                         triangle: 1
@@ -469,7 +469,7 @@ fn hand_over(engine: &mut Engine<Vec<u8>>, exchanged: bool) -> underbarrel_launc
 }
 
 #[test]
-fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
+fn an_exchanged_launcher_keeps_its_spent_rounds_and_refire_deadline() {
     let mut engine = fixture();
     launch(&mut engine, 17, 0, 511, 1000);
     let foreign = hand_over(&mut engine, true);
@@ -477,14 +477,46 @@ fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
     let flight = &state(&engine).slots[1].as_ref().unwrap().flight;
     assert_eq!(flight.source.item, foreign.attachment_item_id);
     assert_eq!(rounds(&engine), 2);
-    // Taken again: full again.
+    // A second exchange must preserve both the deadline and rounds.
     hand_over(&mut engine, true);
+    let early = wire(&engine, 17, 2, 511);
+    assert!(dispatch(&mut engine, &early, 2499).unwrap().is_empty());
+    deliver(&mut engine);
     launch(&mut engine, 17, 2, 511, 3000);
-    assert_eq!(rounds(&engine), 2);
+    assert_eq!(rounds(&engine), 1);
     // A loadout with another faction's launcher is refused as before.
     let mut engine = fixture();
     hand_over(&mut engine, false);
     let bytes = wire(&engine, 17, 0, 511);
     assert!(dispatch(&mut engine, &bytes, 1000).unwrap().is_empty());
     assert!(!state(&engine).occupies(0));
+}
+
+#[test]
+fn scavenging_all_twelve_launchers_in_one_life_keeps_each_budget() {
+    let mut engine = fixture();
+    let catalog = Arc::new(underbarrel_launchers::tests::synthetic_four_rifle_catalog());
+    engine.underbarrel_launchers = Some(catalog.clone());
+    for pass in 0..2 {
+        for (index, variant) in catalog.variants().iter().enumerate() {
+            let actor = engine.active.as_mut().unwrap();
+            let mut kit = actor.equipped_loadout().unwrap();
+            let mut inventory = kit.current_inventory().unwrap().clone();
+            inventory.slots[0] = Some(variant.host_item_id);
+            inventory.slots[17] = Some(variant.attachment_item_id);
+            kit.single = Some(inventory);
+            kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
+            actor.install_single_inventory(kit);
+            launch(
+                &mut engine,
+                17,
+                0,
+                511,
+                1000 + 2000 * (12 * pass + index as u64),
+            );
+            assert_eq!(rounds(&engine), 2 - pass as u16);
+            engine.active.as_mut().unwrap().infantry_rocket_state.slots[0] = None;
+            deliver(&mut engine);
+        }
+    }
 }

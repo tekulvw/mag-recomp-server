@@ -144,7 +144,7 @@ pub(crate) fn reserve_faction(engine: &mut Engine<Vec<u8>>, player: u16, faction
     );
     assert!(response.ok, "{:?}", response.error);
 }
-fn reserve_identity(
+pub(crate) fn reserve_identity(
     engine: &mut Engine<Vec<u8>>,
     player: u16,
     faction: u8,

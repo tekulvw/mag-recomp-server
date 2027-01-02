@@ -51,7 +51,7 @@ fn state(engine: &Engine<Vec<u8>>) -> &State {
 fn flight(engine: &Engine<Vec<u8>>, slot: usize) -> &Flight {
     &state(engine).slots[slot].as_ref().unwrap().flight
 }
-fn audit(engine: &Engine<Vec<u8>>, operation: &str) -> Vec<Value> {
+pub(super) fn audit(engine: &Engine<Vec<u8>>, operation: &str) -> Vec<Value> {
     engine
         .writer
         .split(|byte| *byte == b'\n')
@@ -312,12 +312,8 @@ fn infantry_rocket_authenticated_launch_retries_budget_refill_and_refire() {
     );
     assert_eq!(launches[4]["decoded"]["rounds_over_budget"], true);
 
-    let refill = State::refill_for(
-        engine.active.as_ref().unwrap(),
-        engine.infantry_rockets.as_deref().unwrap(),
-    )
-    .unwrap()
-    .unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    let refill = State::refill_for(actor, engine.equipped_launcher(actor).unwrap()).unwrap();
     engine.active.as_mut().unwrap().infantry_rocket_state = refill;
     assert_eq!(rounds(&engine), 4);
     assert!(state(&engine).occupies(1));
@@ -471,13 +467,13 @@ fn infantry_rocket_range_is_strict_and_requested_capsule_uses_the_local_spine() 
     };
     variant.flight.auto_explode_distance_m = 56.;
     let step = source
-        .step(2000, None, None, |shape| {
+        .step(2000, None, None, |shape, _| {
             assert_eq!(shape.spine, [[0., 0., -0.125], [0., 0., 0.125]]);
             Ok(None)
         })
         .unwrap();
     assert!(matches!(step, Step::Move(_)));
-    let step = source.step(2001, None, None, |_| Ok(None)).unwrap();
+    let step = source.step(2001, None, None, |_, _| Ok(None)).unwrap();
     assert!(matches!(
         step,
         Step::Explode {

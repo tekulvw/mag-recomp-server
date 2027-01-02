@@ -264,15 +264,15 @@ mod bound_emplacements {
         let engine = acquisition();
         let hospitals = engine.bunker_world.as_ref().unwrap();
         assert!(hospitals.hospital(5).is_some_and(|h| h.operational));
-        assert!(!hospitals.hospital_damageable(5));
-        assert_eq!(hospitals.damageable_domination_hospitals().count(), 0);
+        assert!(!hospitals.blast_damageable(5, false));
+        assert_eq!(hospitals.damageable_hospitals(false).count(), 0);
         let domination = fixture_for_mode(2);
         assert!(
             domination
                 .bunker_world
                 .as_ref()
                 .unwrap()
-                .hospital_damageable(5)
+                .blast_damageable(5, false)
         );
     }
 
