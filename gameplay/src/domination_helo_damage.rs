@@ -204,6 +204,14 @@ impl HullDamage {
             | (u8::from(hp == 0.0) << 3)
     }
 
+    pub(crate) fn effect_attacker(self) -> u32 {
+        if self.attacker_retired {
+            u32::MAX
+        } else {
+            self.wire.last_attacker
+        }
+    }
+
     pub(crate) fn health_hp(self) -> f32 {
         self.hp
     }
@@ -259,7 +267,9 @@ impl HullDamage {
             return Ok(false);
         }
         self.wire.last_attacker = dose.attacker;
-        self.attacker_retired = false;
+        if dose.attacker != u32::MAX {
+            self.attacker_retired = false;
+        }
         self.wire.last_location_and_type = dose.location_and_type;
         self.wire.last_source_object = dose.source_object;
         self.wire.last_user_data = dose.user_data;

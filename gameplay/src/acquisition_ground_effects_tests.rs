@@ -399,15 +399,7 @@ fn acquisition_ground_effects_delivery_inert_timer_advances_without_objective_ch
     assert_eq!(v.body, ground::Body::Inactive);
 }
 
-#[test]
-fn detached_bot_origin_reaches_ground_critical_occupant_blast_and_fsp() {
-    let mut engine = destruction_fixture_with_bot_origin(false, true);
-    let before = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
-    // First 100 ms critical tick reduces 15 HP by 0.45 before projection.
-    assert_eq!(before.health_quarter_points, 58);
-    let origin = before.bot_plant_source.unwrap();
-    assert_eq!(origin.team, 1);
-
+fn second_escort_in_blast(engine: &mut Engine<Vec<u8>>) -> ground::Key {
     // Use the second existing synthetic Escort allocation and its own source
     // spawn identity. Place it within the first vehicle's inner blast radius.
     let runtime = engine.ground_runtime.as_mut().unwrap();
@@ -431,6 +423,19 @@ fn detached_bot_origin_reaches_ground_critical_occupant_blast_and_fsp() {
         .unwrap();
     runtime.update(second_key, 0., 0).unwrap();
 
+    second_key
+}
+
+#[test]
+fn detached_bot_origin_reaches_ground_critical_occupant_blast_and_fsp() {
+    let mut engine = destruction_fixture_with_bot_origin(false, true);
+    let before = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+    // First 100 ms critical tick reduces 15 HP by 0.45 before projection.
+    assert_eq!(before.health_quarter_points, 58);
+    let origin = before.bot_plant_source.unwrap();
+    assert_eq!(origin.team, 1);
+
+    let second_key = second_escort_in_blast(&mut engine);
     engine
         .tick_acquisition_objectives(Duration::from_millis(7300), 4)
         .unwrap();
@@ -773,25 +778,14 @@ fn a_212_recon_uav_marks_the_bot_crew_of_a_vehicle_until_it_dies() {
 #[test]
 fn an_explosion_passes_over_a_bot_seated_in_another_vehicle() {
     let mut engine = destruction_fixture_with_bot_origin(false, true);
-    let runtime = engine.ground_runtime.as_mut().unwrap();
-    let second = runtime.get(5).unwrap();
-    let key = second.key;
-    let respawn = ground::QualifiedRespawn {
-        spawn_point_index: second.source_spawn_point_index,
-        spawn_point_token: second.source_spawn_point_token,
-        active: true,
-        pose: ground::Pose {
-            position: replication::CharacterPosition {
-                x: 997.,
-                y: 3.,
-                z: 1000.,
-            },
-            rotation: second.pose.rotation,
-        },
-    };
-    runtime.respawn_existing(key, respawn, false).unwrap();
-    runtime.update(key, 0., 0).unwrap();
-    let whole = runtime.get(5).unwrap().health_quarter_points;
+    second_escort_in_blast(&mut engine);
+    let whole = engine
+        .ground_runtime
+        .as_ref()
+        .unwrap()
+        .get(5)
+        .unwrap()
+        .health_quarter_points;
     let bot = crate::bot_ground_seats::tests::board(&mut engine, 5, 2, None, 3350);
     dress(&mut engine, bot);
     let healthy = engine.bot_registry.bots[&bot].health;
@@ -1010,4 +1004,141 @@ fn vehicle_destroyed_xp_ack_publishes_one_native_stat_and_match_xp() {
     let actor = engine.active.as_ref().unwrap();
     assert_eq!(actor.reward_statistics.get(&18), Some(&1));
     assert_eq!(actor.match_experience, 40);
+}
+
+fn check_burnout(replacement_team: Option<u8>) {
+    let mut engine = before_destruction_update(false, None);
+    enable_vehicle_rewards(&mut engine);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    let original = engine.pending_reward_batch();
+    assert_eq!(original.len(), 1);
+    assert_eq!(
+        original[0].kind,
+        progression::RewardKind::EnemyVehicleDestroyed
+    );
+
+    // A separate, wounded bystander is inside the radius. The driver dies
+    // through the seat callback even when the radius excludes their seat.
+    let id = crate::manual_ground_repair_domination_tests::add_peer(&mut engine, 2, 0, 1);
+    let nearby = engine.peers.get_mut(&id).unwrap();
+    let shooter = engine.active.as_ref().unwrap();
+    nearby.tracking = shooter.tracking.clone();
+    nearby.spawned_loadout = shooter.spawned_loadout.clone();
+    nearby.current_inventory_handle = shooter.current_inventory_handle;
+    nearby.life = CharacterLife::Alive {
+        generation: 1,
+        health_quarter_points: 4,
+    };
+    if let Some(team) = replacement_team {
+        let old = engine.active.take().unwrap();
+        let mut candidate = old.reservation;
+        candidate.id = "synthetic-replacement".into();
+        candidate.account = 44;
+        candidate.character.faction = 1 - team;
+        candidate.character.character_id = Some(44);
+        candidate.character.account_id = Some(candidate.id.clone());
+        engine.install_reserved(
+            crate::admission::PreparedAdmission {
+                candidate,
+                modifiers: old.modifiers,
+                squad_catalog: engine
+                    .spawn_catalog
+                    .as_ref()
+                    .unwrap()
+                    .for_squad(16 * u16::from(team))
+                    .unwrap(),
+                shared_spawn: 0,
+                round_number: engine.round_number,
+            },
+            Duration::from_millis(3500),
+        );
+        let newcomer = engine.active.as_mut().unwrap();
+        ready(newcomer);
+        newcomer.claimed = old.claimed;
+        assert_eq!(newcomer.team(), team);
+    }
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    let retired = replacement_team.is_some();
+    let expected = if retired { u32::MAX } else { 0x0380_0001 };
+    assert_eq!(
+        actor.reward_statistics.get(&10).copied().unwrap_or(0),
+        if retired { 0 } else { 2 }
+    );
+    assert_eq!(actor.reward_statistics.get(&14), None);
+    for victim in [
+        &engine.peers[&id],
+        &engine.peers["synthetic-reservation-0000"],
+    ] {
+        assert!(!victim.life.is_alive());
+        assert_eq!(victim.last_damage.last_attacker, expected);
+        assert_eq!(victim.reward_statistics.get(&13), None);
+        assert!(
+            victim
+                .pending_notifications
+                .iter()
+                .any(|notice| matches!(notice,
+                    match_flow::Publication::Application(wire) if wire.starts_with(&[1, 255])
+                        && wire[2..4] == (expected as u16).to_be_bytes()
+                        && wire[4..6] == victim.reservation.player.to_be_bytes()
+                ))
+        );
+    }
+    if retired {
+        assert_eq!(engine.pending_reward_batch(), original);
+    } else {
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|r| r.kind == progression::RewardKind::EnemyKilled && r.player_id == 1)
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn vehicle_burnout_does_not_pay_a_new_enemy_in_the_slot() {
+    check_burnout(Some(1));
+}
+
+#[test]
+fn vehicle_burnout_does_not_charge_a_new_teammate_with_friendly_kills() {
+    check_burnout(Some(0));
+}
+
+#[test]
+fn vehicle_burnout_still_credits_the_present_attacker() {
+    check_burnout(None);
+}
+
+#[test]
+fn vehicle_burnout_cannot_restore_a_retired_attacker_on_another_vehicle() {
+    let mut engine = destruction_fixture(false);
+    enable_vehicle_rewards(&mut engine);
+    let key = second_escort_in_blast(&mut engine);
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .apply_explosion_damage(key, 1., 0x0380_0001)
+        .unwrap();
+    engine.retire_vehicle_attacker(1);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let other = ground.get(5).unwrap();
+    assert!(other.health_hp() < 149.);
+    assert!(other.attacker_retired);
+    assert_eq!(other.last_attacker, u32::MAX);
+    // A real hit, even from the reused slot, establishes fresh attribution.
+    ground.apply_explosion_damage(key, 1., 0x0380_0001).unwrap();
+    assert!(!ground.get(5).unwrap().attacker_retired);
+    assert_eq!(ground.get(5).unwrap().last_attacker, 0x0380_0001);
 }

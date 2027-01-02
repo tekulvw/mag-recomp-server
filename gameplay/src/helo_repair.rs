@@ -104,7 +104,7 @@ impl<W: Write> Engine<W> {
             .transpose()?;
         let position = frago::point(pose.position);
         let credit = if changed
-            && !self.attacker_is_friendly(damage.wire.last_attacker, event.world_id, actor.team())
+            && !self.attacker_is_friendly(damage.effect_attacker(), event.world_id, actor.team())
         {
             Some(self.plan_repair_credit(actor, modifier, Some(position))?)
         } else {
@@ -143,7 +143,7 @@ impl<W: Write> Engine<W> {
         };
         audit["health_before_hp"] = json!(candidate.health_before);
         audit["health_after_hp"] = json!(candidate.damage.health_hp());
-        audit["last_attacker"] = json!(candidate.damage.wire.last_attacker);
+        audit["last_attacker"] = json!(candidate.damage.effect_attacker());
         audit["percent"] = json!(candidate.percent);
         audit["position"] = json!(candidate.position);
         audit["leadership_changes"] = json!(candidate.leadership.audit());

@@ -67,12 +67,20 @@ reject the entire ledger over an unknown reward kind.
 On Acquisition, Domination and Interdiction ground updates, and on Domination
 carrier updates, the first transition to critical damage or immediate death
 stages a one-unit `enemy_vehicle_destroyed` receipt. The named attacker must
-still be an admitted enemy character with an account. Reallocating that slot
-retires the previous claim. The hull needs no riders. Later burn-out still
-runs the explosion and occupant damage. Each eligible occupant kill earns
-its own receipt. Friendly hulls, hidden vehicles and emplacements earn no
-vehicle XP. Neither Sabotage nor Escalation has these hulls in the supported
-profiles.
+still be an admitted enemy character with an account. The hull needs no
+riders. Later burn-out still runs the explosion and occupant damage. Each
+eligible occupant kill earns its own receipt. Friendly hulls, hidden
+vehicles and emplacements earn no vehicle XP. Neither Sabotage nor
+Escalation has these hulls in the supported profiles.
+
+On 1793, assigning the attacker's slot to another player or bot retires the
+old claim. The original hull hit stays in the damage record. A subsequent
+blast and the deaths of riders and bystanders have no attacker
+(`u32::MAX`, encoded as `ffff` in the death notice). The replacement gets
+neither kills nor friendly kills, and the rider's death does not count
+as a suicide. An ownerless blast cannot revive a retired claim on another
+vehicle. A fresh hit with an attacker can establish new ownership.
+Repair, healing and revive credit treat a retired attacker as unresolved.
 
 These decisions follow the 2.12 damage model's critical flag transition,
 the ground and helicopter vehicle callbacks, and the enemy vehicle stat in

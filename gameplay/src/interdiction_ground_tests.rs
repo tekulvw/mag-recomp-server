@@ -985,3 +985,28 @@ fn vehicle_destroyed_xp_interdiction_opposing_apcs_score_again_only_after_respaw
     assert_eq!(both.len(), 2);
     assert_ne!(both[0].reward_id, both[1].reward_id);
 }
+
+#[test]
+fn vehicle_burnout_interdiction_apc_drops_retired_blast_owner() {
+    let world = World::new();
+    let mut engine = started(&world);
+    run(&mut engine, 100, 1000);
+    stand(&mut engine, 0, SIDES[1].1 + 4.);
+    let key = apc(&engine, 1).key;
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .apply_explosion_damage(key, 500., 0x0380_0001)
+        .unwrap();
+    engine.retire_vehicle_attacker(1);
+    run(&mut engine, 1100, 3000);
+    assert_ne!(health(&engine, 0), Some(400));
+    let victim = engine
+        .active
+        .iter()
+        .chain(engine.peers.values())
+        .find(|a| a.reservation.player == 0)
+        .unwrap();
+    assert_eq!(victim.last_damage.last_attacker, u32::MAX);
+}

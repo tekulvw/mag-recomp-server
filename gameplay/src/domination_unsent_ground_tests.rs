@@ -327,3 +327,20 @@ fn vehicle_destroyed_xp_motor_pool_truck_must_be_sent() {
         );
     }
 }
+
+#[test]
+fn vehicle_burnout_domination_truck_drops_retired_blast_owner() {
+    let mut engine = world(WITH_GROUND, CharacterPosition { x: 5., ..TARGET });
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(MOTOR_POOL).unwrap().key;
+    ground
+        .apply_explosion_damage(key, 500., 0x0380_0001)
+        .unwrap();
+    engine.retire_vehicle_attacker(1);
+    blow_up_truck(&mut engine);
+    assert!(!alive_at_full_health(&engine));
+    assert_eq!(
+        engine.active.as_ref().unwrap().last_damage.last_attacker,
+        u32::MAX
+    );
+}

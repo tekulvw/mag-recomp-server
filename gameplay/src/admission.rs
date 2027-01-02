@@ -215,7 +215,35 @@ impl<W: Write> Engine<W> {
         }
         Err("match_full")
     }
+    /// A character handle identifies a slot, so damage retained across an
+    /// allocation must not resolve to the incoming teammate or opponent.
+    pub(crate) fn retire_damage_attacker(&mut self, player: u16) {
+        if self.v212.is_none() {
+            return;
+        }
+        self.retire_vehicle_attacker(player);
+        let attacker = 0x0380_0000 | u32::from(player);
+        // Heal and revive credit consult the patient's remembered attacker.
+        for patient in self.active.iter_mut().chain(self.peers.values_mut()) {
+            if patient.last_damage.last_attacker == attacker {
+                patient.last_damage.last_attacker = u32::MAX;
+            }
+        }
+        for bot in self.bot_registry.bots.values_mut() {
+            if bot.damage.last_attacker == attacker {
+                bot.damage.last_attacker = u32::MAX;
+            }
+        }
+        if let Some(bunkers) = &mut self.bunker_world {
+            bunkers.retire_attacker(attacker);
+        }
+    }
+
     pub(crate) fn install_reserved(&mut self, prepared: PreparedAdmission, now: Duration) {
+        self.active = Some(self.admit_reserved(prepared, now));
+    }
+
+    pub(crate) fn admit_reserved(&mut self, prepared: PreparedAdmission, now: Duration) -> Active {
         let PreparedAdmission {
             candidate,
             modifiers,
@@ -223,7 +251,7 @@ impl<W: Write> Engine<W> {
             shared_spawn,
             round_number,
         } = prepared;
-        self.retire_vehicle_attacker(candidate.player);
+        self.retire_damage_attacker(candidate.player);
         self.round_number = round_number;
         let reward_match_id = self
             .reward_match_id
@@ -238,7 +266,7 @@ impl<W: Write> Engine<W> {
             .leadership_record(&candidate.character)
             .or(candidate.character.leadership)
             .map_or(1, |record| record.leadership_level);
-        self.active = Some(Active {
+        Active {
             allocation_sequence: self.sequence,
             wire_profile: self.wire_profile,
             reservation: candidate,
@@ -357,6 +385,6 @@ impl<W: Write> Engine<W> {
             entered_game: false,
             owner_fields: player_tracking::ClientCharacterFields::default(),
             refused_protocol: None,
-        });
+        }
     }
 }

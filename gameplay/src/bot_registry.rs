@@ -4372,6 +4372,7 @@ impl<W: Write> Engine<W> {
             self.bot_registry.sides_started[usize::from(team)] = true;
             self.bot_registry.generations.insert(index, generation);
             placed.insert(index);
+            self.retire_damage_attacker(index);
             self.bot_registry.bots.insert(
                 index,
                 WorldBot {

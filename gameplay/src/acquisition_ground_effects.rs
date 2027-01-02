@@ -149,14 +149,13 @@ impl<W: Write> Engine<W> {
                 })
                 && let Some(vehicle) = ground.get(key.index)
                 && vehicle.bot_plant_source.is_none()
-                && !vehicle.attacker_retired
             {
                 self.stage_vehicle_destroyed(
                     crate::vehicle_rewards::Destruction {
                         object: key.object_id(),
                         life: u64::from(key.generation) << 16 | u64::from(vehicle.spawn_counter),
                         team,
-                        attacker: vehicle.last_attacker,
+                        attacker: vehicle.effect_attacker(),
                         position: vehicle.pose.position,
                     },
                     now,
@@ -431,7 +430,7 @@ impl<W: Write> Engine<W> {
             BlastSource::Ground {
                 body_id: key.object_id(),
             },
-            source.last_attacker,
+            source.effect_attacker(),
             InstantaneousBlast {
                 origins: vec![[position.x, position.y, position.z]],
                 inner_radius: blast.half_radius,
@@ -497,7 +496,7 @@ impl<W: Write> Engine<W> {
             .and_then(|ground| ground.get(key.index))
             .filter(|vehicle| vehicle.key == key)
             .ok_or("stale_acquisition_ground_candidate")?;
-        let attacker = source.last_attacker;
+        let attacker = source.effect_attacker();
         let bot_plant = source.bot_plant_source;
         let origin = [
             source.pose.position.x,

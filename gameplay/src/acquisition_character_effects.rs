@@ -382,7 +382,9 @@ impl<W: Write> Engine<W> {
                     same_team,
                     rules.friendly_fire_multiplier(),
                 )?;
-                if bot_plant.is_some() {
+                // Keep the ordinary seat damage calculation, but do not turn
+                // an explicitly unowned 1793 death into an occupant suicide.
+                if bot_plant.is_some() || (self.v212.is_some() && last_attacker == u32::MAX) {
                     damage.attacker = u32::MAX;
                 }
                 (

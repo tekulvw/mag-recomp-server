@@ -16,8 +16,8 @@ pub(crate) struct Destruction {
 }
 
 impl<W: Write> Engine<W> {
-    /// Damage replication remembers only a character slot. If it is reused
-    /// before the next simulation update, preserve the wire but retire the XP claim.
+    /// Preserve the replicated hit but retire its owner for all later
+    /// effects, including burn-out after a critical hull award.
     pub(crate) fn retire_vehicle_attacker(&mut self, player: u16) {
         if self.v212.is_none() {
             return;
