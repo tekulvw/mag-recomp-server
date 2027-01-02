@@ -217,39 +217,53 @@ the original service selected players.
   with XP counts even without a completion. Count missing values as zero.
 * Exclude the requested character by ID. Divide 100 times the number of
   peers with a strictly smaller **displayed** value by the number of peers
-  and round down. Ties contribute nothing to the numerator. For example,
-  against 1, 2 and 9, a 2 earns 33 and a 10 earns 100. With no peers send
-  zero. Higher means more, including deaths.
+  and round down. Cap at 99 to avoid displaying “more than 100%” in
+  the comparison text. Against 1, 2 and 9, a 2 earns 33 and a 10 earns
+  99. With no peers send zero. Higher means more, including deaths.
 * Compare the same capped totals and truncated weapon accuracy as the XML.
   Each item uses all eligible peers, including those with no shots. The
   unimplemented kill/death field (32), unmatched items and zero-only names
   keep zero for both value and percentile.
 
-Starting the configured career endpoint queues a refresh immediately and
-again ten minutes after each attempt. No extra flag or migration is needed.
-JSON reads its bounded document. PostgreSQL streams IDs, XP and totals
-on one statistics connection with a 60-second transaction-local statement
-limit and a 75-second refresh budget. A plain snapshot read takes no row
-locks or explicit table locks. It does not use the gameplay pool or its
-outage backoff. Existing per-character reads and their deadlines still
-apply. A failed character read can still return HTTP 503.
+The configured endpoint refreshes at startup and ten minutes after each
+success. No additional flag or migration is needed. JSON uses its existing
+bounded document and whole-file validation. PostgreSQL scans up to 256
+IDs per page in increasing order on one statistics connection and skips
+deleted characters. Each page runs in a separate implicit transaction with a
+one-second local statement timeout. The complete refresh has a 75-second
+budget. The plain read takes no row locks. Releasing its ACCESS SHARE
+lock between pages gives a waiting ALTER TABLE a chance to run before
+saves queued behind it reach their three-second deadline. Refreshes use
+neither the gameplay connection pool nor its outage backoff.
 
-The endpoint publishes a complete snapshot at once. Each populated field
-retains 100 thresholds for each of three cases and one byte per character.
-To earn p percent among N peers, the displayed value must beat the
-value at position ⌈p × N / 100⌉ in sorted order (one-based). For members the byte
-records where removing their old sample shifts the thresholds to the next
-value. This excludes self even after a score changes. A character absent
-from the snapshot compares against all its members. Requests never rebuild
-the distribution. Changes to peers, including deletions, take effect on
-the next refresh.
+The endpoint publishes only after finishing all pages. Pages can observe
+different commits. A peer change after its ID was read can take until
+the next refresh to appear. Each populated field retains 99 thresholds
+for each of three cases and one byte per character. To earn p percent
+among N peers, the displayed value must beat the value at position
+⌈p × N / 100⌉ in sorted order (one-based). The byte records where
+removing a member's old sample shifts the thresholds to the next value.
+This excludes self even after a score changes. A character absent from
+the snapshot compares against all its members.
 
-To bound memory, a refresh above 131,072 eligible characters fails as a
-whole. Until ready or after any refresh failure, readable pages carry zero
-percentiles. Look for `MAG career percentiles unavailable reason=` once per
-outage and `MAG career percentiles ready characters=` on success. The
-ordinary `MAG career statistics reply gameMode=` log records the server
-response. Verify rendering with a real client.
+* Malformed PostgreSQL totals, including overflow across modes and rows
+  over 512 KiB of JSONB text, exclude the affected character. Look for
+  `MAG career percentiles skipped rows=` when the count changes, including
+  a return to zero. An individual character read can still return HTTP 503.
+* The builder allows 131,072 eligible characters and 6,291,456 cells.
+  Round the population up to a multiple of 1,024 and multiply by the
+  number of fields with any positive value. This limits integer blocks
+  to 24 MiB and ranks to 6 MiB per snapshot. With 542 populated fields,
+  11,264 characters fit.
+  Exceeding either limit aborts the refresh with `reason=capacity`.
+* On failure the previous snapshot can serve until one hour after
+  publication. Retry after 15, 30, 60 and then 120 seconds until success.
+  Without a usable snapshot readable pages show zero. Look for
+  `MAG career percentiles unavailable reason=` when the reason or fallback
+  changes (`fallback=last-good` or `fallback=0`). A pending page cannot
+  suppress the first error. `MAG career percentiles ready characters=`
+  confirms publication and `MAG career statistics reply gameMode=`
+  confirms a server reply. Check rendering with a real client.
 
 ## Match-end order for awards
 
@@ -549,9 +563,11 @@ set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
 checks hold a statistics trigger until XP and nominations commit, block
 totals to test timeout, recovery and XP isolation, and exercise damaged
 totals, ordinary account reads and concurrent saves. Percentile checks
-cover changed scores, ties, deleted characters, a blocked population read,
-a forced lock timeout and 100,000 synthetic characters. Loopback tests
-exercise 32 sign-ins and all eight query families plus medals. On both
+cover changed scores, ties, deleted characters, retry and expiry, damaged
+rows, the dense memory limit and a sparse 100,000-character scan. The
+isolation check stalls the refresh, queues an ALTER TABLE, then saves
+a character while the original blocker still holds the totals lock.
+Loopback tests exercise 32 sign-ins and all eight query families plus medals. On both
 JSON and PostgreSQL, a second account reads 30 times during each burst
 of 32 or 64 requests from the first account at both 16 and 32 concurrent
 requests. Set `MAG_TEST_CAREER_CAPACITY=1` for the additional

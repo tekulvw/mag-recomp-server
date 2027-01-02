@@ -190,7 +190,7 @@ internal static class CareerStatisticsChecks
                 foreach (var field in fields)
                 {
                     string name = field.Attribute("name")!.Value;
-                    string expected = name is "A" or "C" or "D" ? "0" : "100";
+                    string expected = name is "A" or "C" or "D" ? "0" : "99";
                     if (field.Attribute("percentile")?.Value != expected)
                         throw new Exception($"Career percentile for {name}, expected {expected}");
                 }

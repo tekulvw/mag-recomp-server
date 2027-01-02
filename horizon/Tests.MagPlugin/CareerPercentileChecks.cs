@@ -10,6 +10,29 @@ using Server.Medius;
 
 internal static partial class LeadershipProgressionChecks
 {
+    // Advance just the refresh loop. HTTP and database deadlines stay real.
+    sealed class RefreshClock : TimeProvider
+    {
+        readonly BlockingCollection<(TimeSpan Delay, Action Fire)> _timers = new();
+        long _ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+        public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
+        {
+            _timers.Add((dueTime, () => callback(state)));
+            return new Timer(_ => { });
+        }
+
+        public void Advance(int seconds, int extra = 0)
+        {
+            Check(_timers.TryTake(out var timer, 5000) && timer.Delay == TimeSpan.FromSeconds(seconds),
+                $"Expected refresh after {seconds}s, got {timer.Delay}");
+            Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds + extra).Ticks);
+            timer.Fire();
+            Check(SpinWait.SpinUntil(() => _timers.Count > 0, TimeSpan.FromSeconds(8)), "Refresh failed to reschedule");
+        }
+    }
+
     // Exercise the real listener with synthetic labels, including the full
     // number of fields on a retail page.
     sealed class PercentilePage : IDisposable
@@ -19,7 +42,9 @@ internal static partial class LeadershipProgressionChecks
         readonly ConcurrentQueue<string> _logs = new();
         readonly TaskCompletionSource<string> _refresh = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public PercentilePage(LocalCharacterStore store)
+        public int Logged(string message) => _logs.Count(l => l.Contains(message));
+
+        public PercentilePage(LocalCharacterStore store, TimeProvider clock = null)
         {
             var labels = JsonSerializer.SerializeToUtf8Bytes(new {
                 characters = Enumerable.Range(1, 130).ToDictionary(id => id, id => $"stat{id}"),
@@ -33,8 +58,9 @@ internal static partial class LeadershipProgressionChecks
             _endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, store, labels, verifier, line =>
             {
                 _logs.Enqueue(line);
-                if (line.StartsWith("MAG career percentiles ")) _refresh.TrySetResult(line);
-            });
+                if (line.StartsWith("MAG career percentiles ready") || line.Contains("percentiles unavailable"))
+                    _refresh.TrySetResult(line);
+            }, timeProvider: clock);
             _http.BaseAddress = new Uri($"http://127.0.0.1:{_endpoint.Start()}/");
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             var ticket = PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 10, now + 600, 99,
@@ -52,7 +78,7 @@ internal static partial class LeadershipProgressionChecks
 
         public void ExpectFailure(string reason)
         {
-            string status = _refresh.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            string status = _refresh.Task.WaitAsync(TimeSpan.FromSeconds(75)).GetAwaiter().GetResult();
             Check(status.EndsWith($"unavailable reason={reason} fallback=0"), status);
         }
 
@@ -68,7 +94,7 @@ internal static partial class LeadershipProgressionChecks
             Check(bytes.Length <= 65536, "Oversized career reply");
             var rows = XElement.Parse(System.Text.Encoding.UTF8.GetString(bytes)).Descendants("stat")
                 .ToDictionary(e => (string)e.Attribute("name"), e => (int)e.Attribute("percentile"));
-            Check(rows.Count == (family < 2 ? 134 : 452) && rows.Values.All(v => v is >= 0 and <= 100), "Invalid percentile page");
+            Check(rows.Count == (family < 2 ? 134 : 452) && rows.Values.All(v => v is >= 0 and <= 99), "Invalid percentile page");
             return rows;
         }
 
@@ -110,57 +136,152 @@ internal static partial class LeadershipProgressionChecks
         using var page = new PercentilePage(store);
         page.Ready(4);
         var ranks = page.Read();
-        Check(ranks["stat14"] == 0 && ranks["stat16"] == 100 && ranks["stat19"] == 33 && ranks["stat89"] == 0 &&
+        Check(ranks["stat14"] == 0 && ranks["stat16"] == 99 && ranks["stat19"] == 33 && ranks["stat89"] == 0 &&
             ranks["stat32"] == 0 && ranks["one"] == 0 && page.Read(2)["item5.3"] == 33, "Ties, floor or direction");
         // Fresh totals must never outrank the same player's stale sample.
         store.ApplyStatistics("alpha", 1, "another", new(4, new() { [14] = 2, [19] = 1, [28] = 1 },
             new() { [5] = new[] { 0, 7, 0 } }));
         ranks = page.Read();
-        Check(ranks["stat14"] == 66 && ranks["stat19"] == 33 && ranks["stat28"] == 100 &&
+        Check(ranks["stat14"] == 66 && ranks["stat19"] == 33 && ranks["stat28"] == 99 &&
             page.Read(3)["item5.3"] == 33, "Changed totals or stale self exclusion");
     });
 
     public static void PercentileIsolation() => WithPostgres("percentile isolation", (database, connection) => WithDirectory(directory =>
     {
-        var store = LocalCharacterStore.ForPostgres(database);
+        // A single gameplay slot makes borrowing it for a refresh observable.
+        using var limited = new PostgresCharacterDatabase(new NpgsqlConnectionStringBuilder(connection) {
+            MaxPoolSize = 1, Timeout = 1, CommandTimeout = 3, ApplicationName = "percentile-check"
+        }.ConnectionString);
+        var store = LocalCharacterStore.ForPostgres(limited);
         store.CareerStatisticsEnabled = true;
         Create(store, "alpha", "Alpha");
         Create(store, "bravo", "Bravo");
-        store.ApplyStatistics("alpha", 1, "first", new(0, new() { [14] = 4, [89] = 1 }));
+        // Only the gameplay pool has been opened so far.
+        Sql(connection, """INSERT INTO mag.career_totals(character_id,totals) VALUES (1,'{"modes":{"0":{"14":4,"89":1}}}')""");
         store.ProgressionCatalog = Load(directory, Catalog());
         using var blocker = new NpgsqlConnection(connection);
         blocker.Open();
         using var tx = blocker.BeginTransaction();
         using (var hold = new NpgsqlCommand("LOCK TABLE mag.career_totals IN ACCESS EXCLUSIVE MODE", blocker, tx))
             hold.ExecuteNonQuery();
-        var startup = Task.Run(() => new PercentilePage(store));
-        using var page = startup.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+        using var page = new PercentilePage(store);
         Check(SpinWait.SpinUntil(() => Scalar(connection, """
             SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
-              AND wait_event_type = 'Lock' AND query LIKE '%LEFT JOIN mag.career_totals%'
+              AND application_name = 'percentile-check' AND wait_event_type = 'Lock'
             """) == 1, TimeSpan.FromSeconds(3)), "Expected one blocked refresh");
-        var ordinary = Task.Run(() => store.ReadForAccount("bravo").Count == 1 &&
-            store.ApplyRewardForAccount("bravo", 2, "xp", "fresh", "enemy_killed", 1).Result == MagNetResult.Success &&
-            store.SaveNominationsForAccount("alpha", 1, 2).Result == MagNetResult.Success);
-        Check(ordinary.Wait(TimeSpan.FromSeconds(3)) && ordinary.Result, "Stalled refresh blocked character operations");
-        // Force a real query error without waiting for the production deadline.
-        using var impatient = new PostgresCharacterDatabase(new NpgsqlConnectionStringBuilder(connection) {
-            Options = "-c lock_timeout=300ms"
-        }.ConnectionString);
-        var shortStore = LocalCharacterStore.ForPostgres(impatient);
-        shortStore.CareerStatisticsEnabled = true;
-        using var timeout = new PercentilePage(shortStore);
-        timeout.ExpectFailure("PostgresException");
+        Check(Scalar(connection, """
+            SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()
+              AND application_name = 'percentile-check' AND state = 'idle'
+            """) == 1, "Refresh consumed the only gameplay connection");
+        Check(Scalar(connection, """
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+            WHERE a.datname = current_database() AND application_name = 'percentile-check'
+              AND relation IN ('mag.characters'::regclass, 'mag.career_totals'::regclass)
+              AND mode <> 'AccessShareLock'
+            """) == 0, "Refresh requested a writer lock");
+        Check(store.ReadForAccount("bravo").Count == 1 &&
+            store.ApplyRewardForAccount("bravo", 2, "xp", "fresh", "enemy_killed", 1).Result == MagNetResult.Success,
+            "Stalled refresh blocked gameplay");
+
+        // Even an unrelated save queues behind a migration waiting for the
+        // refresh's ACCESS SHARE. Keep totals blocked until the save finishes.
+        var migration = Task.Run(() => Sql(connection, "ALTER TABLE mag.characters ADD COLUMN synthetic int"));
+        Check(SpinWait.SpinUntil(() => Scalar(connection, """
+            SELECT count(*) FROM pg_locks WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+              AND relation = 'mag.characters'::regclass AND mode = 'AccessExclusiveLock' AND NOT granted
+            """) == 1, TimeSpan.FromSeconds(2)), "ALTER did not queue behind the refresh");
+        var timer = Stopwatch.StartNew();
+        Check(store.SaveNominationsForAccount("alpha", 1, 2).Result == MagNetResult.Success &&
+            timer.Elapsed < TimeSpan.FromMilliseconds(2200), "Refresh starved a save behind ALTER");
+        migration.WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+        Console.WriteLine($"Save behind queued ALTER completed in {timer.ElapsedMilliseconds} ms");
+        page.ExpectFailure("PostgresException");
         tx.Rollback();
-        timeout.CheckFallback();
-        page.Ready(2);
-        Check(page.Read()["stat14"] == 100, "XP-only character with no totals");
-        Sql(connection, """INSERT INTO mag.career_totals(character_id,totals) VALUES (2,'{"modes":null}')""");
-        using var broken = new PercentilePage(store);
-        broken.ExpectFailure("InvalidDataException");
-        broken.CheckFallback();
-        Check(page.Read()["stat14"] == 100, "Page re-scanned other characters");
+        page.CheckFallback();
+        using var fresh = new PercentilePage(store);
+        fresh.Ready(2);
+        Check(fresh.Read()["stat14"] == 99, "XP-only character with no totals");
     }));
+
+    public static void PercentileRecovery() => WithPostgres("percentile recovery", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        foreach (string name in new[] { "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot" })
+            Create(store, name.ToLowerInvariant(), name);
+        Sql(connection, """
+            INSERT INTO mag.career_totals(character_id,totals) VALUES
+              (1,'{"modes":{"0":{"14":4,"89":1}}}'), (2,'{"modes":{"1":{"89":1}}}'),
+              (3,'{"modes":null}'), (4,'{"weapons":{"5":"bad"}}'),
+              (5,'{"modes":{"1":{"14":9223372036854775807},"2":{"14":1}}}'),
+              (6,jsonb_build_object('junk',repeat('x',524288)));
+            ALTER TABLE mag.career_totals RENAME TO samples;
+            CREATE FUNCTION mag.stall() RETURNS jsonb LANGUAGE plpgsql AS
+              'BEGIN PERFORM pg_sleep(5); RETURN NULL; END';
+            CREATE VIEW mag.career_totals AS SELECT character_id,
+              CASE WHEN character_id=2 THEN mag.stall() ELSE totals END AS totals FROM mag.samples;
+            """);
+        var clock = new RefreshClock();
+        using var page = new PercentilePage(store, clock);
+        void WaitFor(string message, int count = 1) =>
+            Check(SpinWait.SpinUntil(() => page.Logged(message) == count, TimeSpan.FromSeconds(4)), message);
+        Check(page.Read()["stat14"] == 0, "Pending refresh");
+        WaitFor("reason=pending");
+        WaitFor("reason=PostgresException fallback=0");
+        Check(page.Read()["stat14"] == 0 && page.Logged("reason=pending") == 1, "Pending masked failure");
+
+        Sql(connection, "DROP VIEW mag.career_totals; ALTER TABLE mag.samples RENAME TO career_totals");
+        clock.Advance(15);
+        WaitFor("ready characters=2");
+        WaitFor("percentiles skipped rows=4");
+        Check(page.Read()["stat14"] == 99, "Damaged peer disabled healthy rankings");
+        clock.Advance(600);
+        WaitFor("ready characters=2", 2);
+        Check(page.Logged("percentiles skipped") == 1, "Repeated skip count");
+
+        Sql(connection, "ALTER TABLE mag.career_totals RENAME TO samples");
+        clock.Advance(600);
+        WaitFor("reason=PostgresException fallback=last-good");
+        clock.Advance(15);
+        clock.Advance(30);
+        clock.Advance(60);
+        // Still serve the snapshot just before its one-hour expiry.
+        clock.Advance(120, extra: 3599 - (600 + 15 + 30 + 60 + 120));
+        Sql(connection, "ALTER TABLE mag.samples RENAME TO career_totals");
+        Check(page.Read()["stat14"] == 99 && page.Logged("fallback=last-good") == 1, "Lost last good snapshot");
+        Sql(connection, "ALTER TABLE mag.career_totals RENAME TO samples");
+        clock.Advance(120);
+        WaitFor("reason=PostgresException fallback=0", 2);
+        Sql(connection, "ALTER TABLE mag.samples RENAME TO career_totals; DELETE FROM mag.career_totals WHERE character_id>2");
+        Check(page.Read()["stat14"] == 0, "Expired snapshot");
+        clock.Advance(120);
+        WaitFor("ready characters=2", 3);
+        WaitFor("percentiles skipped rows=0");
+        Check(page.Read()["stat14"] == 99, "Did not recover");
+        clock.Advance(600);
+        WaitFor("ready characters=2", 4);
+    });
+
+    public static void PercentileCapacity() => WithPostgres("percentile capacity", (database, connection) =>
+    {
+        var store = LocalCharacterStore.ForPostgres(database);
+        store.CareerStatisticsEnabled = true;
+        Create(store, "alpha", "Alpha");
+        store.ApplyStatistics("alpha", 1, "first", new(0, new() { [14] = 4, [89] = 1 }));
+        // 90 character fields and 113 weapon triples plus accuracy.
+        Sql(connection, """
+            INSERT INTO mag.characters(id,account,name,faction,head_id,voice_id,universe_id,np_id,experience)
+              SELECT i,'user'||i,'User'||i,0,0,0,26,decode(repeat('00',36),'hex'),i FROM generate_series(2,12000) i;
+            INSERT INTO mag.career_totals(character_id,totals)
+              SELECT i, jsonb_build_object('modes',jsonb_build_object('1',
+                (SELECT jsonb_object_agg(k,1) FROM generate_series(2,92) k WHERE k NOT IN (3,32))),
+                'weapons',(SELECT jsonb_object_agg(k,'[1,2,1]'::jsonb) FROM generate_series(0,112) k))
+              FROM generate_series(2,12000) i;
+            """);
+        using var page = new PercentilePage(store);
+        page.ExpectFailure("capacity");
+        page.CheckFallback();
+    });
 
     public static void PercentileScale() => WithPostgres("percentile scale", (database, connection) =>
     {

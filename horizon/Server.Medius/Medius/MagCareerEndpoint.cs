@@ -46,15 +46,21 @@ namespace Server.Medius
         readonly CancellationTokenSource _stop = new();
         readonly LocalCharacterStore _store;
         readonly Labels _labels;
-        volatile CareerPercentiles _percentiles;
-        int _fallbackLogged;
+        readonly TimeProvider _clock;
+        readonly object _populationLock = new();
+        CareerPercentiles _percentiles;
+        long _published;
+        string _failure;
+        int _skipped;
         readonly Action<string> _log;
         readonly MagPortalTicketVerifier _verifier;
         readonly Func<StoredCharacter, byte[]> _awards;
 
         public MagCareerEndpoint(IPAddress bind, ushort port, LocalCharacterStore store, byte[] labels,
-            MagPortalTicketVerifier verifier, Action<string> log, Func<StoredCharacter, byte[]> awards = null)
+            MagPortalTicketVerifier verifier, Action<string> log, Func<StoredCharacter, byte[]> awards = null,
+            TimeProvider timeProvider = null)
         {
+            _clock = timeProvider ?? TimeProvider.System;
             _listener = new TcpListener(bind, port);
             _store = store;
             _labels = JsonSerializer.Deserialize<Labels>(labels, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
@@ -103,43 +109,72 @@ namespace Server.Medius
 
         async Task RefreshPercentiles()
         {
+            int retrySeconds = 15;
             while (!_stop.IsCancellationRequested)
             {
+                TimeSpan delay;
                 try
                 {
                     using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                     deadline.CancelAfter(TimeSpan.FromSeconds(75));
-                    var snapshot = await BuildPercentiles(deadline.Token);
-                    _percentiles = snapshot;
-                    Interlocked.Exchange(ref _fallbackLogged, 0);
+                    var (snapshot, skipped) = await BuildPercentiles(deadline.Token);
+                    lock (_populationLock)
+                    {
+                        _percentiles = snapshot;
+                        _published = _clock.GetTimestamp();
+                        _failure = null;
+                    }
+                    if (skipped != _skipped)
+                    {
+                        _skipped = skipped;
+                        _log($"MAG career percentiles skipped rows={skipped}");
+                    }
                     _log($"MAG career percentiles ready characters={snapshot.Count}");
+                    retrySeconds = 15;
+                    delay = TimeSpan.FromMinutes(10);
                 }
                 catch (Exception) when (_stop.IsCancellationRequested) { return; }
                 catch (Exception error)
                 {
-                    _percentiles = null;
-                    LogFallback(error.GetType().Name);
+                    CurrentPercentiles(error is CareerPercentiles.CapacityException ? "capacity" : error.GetType().Name);
+                    delay = TimeSpan.FromSeconds(retrySeconds);
+                    retrySeconds = Math.Min(120, retrySeconds * 2);
                 }
-                await Task.Delay(TimeSpan.FromMinutes(10), _stop.Token);
+                await Task.Delay(delay, _clock, _stop.Token);
             }
         }
 
-        async Task<CareerPercentiles> BuildPercentiles(CancellationToken cancel)
+        async Task<(CareerPercentiles Snapshot, int Skipped)> BuildPercentiles(CancellationToken cancel)
         {
             var builder = new CareerPercentiles.Builder();
-            await _store.ReadPercentilePopulationAsync(character =>
+            int skipped = await _store.ReadPercentilePopulationAsync(character =>
             {
                 var totals = Totals(character);
                 if (character.Experience > 0 || totals.GetValueOrDefault((byte)89) > 0)
                     builder.Add(character.Id, Characters(totals, _labels.Characters).Concat(Weapons(character)));
             }, cancel);
-            return builder.Build(cancel);
+            return (builder.Build(cancel), skipped);
         }
 
-        void LogFallback(string reason)
+        CareerPercentiles CurrentPercentiles(string reason = null)
         {
-            if (Interlocked.Exchange(ref _fallbackLogged, 1) == 0)
-                _log($"MAG career percentiles unavailable reason={reason} fallback=0");
+            lock (_populationLock)
+            {
+                if (_percentiles != null && _clock.GetElapsedTime(_published) >= TimeSpan.FromHours(1))
+                {
+                    _percentiles = null;
+                    reason ??= "expired";
+                }
+                // A page can report pending only before the first result.
+                if (reason == null && _percentiles == null && _failure == null) reason = "pending";
+                if (reason != null)
+                {
+                    string status = $"reason={reason} fallback={(_percentiles == null ? "0" : "last-good")}";
+                    if (status != _failure) _log($"MAG career percentiles unavailable {status}");
+                    _failure = status;
+                }
+                return _percentiles;
+            }
         }
 
         static int Display(long value) => (int)Math.Min(int.MaxValue, value);
@@ -259,8 +294,7 @@ namespace Server.Medius
                 var character = await _store.ReadCareerAsync(session.Account, id, binary, read.Token).WaitAsync(read.Token);
                 if (character is not { Deleted: false }) return null;
                 if (binary) return _awards(character) is byte[] bytes ? new Reply(bytes, Binary: true) : null;
-                var percentiles = _percentiles;
-                if (percentiles == null) LogFallback("pending");
+                var percentiles = CurrentPercentiles();
                 string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras, percentiles)
                     : Xml(id, Weapons(character), percentiles);
                 var reply = new Reply(Encoding.UTF8.GetBytes(xml));
