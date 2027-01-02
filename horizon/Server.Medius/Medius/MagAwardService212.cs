@@ -1,7 +1,6 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading;
@@ -34,7 +33,8 @@ namespace Server.Medius
             listener.Prefixes.Add($"http://127.0.0.1:{port}/stats/");
             listener.Start();
             log($"1793 awards service listening on loopback port {port}");
-            _ = Serve(listener, store, log);
+            // A slow form upload occupies one worker, never the entire listener.
+            for (int i = 0; i < 4; i++) _ = Serve(listener, store, log);
             return listener;
         }
 
@@ -43,13 +43,11 @@ namespace Server.Medius
             var query = HttpUtility.ParseQueryString(parameters);
             if (query["blobType"] != "1" || query["gameMode"] != "0" ||
                 !uint.TryParse(query["accountID"], NumberStyles.None, CultureInfo.InvariantCulture, out uint id) || id == 0) return null;
-            var character = store.ReadAll().FirstOrDefault(c => c.Id == id);
-            return character == null ? null : (character.Awards212 ?? new StoredAwards212()).Blob();
+            return store.ReadAwardBlob(id);
         }
 
         static async Task Serve(HttpListener listener, LocalCharacterStore store, Action<string> log)
         {
-            using (listener)
             while (listener.IsListening)
             {
                 HttpListenerContext context;
@@ -68,7 +66,9 @@ namespace Server.Medius
                     {
                         if (request.ContentLength64 is < 0 or > 4096) { response.StatusCode = 413; continue; }
                         var bytes = new byte[request.ContentLength64];
-                        await request.InputStream.ReadExactlyAsync(bytes, timeout.Token);
+                        // HttpListener streams may ignore cancellation during a pending read.
+                        // Bound our wait as well and abort the connection on timeout.
+                        await request.InputStream.ReadExactlyAsync(bytes, timeout.Token).AsTask().WaitAsync(timeout.Token);
                         parameters += "&" + Encoding.UTF8.GetString(bytes);
                     }
                     byte[] payload = Lookup(store, parameters);
@@ -77,7 +77,7 @@ namespace Server.Medius
                     response.ContentType = "application/octet-stream";
                     response.Headers["Cache-Control"] = "no-store";
                     response.ContentLength64 = payload.Length;
-                    await response.OutputStream.WriteAsync(payload, timeout.Token);
+                    await response.OutputStream.WriteAsync(payload, timeout.Token).AsTask().WaitAsync(timeout.Token);
                     log($"1793 awards blob served bytes={payload.Length}");
                 }
                 catch (Exception e) when (e is IOException or InvalidDataException or HttpListenerException or OperationCanceledException or UnauthorizedAccessException or ObjectDisposedException)

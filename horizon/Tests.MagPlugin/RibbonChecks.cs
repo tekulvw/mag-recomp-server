@@ -17,6 +17,7 @@ internal static partial class LeadershipProgressionChecks
         const string fields = ",\"awards\":{\"ribbons\":[2,33],\"medals\":[65],\"xp\":10,\"cash\":150,\"progress\":{\"14\":4}}";
         Check(Parse(RewardReply(final, fields), out var reply), "award result rejected");
         Check(!Parse(RewardReply("enemy_killed", fields), out _), "award on ordinary action");
+        Check(!Parse(RewardReply(final, fields + ",\"frago\":true"), out _), "award with FRAGO context");
         Check(!Parse(RewardReply(final, fields.Replace("2,33", "2,2")), out _), "duplicate ribbon");
         Check(!Parse(RewardReply(final, fields.Replace("65", "128")), out _), "invalid medal");
         Check(!Parse(RewardReply(final, fields.Replace("\"xp\":10", "\"xp\":11")), out _), "wrong XP accepted");
@@ -88,6 +89,18 @@ internal static partial class LeadershipProgressionChecks
                     await InvokeHost(host, "SettleRewardsAsync", parsed).WaitAsync(AdmissionTimeout);
                     Check((store.ReadCharacter("alpha", 1).Awards212?.Cash ?? 0) == (protocol == 1793 ? 55 : 0), "wrong stored protocol");
                 }, "v212_awards_v1").GetAwaiter().GetResult();
+                if (protocol == 1793)
+                {
+                    // New host and store, no in-memory reservation or receipt state.
+                    var restarted = AwardStore(directory, $"test-{protocol}.json");
+                    WithAdmission(restarted, async (host, bridge, session) =>
+                    {
+                        Check((await BeginJoin(host, session).WaitAsync(AdmissionTimeout)).Result == 0, "lobby restart");
+                        var career = bridge.Latest("reserve")["character"]["award_career"];
+                        Check(career["totals"]["14"].GetValue<long>() == 1 && career["medals"][0].GetValue<int>() == 6,
+                            "restart lost career counters or medal ownership");
+                    }, "v212_awards_v1").GetAwaiter().GetResult();
+                }
             }
         }
         finally { settings.MagProtocolVersion = previous; }

@@ -36,10 +36,14 @@ namespace Server.Medius
         private sealed record StoreScope(string Account, uint CharacterId = 0, string RewardId = null, string MatchKey = null,
             string Name = null, bool CreateDirectory = true, bool VoiceSanctions = false);
 
+        internal byte[] ReadAwardBlob(uint id) => _backend.ReadPublicAwards(id)?.Blob();
+
         private interface ICharacterBackend
         {
             /// <summary>Every character, deleted ones included.</summary>
             IReadOnlyList<StoredCharacter> ReadAll();
+            /// <summary>Null for a missing or deleted character, empty awards for a new character.</summary>
+            StoredAwards212 ReadPublicAwards(uint id);
             /// <summary>The account's characters in slot order, live ones first; deleted ones only when asked.</summary>
             IReadOnlyList<StoredCharacter> ReadForAccount(string account, bool includeDeleted);
             /// <summary>Opens an exclusive unit of work. Disposing it without <see cref="StoreSession.Commit"/>
@@ -87,6 +91,8 @@ namespace Server.Medius
             private readonly LocalCharacterStore _store;
             public JsonBackend(LocalCharacterStore store) => _store = store;
             public IReadOnlyList<StoredCharacter> ReadAll() => _store.ReadDocument().Characters;
+            public StoredAwards212 ReadPublicAwards(uint id) =>
+                ReadAll().SingleOrDefault(c => c.Id == id && !c.Deleted) is { } c ? c.Awards212 ?? new StoredAwards212() : null;
             public IReadOnlyList<StoredCharacter> ReadForAccount(string account, bool includeDeleted) => ReadAll()
                 .Where(c => c.Account == account && (includeDeleted || !c.Deleted)).OrderBy(c => c.Deleted).ThenBy(c => c.Slot).ThenBy(c => c.Id).ToArray();
             public StoreSession Open(StoreScope scope) => new JsonSession(_store, scope.CreateDirectory);

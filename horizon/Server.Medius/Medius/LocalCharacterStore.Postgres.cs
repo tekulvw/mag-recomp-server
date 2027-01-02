@@ -107,6 +107,26 @@ namespace Server.Medius
             }
 
             public StoreSession Open(StoreScope scope) => new PostgresSession(this, scope);
+
+            // A public card needs one balance, without loading the character's loadouts or career sheets.
+            public StoredAwards212 ReadPublicAwards(uint id)
+            {
+                try
+                {
+                    using var connection = Database.OpenConnection();
+                    using var command = new NpgsqlCommand(
+                        "SELECT awards_212 FROM mag.characters WHERE id = @id AND deleted_at IS NULL", connection);
+                    command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id));
+                    return command.ExecuteScalar() switch
+                    {
+                        null => null,
+                        DBNull => new StoredAwards212(),
+                        string json => JsonSerializer.Deserialize<StoredAwards212>(json, JsonOptions),
+                        _ => throw new InvalidDataException("Invalid 1793 character awards.")
+                    };
+                }
+                catch (Exception e) { throw Database.Translate(e); }
+            }
         }
 
         private void PrepareLoaded(StoredCharacter character)
@@ -313,27 +333,35 @@ namespace Server.Medius
         {
             var list = new List<StoredCharacter>();
             using var r = command.ExecuteReader();
+            int Col(string name) => r.GetOrdinal(name);
+            byte? Small(string name) => r.IsDBNull(Col(name)) ? null : checked((byte)r.GetInt16(Col(name)));
+            uint? Points(string name) => r.IsDBNull(Col(name)) ? null : checked((uint)r.GetInt64(Col(name)));
+            uint[] Mask(string name) => r.IsDBNull(Col(name)) ? null :
+                r.GetFieldValue<long[]>(Col(name)).Select(v => checked((uint)v)).ToArray();
             while (r.Read())
             {
-                byte? Small(int i) => r.IsDBNull(i) ? null : checked((byte)r.GetInt16(i));
-                uint[] Mask(int i) => r.IsDBNull(i) ? null : r.GetFieldValue<long[]>(i).Select(v => checked((uint)v)).ToArray();
                 list.Add(new StoredCharacter
                 {
-                    Id = checked((uint)r.GetInt64(0)), Account = r.GetString(1), Name = r.GetString(2),
-                    Faction = Small(3).Value, HeadId = Small(4).Value, VoiceId = Small(5).Value, Flags = Small(6).Value,
-                    UniverseId = checked((uint)r.GetInt64(7)), NpId = r.GetFieldValue<byte[]>(8),
-                    Experience = r.IsDBNull(9) ? null : r.GetInt32(9), Level = Small(10), SkillPoints = Small(11),
-                    OwnedSkills = Mask(12), UnlockedItems = Mask(13), LastUsedLoadout = Small(14).Value,
-                    LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(15)), Slot = Small(21).Value,
-                    DeletedAt = r.IsDBNull(22) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(22), DateTimeKind.Utc)).ToUnixTimeSeconds(),
-                    OriginalName = r.IsDBNull(23) ? null : r.GetString(23),
-                    Awards212 = r.IsDBNull(r.GetOrdinal("awards_212")) ? null :
-                        JsonSerializer.Deserialize<StoredAwards212>(r.GetString(r.GetOrdinal("awards_212")), JsonOptions),
-                    RespecCount = Small(24), RespecPoints = r.IsDBNull(25) ? null : checked((uint)r.GetInt64(25)),
-                    Leadership = r.IsDBNull(16) ? null : new StoredLeadershipRecord
+                    Id = checked((uint)r.GetInt64(Col("id"))), Account = r.GetString(Col("account")), Name = r.GetString(Col("name")),
+                    Faction = Small("faction").Value, HeadId = Small("head_id").Value, VoiceId = Small("voice_id").Value,
+                    Flags = Small("flags").Value, UniverseId = checked((uint)r.GetInt64(Col("universe_id"))),
+                    NpId = r.GetFieldValue<byte[]>(Col("np_id")),
+                    Experience = r.IsDBNull(Col("experience")) ? null : r.GetInt32(Col("experience")),
+                    Level = Small("level"), SkillPoints = Small("skill_points"),
+                    OwnedSkills = Mask("owned_skills"), UnlockedItems = Mask("unlocked_items"),
+                    LastUsedLoadout = Small("last_used_loadout").Value,
+                    LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(Col("loadout_layout_revision"))), Slot = Small("slot").Value,
+                    DeletedAt = r.IsDBNull(Col("deleted_at")) ? null :
+                        new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(Col("deleted_at")), DateTimeKind.Utc)).ToUnixTimeSeconds(),
+                    OriginalName = r.IsDBNull(Col("original_name")) ? null : r.GetString(Col("original_name")),
+                    Awards212 = r.IsDBNull(Col("awards_212")) ? null :
+                        JsonSerializer.Deserialize<StoredAwards212>(r.GetString(Col("awards_212")), JsonOptions),
+                    RespecCount = Small("respec_count"), RespecPoints = Points("respec_points"),
+                    Leadership = r.IsDBNull(Col("leadership_level")) ? null : new StoredLeadershipRecord
                     {
-                        LeadershipLevel = Small(16).Value, Nominations = Small(17).Value, MatchesSinceLastCommand = Small(18).Value,
-                        LeadershipPoints = r.IsDBNull(19) ? null : checked((uint)r.GetInt64(19)), LeadershipLevelFloor = Small(20)
+                        LeadershipLevel = Small("leadership_level").Value, Nominations = Small("nominations").Value,
+                        MatchesSinceLastCommand = Small("matches_since_last_command").Value,
+                        LeadershipPoints = Points("leadership_points"), LeadershipLevelFloor = Small("leadership_level_floor")
                     }
                 });
             }
@@ -844,9 +872,9 @@ namespace Server.Medius
             var result = new SortedDictionary<string, JsonObject>(StringComparer.Ordinal);
             foreach (var character in document.Characters)
             {
-                var node = JsonSerializer.SerializeToNode(character, JsonOptions).AsObject();
-                node["experience"] ??= 0;
-                node["level"] ??= 1;
+                // Insert omitted defaults in declaration order before hashing.
+                // Appending them after the other fields changes a JSON export's digest.
+                var node = JsonSerializer.SerializeToNode(character.WithProgressionDefaults(), JsonOptions).AsObject();
                 // A live slot-0 character keeps the key it had when accounts had one character, so a
                 // store's digest does not change with the slot migration.
                 result["character " + character.Account + (character.Slot == 0 && !character.Deleted ? "" :

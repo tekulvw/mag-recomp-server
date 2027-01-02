@@ -186,9 +186,23 @@ namespace Server.Medius
             var applied = new Dictionary<int, (string, string)>();
             using var exists = new NpgsqlCommand("SELECT to_regclass('mag.schema_migrations') IS NOT NULL", connection);
             if (!(bool)exists.ExecuteScalar()) return applied;
-            using var command = new NpgsqlCommand("SELECT version, name, sha256 FROM mag.schema_migrations ORDER BY version", connection);
+            // Shipped schema-four builds read only the original ledger. Other builds
+            // may have installed independent additive columns that we do not use.
+            using var extra = new NpgsqlCommand("SELECT to_regclass('mag.additive_migrations') IS NOT NULL", connection);
+            string union = (bool)extra.ExecuteScalar() ? " UNION ALL SELECT version, name, sha256, true FROM mag.additive_migrations" : "";
+            using var command = new NpgsqlCommand("SELECT version, name, sha256, false FROM mag.schema_migrations" + union + " ORDER BY version", connection);
             using var reader = command.ExecuteReader();
-            while (reader.Read()) applied[reader.GetInt32(0)] = (reader.GetString(1), reader.GetString(2));
+            while (reader.Read())
+            {
+                int version = reader.GetInt32(0);
+                if (reader.GetBoolean(3))
+                {
+                    if (version < 5) throw new InvalidDataException("Invalid additive migration version.");
+                    if (!KnownMigrations.Any(m => m.Version == version)) continue;
+                }
+                if (!applied.TryAdd(version, (reader.GetString(1), reader.GetString(2))))
+                    throw new InvalidDataException("Duplicate character database migration.");
+            }
             return applied;
         }
 
@@ -223,19 +237,27 @@ namespace Server.Medius
                 {
                     using (var setup = new NpgsqlCommand(
                         "CREATE SCHEMA IF NOT EXISTS mag; CREATE TABLE IF NOT EXISTS mag.schema_migrations (" +
-                        "version integer PRIMARY KEY, name text NOT NULL, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now())",
+                        "version integer PRIMARY KEY, name text NOT NULL, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now()); " +
+                        "CREATE TABLE IF NOT EXISTS mag.additive_migrations (LIKE mag.schema_migrations INCLUDING ALL)",
                         connection))
                         setup.ExecuteNonQuery();
                     var applied = ReadApplied(connection);
                     CheckApplied(applied);
+                    // Repair an already applied pre-review 0006 without rerunning its SQL.
+                    // Only move entries after this build checked their hashes.
+                    using (var relocate = new NpgsqlCommand(
+                        "WITH moved AS (DELETE FROM mag.schema_migrations WHERE version >= 5 RETURNING *) " +
+                        "INSERT INTO mag.additive_migrations SELECT * FROM moved", connection))
+                        relocate.ExecuteNonQuery();
                     int count = 0;
                     foreach (var migration in KnownMigrations.Where(m => !applied.ContainsKey(m.Version) && (upTo == null || m.Version <= upTo)))
                     {
                         using var transaction = connection.BeginTransaction();
                         using (var apply = new NpgsqlCommand(migration.Sql, connection, transaction) { CommandTimeout = MaintenanceCommandTimeoutSeconds })
                             apply.ExecuteNonQuery();
+                        string ledger = migration.Version >= 5 ? "additive_migrations" : "schema_migrations";
                         using (var record = new NpgsqlCommand(
-                            "INSERT INTO mag.schema_migrations (version, name, sha256) VALUES (@version, @name, @sha)", connection, transaction))
+                            $"INSERT INTO mag.{ledger} (version, name, sha256) VALUES (@version, @name, @sha)", connection, transaction))
                         {
                             record.Parameters.AddWithValue("version", migration.Version);
                             record.Parameters.AddWithValue("name", migration.Name);

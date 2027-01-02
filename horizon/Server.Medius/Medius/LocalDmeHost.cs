@@ -22,9 +22,10 @@ namespace Server.Medius
     {
         sealed class Reservation
         {
-            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled; public bool Awards212Enabled;
+            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
+            public bool Awards212Enabled;
             // This human's DME UDP port, held until its transport has stopped.
             public MagDmePortBudget.Lease PortLease;
             // When the worker acknowledged this reservation's release, or the host gave up on it.
@@ -112,9 +113,10 @@ namespace Server.Medius
         static readonly TimeSpan EventRetryDelay = TimeSpan.FromMilliseconds(250);
         // What an admission sends depends on these. Replaced as a whole under _gate when another worker
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
+        bool _supportsAwards212;
         AdmissionCapabilities _admissionCapabilities;
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
-            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards, bool Awards212);
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -331,12 +333,14 @@ namespace Server.Medius
         void ReadWorkerCapabilities(GameplayBridgeResponse hello)
         {
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
-            if (Lists("v212_awards_v1") && Program.Settings.MagProtocolVersion == 1793 &&
+            bool awards212 = Lists("v212_awards_v1");
+            if (awards212 && Program.Settings.MagProtocolVersion == 1793 &&
                 _store.ProgressionCatalog?.SupportsAwards212 != true)
                 throw new InvalidDataException("1793 awards require MAG_PROGRESSION_CATALOG with retail RibbonEarned and MedalEarned rates.");
+            _supportsAwards212 = awards212;
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
-                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("v212_awards_v1"));
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -531,6 +535,7 @@ namespace Server.Medius
                 {
                     DmeWorld admissionWorld;
                     AdmissionCapabilities capabilities;
+                    bool awards212;
                     lock (_gate)
                     {
                         if (ownerCurrent != null && !ownerCurrent()) return failure;
@@ -555,6 +560,7 @@ namespace Server.Medius
                         }
                         admissionWorld = AdmissionWorld;
                         capabilities = _admissionCapabilities;
+                        awards212 = _supportsAwards212;
                     }
                     StoredCharacter character;
                     try { character = _store.ReadForAccount(session.AuthenticatedAccount).SingleOrDefault(c => c.Id == session.CharacterId); }
@@ -568,7 +574,7 @@ namespace Server.Medius
                     var allocation = await admissionWorld.OnJoinGameRequest(new MediusServerJoinGameRequest { ConnectInfo = new NetConnectionInfo { SessionKey = session.SessionKey } });
                     if (allocation.Confirmation != MGCL_ERROR_CODE.MGCL_SUCCESS || !admissionWorld.Clients.TryGetValue(allocation.DmeClientIndex, out client)) return failure;
                     client.ApplicationId = _applicationId;
-                    var prepared = PrepareReservation(session, ownerCurrent == null ? null : request, notify, character, record, admissionLoadouts, client, capabilities);
+                    var prepared = PrepareReservation(session, ownerCurrent == null ? null : request, notify, character, record, admissionLoadouts, client, capabilities, awards212);
                     reservation = prepared.Owner;
                     var admissionCharacter = prepared.Character;
                     var reserve = new { v = 2, request_id = Id(), op = "reserve", reservation_id = reservation.Id,
@@ -717,7 +723,7 @@ namespace Server.Medius
         (Reservation Owner, Dictionary<string, object> Character) PrepareReservation(
             MagMlsSession session, MagJoinGameRequest request, Action<MagCharacterRecord> notify,
             StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client,
-            AdmissionCapabilities capabilities)
+            AdmissionCapabilities capabilities, bool awards212)
         {
         var progressionCatalog = _store.ProgressionCatalog;
         bool assistRewardsEnabled = capabilities.AssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
@@ -733,7 +739,7 @@ namespace Server.Medius
             ExtendedObjectiveRewardsEnabled = capabilities.ExtendedObjectiveRewards && _applicationId == 20231 &&
                 progressionCatalog?.ExtendedObjectiveRewardsEnabled == true,
             RepairRewardsEnabled = capabilities.RepairRewards && _applicationId == 20231 && progressionCatalog?.RepairRewardsEnabled == true,
-            Awards212Enabled = capabilities.Awards212 && session.WireProtocolVersion == 1793 && _applicationId == 20231 && progressionCatalog != null,
+            Awards212Enabled = awards212 && session.WireProtocolVersion == 1793 && _applicationId == 20231 && progressionCatalog != null,
             AssistRewardsEnabled = assistRewardsEnabled,
             AssistFragoBonusEnabled = assistRewardsEnabled && capabilities.FragoKillBonus && progressionCatalog?.FragoBonusEnabled == true
         };
@@ -748,6 +754,8 @@ namespace Server.Medius
             ["universe_id"] = record.UniverseId, ["loadouts"] = admissionLoadouts
         };
         // Older workers reject unknown character fields even when their value is false.
+        if (reservation.Awards212Enabled)
+            admissionCharacter["award_career"] = StoredAwards212.Admission(character);
         if (capabilities.FragoKillBonus)
             admissionCharacter["frago_bonus_enabled"] = _applicationId == 20231 && progressionCatalog?.FragoBonusEnabled == true;
         if (capabilities.FragoActionBonus)
@@ -758,8 +766,6 @@ namespace Server.Medius
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
         if (capabilities.RepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
-        if (reservation.Awards212Enabled)
-            admissionCharacter["award_career"] = StoredAwards212.Admission(character);
         if (capabilities.AssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);
@@ -1340,11 +1346,11 @@ namespace Server.Medius
                         var ack = await _bridge.RequestProgressionAsync(request);
                         bool ackRouted;
                         lock (_gate) { ackRouted = Route(ack); if (!ackRouted) failed = true; else pending = ack.Rewards.Count > 0; }
+                        if (reward.Awards is { } earned)
+                            Logger.Info($"1793 awards committed player={owner.Client.DmeId} ribbons=[{string.Join(",", earned.Ribbons)}] medals=[{string.Join(",", earned.Medals)}] xp={earned.Xp} cash={earned.Cash} duplicate={result.Duplicate}");
                         settled.Add(reward.RewardId);
                         moved = ackRouted && ack.Rewards.All(next => !settled.Contains(next.RewardId));
                         if (ackRouted) await ObserveLoadoutSelectionsAsync(ack);
-                        if (reward.Awards is { } earned)
-                            Logger.Info($"1793 awards committed player={owner.Client.DmeId} ribbons=[{string.Join(",", earned.Ribbons)}] medals=[{string.Join(",", earned.Medals)}] xp={earned.Xp} cash={earned.Cash} duplicate={result.Duplicate}");
                         Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
                     }
                     // The database works, but it can't read or change this character.

@@ -136,6 +136,7 @@ namespace Server.Medius
             ulong epoch = 0;
             Server.Dme.Models.World admissionWorld;
             AdmissionCapabilities capabilities;
+            bool awards212;
             bool Current() => tickets.All(ticket => _humanQueue.IsCurrent(ticket) && ticket.Value.Alive);
             await _admission.WaitAsync();
             try
@@ -171,6 +172,7 @@ namespace Server.Medius
                     epoch = selectedEpoch;
                     admissionWorld = AdmissionWorld;
                     capabilities = _admissionCapabilities;
+                    awards212 = _supportsAwards212;
                     world = (uint)admissionWorld.WorldId;
                 }
                 await _rewardSettlement.WaitAsync();
@@ -195,7 +197,7 @@ namespace Server.Medius
                         if (admissionWorld.Manager.GetClientByAccessToken(client.Token) != client ||
                             admissionWorld.Manager.GetClientBySessionKey(client.SessionKey) != client) return false;
                         client.ApplicationId = _applicationId;
-                        var prepared = PrepareReservation(session, party.Ticket.Value.Request, member.Notify, character, record, loadouts, client, capabilities);
+                        var prepared = PrepareReservation(session, party.Ticket.Value.Request, member.Notify, character, record, loadouts, client, capabilities, awards212);
                         prepared.Owner.PortLease = leases[stagedClients.Count - 1];
                         // The native queue request belongs to the leader. Every
                         // member still has its own authenticated DME reservation.

@@ -16,7 +16,7 @@ namespace Server.Medius
         [JsonRequired] public int[] Medals { get; init; }
         [JsonRequired] public int Xp { get; init; }
         [JsonRequired] public uint Cash { get; init; }
-        [JsonRequired] public Dictionary<byte, int> Progress { get; init; }
+        [JsonRequired] public SortedDictionary<byte, int> Progress { get; init; }
 
         static bool Slots(int[] ids) => ids != null && ids.Length <= 128 &&
             ids.All(i => i is >= 0 and < 128) && ids.Distinct().Count() == ids.Length;
@@ -42,10 +42,10 @@ namespace Server.Medius
     [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
     public sealed class StoredAwards212
     {
-        public Dictionary<int, int> Ribbons { get; init; } = new();
+        public SortedDictionary<int, int> Ribbons { get; init; } = new();
         public SortedSet<int> Medals { get; init; } = new();
         public uint Cash { get; set; }
-        public Dictionary<byte, long> Progress { get; init; } = new();
+        public SortedDictionary<byte, long> Progress { get; init; } = new();
 
         internal void Validate()
         {
@@ -60,8 +60,8 @@ namespace Server.Medius
         internal static object Admission(StoredCharacter character)
         {
             var saved = character.Awards212 ?? new StoredAwards212();
-            var totals = new Dictionary<byte, long>(saved.Progress);
-            if (typeof(StoredCharacter).GetProperty("CareerStatistics")?.GetValue(character) is Dictionary<byte, long> career)
+            var totals = new SortedDictionary<byte, long>(saved.Progress);
+            if (typeof(StoredCharacter).GetProperty("CareerStatistics")?.GetValue(character) is IReadOnlyDictionary<byte, long> career)
                 foreach (var (stat, value) in career)
                     totals[stat] = Math.Max(value, totals.GetValueOrDefault(stat));
             return new { totals, medals = saved.Medals };

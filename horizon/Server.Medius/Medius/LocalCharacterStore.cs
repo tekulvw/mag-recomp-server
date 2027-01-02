@@ -53,6 +53,13 @@ namespace Server.Medius
         public uint UniverseId { get; set; }
         [JsonRequired]
         public byte[] NpId { get; set; }
+        internal StoredCharacter WithProgressionDefaults()
+        {
+            var copy = (StoredCharacter)MemberwiseClone();
+            copy.Experience ??= 0;
+            copy.Level ??= 1;
+            return copy;
+        }
         // Null preserves legacy files and the existing native default-import path until the first save.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public StoredLoadout[] Loadouts { get; set; }
@@ -364,7 +371,7 @@ namespace Server.Medius
         /// <summary>The 2.12 "everything owned" switch: the Armory grants already include every depot item, so a
         /// 1793 Supply Depot purchase succeeds without changing the character.</summary>
         public bool EverythingOwned212 { get; set; }
-        /// <summary>The cash every 2.12 record shows under <see cref="EverythingOwned212"/>, so no price is greyed out.</summary>
+        /// <summary>The base cash every 2.12 record shows under <see cref="EverythingOwned212"/>, so no price is greyed out.</summary>
         public const uint EverythingOwnedCash212 = 10_000_000;
         // Local receipt bound: reject new awards when full. Active open matches keep every receipt; only
         // finalized and abandoned matches are compacted (see IsCompactable and CompactRewardLedger).
@@ -446,7 +453,9 @@ namespace Server.Medius
             character.RecordRespecPointsFloor = RespecPointsFloor;
             character.RecordRespecFeeCap = RespecFeeCap;
             character.Awards212?.Validate();
-            character.RecordEconomyCash212 = EverythingOwned212 ? EverythingOwnedCash212 : character.Awards212?.Cash;
+            character.RecordEconomyCash212 = EverythingOwned212
+                ? EverythingOwnedCash212 + Math.Min(uint.MaxValue - EverythingOwnedCash212, character.Awards212?.Cash ?? 0)
+                : character.Awards212?.Cash;
             character.RecordSkillCatalog = SkillCatalog;
             character.RecordProgressionCatalog = ProgressionCatalog;
             if (ProgressionCatalog != null && (character.Level ?? 1) != ProgressionCatalog.LevelForExperience(character.Experience ?? 0))

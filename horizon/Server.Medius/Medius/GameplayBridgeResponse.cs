@@ -25,9 +25,9 @@ namespace Server.Medius {
   public uint CharacterId {get;}
   public string Kind {get;}
   public uint Units {get;}
+  public GameplayAwards212 Awards {get;init;}
   public GameplayLeadershipResult Leadership {get;}
   public bool? Frago {get;}
-  public GameplayAwards212 Awards {get;init;}
   internal GameplayReward(string id,string reservation,string match,uint world,ushort player,string account,uint character,string kind,uint units,GameplayLeadershipResult leadership,bool? frago) {
    RewardId=id;ReservationId=reservation;MatchId=match;WorldId=world;PlayerId=player;AccountId=account;CharacterId=character;Kind=kind;Units=units;
    Leadership=leadership;Frago=frago;
@@ -231,10 +231,13 @@ namespace Server.Medius {
        !reward.GetProperty("units").TryGetUInt32(out var units)|| (units>int.MaxValue||!MagProgressionCatalog.ValidKindUnits(kind,(int)units))) return false;
       GameplayLeadershipResult leadership=null;
       if(hasLeadership&&(!MagProgressionCatalog.IsFinalRewardKind(kind)||!TryParseLeadership(leadershipContext,out leadership)))return false;
+      if(hasAwards) {
+       if(hasFrago||!MagProgressionCatalog.IsFinalRewardKind(kind)||GameplayAwards212.Parse(awardContext) is not {} awards)return false;
+       parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,null){Awards=awards});
+       continue;
+      }
       if(hasFrago&&(fragoContext.ValueKind!=JsonValueKind.True||!MagProgressionCatalog.ValidFragoContext(kind,(int)units,true)))return false;
-      var awards=hasAwards?GameplayAwards212.Parse(awardContext):null;
-      if(hasAwards&&(!MagProgressionCatalog.IsFinalRewardKind(kind)||awards==null))return false;
-      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null){Awards=awards});
+      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null));
      }
     }
     var parsedCapabilities=new List<string>();var capabilityNames=new HashSet<string>(StringComparer.Ordinal);
