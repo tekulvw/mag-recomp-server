@@ -422,7 +422,7 @@ pub(crate) fn owns(actor: &crate::Active, catalog: &Catalog) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::retail_build::{V1, V212};
     use serde_json::json;
@@ -533,10 +533,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rocket_damage_pins_follow_the_build() {
-        let ammo = |character: f64, vehicle: f64| {
-            json!({"propulsion_strategy":"kWepPropulsionStrategyRocketGuided",
+    pub(crate) fn ammo(character: f64, vehicle: f64) -> Value {
+        json!({"propulsion_strategy":"kWepPropulsionStrategyRocketGuided",
                 "collisionType":"kWepProjCollisionShapeCapsule",
                 "detonation_strategy":"kWepDetonationStrategyImpact",
                 "explosion_strategy":"kWepExplosionStrategyDebris","detonation_timer":0.0,
@@ -548,46 +546,10 @@ mod tests {
                 "half_damage_radius":2.0,"full_damage_radius":5.0,"MaterialPenetration":1.7,
                 "damage":{"character":character,"vehicle":vehicle,"objective":vehicle,
                     "vehicleAPierce":0.0,"vehicleARedux":0.0}})
-        };
-        let variant = |character: f32, vehicle: f32| Variant {
-            faction: 0,
-            item_id: 1089,
-            stock_sight_item_id: 1091,
-            ammo_token: 1,
-            weapon: infantry_rockets::Weapon {
-                magazine_size: 1,
-                initial_magazine_count: 3,
-                refire_seconds: 0.9,
-                reload_seconds: 4.3,
-            },
-            flight: Flight {
-                radius_m: 0.05,
-                capsule_spine_local_xyz: [0., 0., 0.05],
-                speed_mps: 60.,
-                armed_time_seconds: 0.1,
-                auto_explode_distance_m: 150.,
-                lifetime_seconds: 10.,
-                age_grace_seconds: 2.,
-            },
-            blast: Blast {
-                half_radius_m: 2.,
-                outer_radius_m: 5.,
-                material_penetration: 1.7,
-                character_hp: character,
-                vehicle_hp: vehicle,
-            },
-            steering: Steering {
-                guided_decision_min_seconds: 0.01,
-                guided_decision_max_seconds: 0.1,
-                guided_max_direction_change: 0.07,
-                dumb_decision_min_seconds: 0.01,
-                dumb_decision_max_seconds: 0.01,
-                dumb_direction_change_min: 0.005,
-                dumb_direction_change_max: 0.005,
-                dumb_cruise_range_m: 2.,
-                dumb_max_range_m: 150.,
-            },
-        };
+    }
+
+    #[test]
+    fn rocket_damage_pins_follow_the_build() {
         assert!(variant(175., 1200.).matches(&ammo(175., 1200.), false));
         assert!(!variant(175., 1200.).matches(&ammo(175., 1200.), true));
         assert!(variant(200., 1300.).matches(&ammo(200., 1300.), true));

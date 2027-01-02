@@ -548,10 +548,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn underbarrel_catalog_admits_ordered_upgrade_pairs_with_current_source() {
-        use sha2::{Digest, Sha256};
-
+    pub(crate) fn rifle_documents() -> (Value, Value, Vec<Value>) {
         let fixture = synthetic_catalog();
         let ammo = &fixture.ammo;
         let mut authored = serde_json::to_value(ammo.authored).unwrap();
@@ -615,6 +612,24 @@ pub(crate) mod tests {
             items["definitions"]["weapons"][host]["parameters"]["attachment_list"]["alternate"] =
                 json!({"WeaponAttachment":{"name":other}});
         }
+        let combat = json!({"schema_version":2,"application_id":APPLICATION,"status":"synthetic",
+            "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
+                "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
+            "provenance":{"original_retail_elf_sha256":ELF,"source_archive_sha256":ARCHIVE,
+                "catalog_sha256":null,"binding_report_sha256":"a".repeat(64),"bootstrap_sha256":"a".repeat(64)},
+            "bullets":bullets,"armor":{},"grenades":{},"healing":{},"unsupported":{},"limitations":[],
+            "body":(0..16).map(|location| json!({"location":location,"armor_area":0,"multiplier":1,
+                "incapacitated_multiplier":1,"source":{}})).collect::<Vec<_>>()});
+        (items, combat, variants)
+    }
+
+    #[test]
+    fn underbarrel_catalog_admits_ordered_upgrade_pairs_with_current_source() {
+        use sha2::{Digest, Sha256};
+
+        let fixture = synthetic_catalog();
+        let ammo = &fixture.ammo;
+        let (mut items, mut combat, variants) = rifle_documents();
         let item_bytes = serde_json::to_vec(&items).unwrap();
         let source = format!("{:x}", Sha256::digest(&item_bytes));
         let marker = "a".repeat(64);
@@ -632,14 +647,7 @@ pub(crate) mod tests {
         .unwrap();
         let read_items =
             || ItemCatalog::load_for_application(&path, &rules_path, APPLICATION).unwrap();
-        let mut combat = json!({"schema_version":2,"application_id":APPLICATION,"status":"synthetic",
-            "authority":{"bullet_damage":true,"armor_reduction":true,"body_damage":true,
-                "grenade_damage":false,"grenade_physics":false,"healing_schedule":false,"ammo_tokens":false},
-            "provenance":{"original_retail_elf_sha256":ELF,"source_archive_sha256":ARCHIVE,
-                "catalog_sha256":source,"binding_report_sha256":marker,"bootstrap_sha256":marker},
-            "bullets":bullets,"armor":{},"grenades":{},"healing":{},"unsupported":{},"limitations":[],
-            "body":(0..16).map(|location| json!({"location":location,"armor_area":0,"multiplier":1,
-                "incapacitated_multiplier":1,"source":{}})).collect::<Vec<_>>()});
+        combat["provenance"]["catalog_sha256"] = json!(source);
         let bind_items = |combat: &Value| {
             read_items().with_retail_combat(
                 crate::retail_combat::RetailCombatCatalog::from_json(&combat.to_string()).unwrap(),

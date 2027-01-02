@@ -2905,3 +2905,6 @@ fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut crate::Active {
         .find(|a| a.reservation.player == player)
         .unwrap()
 }
+
+#[path = "launcher_profile_tests.rs"]
+mod launcher_profiles;
