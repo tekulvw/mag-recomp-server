@@ -493,6 +493,7 @@ impl<W: Write> Engine<W> {
         let generation = living_generation(actor).ok_or("static_resupply_character_ineligible")?;
         if provider.percent_refresh_rate == 0.0
             && equipped_grenades(actor, self).iter().all(Option::is_none)
+            && self.mine_supply_items(actor).is_empty()
             && !self
                 .infantry_rockets
                 .as_deref()
@@ -559,6 +560,8 @@ impl<W: Write> Engine<W> {
             }
             let generation = living_generation(actor);
             let frags = equipped_grenades(actor, self);
+            let mines = self.mine_supply_items(actor);
+            let mut refill_mines = None;
             let launcher = self
                 .infantry_rockets
                 .as_deref()
@@ -589,6 +592,7 @@ impl<W: Write> Engine<W> {
                 };
                 if provider.percent_refresh_rate == 0.0
                     && frags.iter().all(Option::is_none)
+                    && mines.is_empty()
                     && launcher.is_none()
                     && underbarrel.is_none()
                     && guided.is_none()
@@ -601,6 +605,9 @@ impl<W: Write> Engine<W> {
                 if elapsed < session.interval || now <= session.updated {
                     sessions.push(*session);
                     continue;
+                }
+                if !mines.is_empty() {
+                    refill_mines = Some(session.generation);
                 }
                 let mut next = *session;
                 next.elapsed = elapsed - session.interval;
@@ -644,14 +651,18 @@ impl<W: Write> Engine<W> {
                         launcher_state,
                     )?;
                 }
-                audit.push(json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"pulse",
+                let mut pulse = json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"pulse",
                     "world":actor.reservation.world,"round":session.round,"generation":session.generation,
                     "item":frags[0].map(|(item, _)| item),"before":remaining[0],"after":after[0],
                     "gear5_item":frags[1].map(|(item, _)| item),"gear5_before":remaining[1],"gear5_after":after[1],
                     "interval_seconds":next.interval,
                     "health_before":before.health_quarter_points,
                     "health_after":heal.map(|model| model.health_quarter_points),
-                    "launcher_refilled":launcher_state.is_some()}));
+                    "launcher_refilled":launcher_state.is_some()});
+                if !mines.is_empty() {
+                    pulse["mine_items"] = json!(mines);
+                }
+                audit.push(pulse);
                 remaining = after;
                 sessions.push(next);
                 changed = true;
@@ -675,6 +686,7 @@ impl<W: Write> Engine<W> {
                     remaining,
                     health_update.zip(generation),
                     launcher_state,
+                    refill_mines.map(|g| (actor.allocation_sequence, g, mines)),
                 ));
             }
         }
@@ -699,7 +711,12 @@ impl<W: Write> Engine<W> {
                 .map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>()}),
             wall,
         )?;
-        for (reservation, sessions, remaining, health, launcher_state) in planned {
+        for (reservation, sessions, remaining, health, launcher_state, refill) in planned {
+            if let (Some(state), Some((allocation, generation, items))) =
+                (&mut self.deployables, refill)
+            {
+                state.refill(allocation, generation, &items);
+            }
             if let Some(actor) = self
                 .active
                 .as_mut()

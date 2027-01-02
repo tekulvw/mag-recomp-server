@@ -341,6 +341,7 @@ impl<W: Write> Engine<W> {
             end_announced: false,
             results_announced: false,
             postgame_announced: false,
+            spawn_inventory_index: None,
             current_inventory_handle: None,
             spawned_loadout: None,
             selected_loadout: None,

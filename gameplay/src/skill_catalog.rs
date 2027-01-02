@@ -26,15 +26,17 @@ pub struct SkillCatalog {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedModifiers {
-    values: [f32; 41],
+    values: [f32; MODIFIER_TYPES.len()],
 }
 impl Default for OwnedModifiers {
     fn default() -> Self {
-        Self { values: [0.0; 41] }
+        Self {
+            values: [0.0; MODIFIER_TYPES.len()],
+        }
     }
 }
 // Recovered native enum names, not authored modifier amounts.
-const MODIFIER_TYPES: [&str; 41] = [
+const MODIFIER_TYPES: &[&str] = &[
     "kCharModNone",
     "kCharModHealth",
     "kCharModSprintTime",
@@ -76,6 +78,8 @@ const MODIFIER_TYPES: [&str; 41] = [
     "kCharModSniperRifleBarrelWander",
     "kCharModCloseQuartersReloadTime",
     "kCharModCloseQuartersKnock",
+    "kCharModBypassMinesWhileProne",
+    "kCharModVehicleMineResistance",
 ];
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)

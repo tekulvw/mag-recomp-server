@@ -863,27 +863,56 @@ fn refused_projectile_slot<W: Write>(
     ctx: &PlanningContext<'_, W>,
     request: &protocol::FireGrenade,
 ) -> Option<u8> {
-    let active = ctx.active;
-    let player = active.reservation.player;
-    if !ctx.accepted_client_route
-        || active.initial_objects.is_none()
-        || request.shooter_id != 0x0380_0000 | u32::from(player)
-        || request.shooter_client_index != player
-    {
+    if !ctx.accepted_client_route {
         return None;
     }
-    let slot = u8::try_from(request.projectile_index)
-        .ok()
-        .filter(|slot| *slot < projectile::projectile_slot_count(ctx.engine.wire_profile))?;
-    let held = active
-        .projectiles
-        .get(slot)
-        .is_some_and(|flight| !flight.completed)
-        || active.projectile_replicas.holds(slot)
-        || active.hospital_rocket_flights.occupies(slot)
-        || active.infantry_rocket_state.occupies(slot)
-        || ctx.engine.projectile_cleanup_pending(active, slot);
-    (!held).then_some(slot)
+    ctx.engine.free_owner_projectile_slot(ctx.active, request)
+}
+
+impl<W: Write> Engine<W> {
+    /// The authenticated client route has already been checked by the caller.
+    pub(crate) fn free_owner_projectile_slot(
+        &self,
+        active: &Active,
+        request: &protocol::FireGrenade,
+    ) -> Option<u8> {
+        let player = active.reservation.player;
+        if active.initial_objects.is_none()
+            || request.shooter_id != 0x0380_0000 | u32::from(player)
+            || request.shooter_client_index != player
+        {
+            return None;
+        }
+        let slot = u8::try_from(request.projectile_index)
+            .ok()
+            .filter(|slot| *slot < projectile::projectile_slot_count(self.wire_profile))?;
+        (self.projectile_slot_holder(active, slot) == projectile::SlotHolder::None).then_some(slot)
+    }
+
+    pub(crate) fn projectile_slot_holder(
+        &self,
+        active: &Active,
+        slot: u8,
+    ) -> projectile::SlotHolder {
+        use projectile::SlotHolder;
+        if active
+            .projectiles
+            .get(slot)
+            .is_some_and(|flight| !flight.completed)
+        {
+            SlotHolder::Flight
+        } else if active.projectile_replicas.holds(slot) {
+            SlotHolder::Replica
+        } else if active.hospital_rocket_flights.occupies(slot) {
+            SlotHolder::HospitalRocket
+        } else if active.infantry_rocket_state.occupies(slot) {
+            SlotHolder::InfantryRocket
+        } else if self.projectile_cleanup_pending(active, slot) {
+            SlotHolder::Cleanup
+        } else {
+            SlotHolder::None
+        }
+    }
 }
 
 fn fire_infantry_rocket<W: Write>(

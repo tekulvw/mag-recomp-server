@@ -1052,3 +1052,92 @@ fn acquisition_arrivals_and_locked_captures_stay_with_the_attackers() {
     let other = IndexMap::default().with_objective_owners([(5, 1)]);
     assert_eq!(sides(&other, 5, ObjectiveState::Locked), [1, 1]);
 }
+
+#[test]
+fn deployable_lists_parse_fields_and_reject_trailing_bytes() {
+    for kind in [4, 5] {
+        let mut bits = replication::BitWriter::with_profile(retail());
+        replication::UpdateHeader {
+            sequence: 1,
+            nak_sequence: 0,
+            client_index: 0,
+            object_type_mask: 1 << kind,
+            timestamp_ms: 42,
+        }
+        .encode(&mut bits)
+        .unwrap();
+        // One inactive row, all other fields unchanged, followed by list end.
+        bits.write(1, 1).unwrap();
+        bits.write(3, 16).unwrap();
+        bits.write(1, 1).unwrap();
+        bits.write(0, if kind == 4 { 9 } else { 4 }).unwrap();
+        let mut packet = bits.finish();
+        let map = IndexMap::default();
+        let done = to_v212(&packet, 1, u32::MAX, &map);
+        assert!(done.notes.is_empty());
+        assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, packet);
+        packet.push(0xff);
+        assert_eq!(
+            to_v212(&packet, 1, u32::MAX, &map).notes,
+            ["v212_trailing_update_bits"],
+            "type {kind}"
+        );
+    }
+}
+
+#[test]
+fn deployable_mine_transcodes_shooter_after_non_default_rate_pose_and_token() {
+    let mut bits = replication::BitWriter::with_profile(retail());
+    replication::UpdateHeader {
+        sequence: 1,
+        nak_sequence: 0,
+        client_index: 0,
+        object_type_mask: 1 << 4,
+        timestamp_ms: 42,
+    }
+    .encode(&mut bits)
+    .unwrap();
+    bits.write(1, 1).unwrap();
+    bits.write(42, 16).unwrap();
+    for (value, width) in [(1, 1), (9, 16), (77, 16), (2, 8), (0xabcdef01, 32)] {
+        bits.write(1, 1).unwrap();
+        bits.write(value, width).unwrap();
+    }
+    bits.write(1, 1).unwrap();
+    for part in [32, 64, 96] {
+        if part == 64 {
+            bits.write(0, 1).unwrap();
+        }
+        bits.write(part, 16).unwrap();
+    }
+    bits.write(1, 1).unwrap();
+    for part in [0, 0, 0, 256] {
+        bits.write(part, 11).unwrap();
+    }
+    bits.write(1, 1).unwrap();
+    // A synthetic renumbered family makes the final handle translation observable.
+    bits.write(0x0c80_0007, 32).unwrap();
+    bits.write(0, 1).unwrap();
+    let packet = bits.finish();
+    let map = IndexMap::default();
+    let done = to_v212(&packet, 1, u32::MAX, &map);
+    assert!(done.notes.is_empty());
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 4);
+    assert_eq!(b.read(17).unwrap(), 0x1002a);
+    for (value, width) in [
+        (1, 1),
+        (9, 16),
+        (77, 16),
+        (2, 8),
+        (0xabcdef01, 32),
+        (32u64 << 33 | 64 << 16 | 96, 49),
+        (256, 44),
+        (0x0d80_0007, 32),
+    ] {
+        assert_eq!(b.read(1).unwrap(), 1);
+        assert_eq!(b.read(width).unwrap(), value);
+    }
+    assert_eq!(b.read(1).unwrap(), 0);
+    assert_eq!(to_v1(&done.bytes, 1, &map).unwrap().bytes, packet);
+}

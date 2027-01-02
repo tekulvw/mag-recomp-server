@@ -11,7 +11,7 @@ use crate::{
 
 #[cfg(test)]
 #[path = "domination_frag_ground_damage_tests.rs"]
-mod domination_tests;
+pub(crate) mod domination_tests;
 
 #[derive(Default)]
 pub(crate) struct GroundFragCandidate {
@@ -198,15 +198,28 @@ impl<'a> GroundBlastPlan<'a> {
             }) else {
                 continue;
             };
-            let creation = engine
+            let mut creation = engine
                 .current_ground_vehicle_in(index, self.staged)
                 .ok_or("unknown_ground_vehicle")?;
+            // Only the triggering incarnation is evaluated at the swept
+            // contact. Keep the authoritative runtime and all other roots live.
+            let mut root_pose = body.pose;
+            if dose.projectile_id >> 24 == 4
+                && let Some(contact) = engine.mine_trigger_position(dose.projectile_id, key)
+            {
+                let current = vehicle_pose(&creation).translation;
+                creation.position = contact;
+                let trigger = vehicle_pose(&creation).translation;
+                for i in 0..3 {
+                    root_pose.translation[i] += trigger[i] - current[i];
+                }
+            }
             if !self.rules.accepts_root(&creation, &body.root)?
                 || !geometry::penetrates(
                     &sphere,
                     Pose::at(dose.origin),
                     &body.shape,
-                    body.pose,
+                    root_pose,
                     self.collision.limits(),
                     &mut self.overlap_budget,
                 )?
@@ -229,6 +242,8 @@ impl<'a> GroundBlastPlan<'a> {
                 dose.outer_radius,
             )?;
             if scale <= 0.
+                || (dose.projectile_id >> 24 == 4
+                    && !engine.mine_ground_in_cone(dose.projectile_id, displacement))
                 || !self.collision.clear_path(
                     self.scene,
                     &self.snapshot,
@@ -247,7 +262,19 @@ impl<'a> GroundBlastPlan<'a> {
             }
             let location = self.rules.location(&creation, pose, dose.origin)?;
             let friendly = self.source.team == creation.team;
-            let amount = if dose.frag_slot_and_generation.is_some() {
+            let resistance = engine.vehicle_mine_resistance(dose.projectile_id, vehicle.key);
+            let amount = if resistance != 0. {
+                // Apply the signed driver modifier after any NonImpact falloff.
+                // The policy still handles friendly scaling and armor.
+                let raw = dose.damage.amount * location.falloff(scale);
+                self.policy.classified_vehicle_blast_amount(
+                    &creation,
+                    raw.mul_add(resistance, raw),
+                    1.,
+                    location,
+                    friendly,
+                )?
+            } else if dose.frag_slot_and_generation.is_some() {
                 self.policy.classified_vehicle_blast_amount(
                     &creation,
                     dose.damage.amount,
@@ -298,6 +325,9 @@ impl<'a> GroundBlastPlan<'a> {
                 "health_before_quarter_points":health_before,
                 "health_after_quarter_points":after.get(index).unwrap().health_quarter_points,
             });
+            if resistance != 0. {
+                row["vehicle_mine_resistance"] = json!(resistance);
+            }
             if let Some((slot, generation)) = dose.frag_slot_and_generation {
                 row["slot"] = json!(slot);
                 row["generation"] = json!(generation);
@@ -492,7 +522,19 @@ impl<W: Write> Engine<W> {
             .ground_runtime
             .as_ref()
             .ok_or("infantry_rocket_acquisition_ground_requires_runtime")?;
-        let (rules, policy, collision) = if let Some(runtime) = &self.interdiction_ground {
+        let (rules, policy, collision) = if let Some(world) = self
+            .domination_gameplay
+            .as_ref()
+            .filter(|_| self.is_live_mine_source(source.projectile_id, attacker))
+        {
+            (
+                self.ground_frag_areas()
+                    .ok_or("mine_ground_areas_required")?,
+                self.ground_damage_policy()
+                    .ok_or("mine_ground_damage_required")?,
+                BlastCover::Represented(world.frag_blast_collision()),
+            )
+        } else if let Some(runtime) = &self.interdiction_ground {
             let setup = &runtime.setup;
             (
                 &setup.blast_areas,

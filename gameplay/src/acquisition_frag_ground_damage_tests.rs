@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 const ESCORT: u16 = 4;
 
-fn ground_blast_fixture(friendly: bool) -> Engine<Vec<u8>> {
+pub(crate) fn ground_blast_fixture(friendly: bool) -> Engine<Vec<u8>> {
     let mut engine = ground_firearm_fixture(0., friendly);
     let structural = crate::acquisition_structural::connected_tests::fixture()
         .acquisition_gameplay

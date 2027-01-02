@@ -145,6 +145,16 @@ fn reconcile(engine: &mut Engine<Vec<u8>>, ms: u64) {
         .unwrap();
 }
 
+pub(crate) fn full_domination_roster() -> Engine<Vec<u8>> {
+    let mut world = engine(DOMINATION_256, 256);
+    for player in 0..32 {
+        assert!(reserve(&mut world, player, player as u8 % 2).ok);
+    }
+    reconcile(&mut world, 0);
+    assert_eq!(world.bot_registry.bots.len(), 224);
+    world
+}
+
 fn humans(engine: &Engine<Vec<u8>>) -> BTreeSet<u16> {
     engine
         .peers

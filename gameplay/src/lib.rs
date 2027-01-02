@@ -228,6 +228,7 @@ mod character_coalescing;
 pub mod character_damage_rules;
 mod character_frag_damage;
 mod character_seats;
+pub mod deployables;
 pub mod domination_helo;
 mod domination_helo_damage;
 mod domination_helo_engine;
@@ -1512,6 +1513,8 @@ struct Active {
     end_announced: bool,
     results_announced: bool,
     postgame_announced: bool,
+    // A scavenged primary changes the current handle until the next spawn.
+    spawn_inventory_index: Option<u8>,
     current_inventory_handle: Option<replication::InventoryHandle>,
     spawned_loadout: Option<replication::CharacterLoadout>,
     selected_loadout: Option<protocol::SelectLoadout>,
@@ -1694,6 +1697,7 @@ pub struct Engine<W: Write> {
     guided_warnings: guided_launcher_warnings::Ledger,
     inherited_leadership: inherited_leadership::State,
     underbarrel_launchers: Option<std::sync::Arc<underbarrel_launchers::Catalog>>,
+    deployables: Option<deployables::State>,
     smoke_grenades: Option<std::sync::Arc<smoke_grenades::Catalog>>,
     gas_cooldowns: active_ability_gas_world::GasCooldowns,
     gas_grenades: Option<std::sync::Arc<gas_grenades::Catalog>>,
@@ -2408,6 +2412,10 @@ impl<W: Write> Engine<W> {
                 Ok(false) => {}
                 Err(code) => return Err(Box::new(Response::error(request_id.clone(), code))),
             }
+        }
+        // These commands have no intermediate 1740 representation.
+        if self.deployables.is_some() && matches!(bytes.as_slice(), [2, 0x38 | 0x39, ..]) {
+            return Ok(request);
         }
         match dialect.inbound(&bytes) {
             Ok(protocol_v212::live::Inbound::Forward(mut v1)) => {

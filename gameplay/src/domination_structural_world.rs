@@ -18,7 +18,7 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "acquisition_frag_ground_damage.rs"]
-mod acquisition_frag_ground_damage;
+pub(crate) mod acquisition_frag_ground_damage;
 pub(crate) use acquisition_frag_ground_damage::BlastCover;
 
 #[path = "domination_hospital_blast.rs"]

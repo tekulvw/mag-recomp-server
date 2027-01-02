@@ -11,6 +11,18 @@ pub const PROJECTILE_AGE_GRACE_MS: u64 = 2000;
 pub const PROJECTILE_TYPE_MASK: u32 = (1 << 16) | (1 << 17) | (1 << 18);
 pub(crate) const MAX_PROJECTILE_SLOTS: usize = 4;
 
+/// First reason a predicted projectile index cannot be handed back.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SlotHolder {
+    None,
+    Flight,
+    Replica,
+    HospitalRocket,
+    InfantryRocket,
+    Cleanup,
+}
+
 /// Both profiles register contiguous projectile families starting at 16.
 /// The wire catalog pairs prototype with 19 mask bits and retail with 20.
 pub(crate) fn projectile_slot_count(profile: WireProfile) -> u8 {
@@ -30,7 +42,10 @@ pub struct ProjectileCreation {
     pub rotation_xyzw: [f32; 4],
     pub shooter_id: u32,
 }
-fn position_encode(position: CharacterPosition, bits: &mut BitWriter) -> Result<(), &'static str> {
+pub(crate) fn position_encode(
+    position: CharacterPosition,
+    bits: &mut BitWriter,
+) -> Result<(), &'static str> {
     for (value, signed) in [(position.x, false), (position.y, true), (position.z, false)] {
         if !value.is_finite() || value.abs() >= 2048.0 || (!signed && value < 0.0) {
             return Err("projectile_position_out_of_range");
@@ -55,7 +70,10 @@ fn normalize(rotation: [f32; 4]) -> Result<[f32; 4], &'static str> {
     }
     Ok(rotation.map(|v| v / length))
 }
-fn rotation_encode(rotation: [f32; 4], bits: &mut BitWriter) -> Result<(), &'static str> {
+pub(crate) fn rotation_encode(
+    rotation: [f32; 4],
+    bits: &mut BitWriter,
+) -> Result<(), &'static str> {
     for value in normalize(rotation)? {
         bits.write(u32::from(value < 0.0), 1)?;
         let magnitude = value.abs();

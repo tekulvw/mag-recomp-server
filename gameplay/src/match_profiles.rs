@@ -2008,6 +2008,22 @@ impl Registry {
         })
     }
 
+    pub fn supports_deployables(&self) -> bool {
+        self.profiles.iter().all(|(id, p)| {
+            p.collision.is_some()
+                && p.damage.is_some()
+                && if let Some(a) = &p.acquisition {
+                    a.frag_character_blast && a.has_frag_ground_areas()
+                } else if let Some(d) = &p.domination {
+                    d.state.frag_character_blast && d.has_frag_ground_areas()
+                } else {
+                    self.static_world.get(id).is_some_and(|w| w.frags())
+                        && (p.summary.game_type != teams::INTERDICTION_GAME_TYPE
+                            || p.interdiction_ground.is_some())
+                }
+        })
+    }
+
     pub fn has_frag_character_blast(&self) -> bool {
         self.profiles.values().any(|profile| {
             profile

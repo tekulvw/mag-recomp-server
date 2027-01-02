@@ -673,6 +673,12 @@ impl<W: Write> Engine<W> {
         let accepted_owner_route =
             matches!(event.transport, Transport::Udp) && accepted_client_route;
         if event.rt_type == 0x3d && event.plugin_id == Some(1) && accepted_client_route {
+            if self.deployables.is_some()
+                && self.v212.is_some()
+                && self.deployable_event(decoded, now, wall_secs)?
+            {
+                return Ok(Vec::new());
+            }
             self.make_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
             self.make_ground_room_for_player(decoded, accepted_owner_route, now, wall_secs)?;
         }
@@ -1647,6 +1653,8 @@ impl<W: Write> Engine<W> {
             active.owner_fields.yaw = Some(yaw);
         }
         if plan.session.new_inventory_handle.is_some() {
+            active.spawn_inventory_index =
+                plan.session.new_inventory_handle.map(|h| h.inventory_index);
             active.current_inventory_handle = plan.session.new_inventory_handle;
             active.spawned_loadout = plan.session.new_spawned_loadout;
         }

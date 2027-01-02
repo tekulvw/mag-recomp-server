@@ -239,4 +239,4 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 #[path = "static_world_frags_tests.rs"]
-mod tests;
+pub(crate) mod tests;

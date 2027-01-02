@@ -61,7 +61,7 @@ fn arm(actor: &mut Active) {
     actor.grenade_remaining = 1;
 }
 
-fn place(actor: &mut Active, feet: [f32; 3]) {
+pub(crate) fn place(actor: &mut Active, feet: [f32; 3]) {
     actor.tracking.server_position(
         replication::CharacterPosition {
             x: feet[0],
@@ -94,20 +94,20 @@ fn unconfigured(wall_z: Option<f32>, friendly_fire: f32) -> Engine<Vec<u8>> {
     engine
 }
 
-fn sabotage(wall_z: Option<f32>, friendly_fire: f32) -> Engine<Vec<u8>> {
+pub(crate) fn sabotage(wall_z: Option<f32>, friendly_fire: f32) -> Engine<Vec<u8>> {
     unconfigured(wall_z, friendly_fire)
         .with_static_world_frag_blast()
         .unwrap()
 }
 
-fn place_victim(engine: &mut Engine<Vec<u8>>, feet: [f32; 3]) {
+pub(crate) fn place_victim(engine: &mut Engine<Vec<u8>>, feet: [f32; 3]) {
     place(
         engine.peers.get_mut("synthetic-reservation-0000").unwrap(),
         feet,
     );
 }
 
-fn same_team(engine: &mut Engine<Vec<u8>>) {
+pub(crate) fn same_team(engine: &mut Engine<Vec<u8>>) {
     let squads = Arc::clone(&victim(engine).squad_catalog);
     engine.active.as_mut().unwrap().squad_catalog = squads;
 }
@@ -366,8 +366,11 @@ fn a_seated_bot_takes_no_frag_damage() {
     assert_eq!(frag_beside_a_bot(true).0, 0);
 }
 
-/// (quarter points dealt, those the falloff gives) of a frag 1 m from a bot.
-fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
+pub(crate) fn bot_blast_fixture() -> (
+    Engine<Vec<u8>>,
+    crate::bot_registry::BotCombatSnapshot,
+    [f32; 3],
+) {
     let mut engine = crate::bot_registry::identity_tests::engine("Synthetic Frag");
     // The shared bot fixture leaves its mode unset; make it Sabotage.
     engine.spawn_catalog = Some(serde_json::from_value(json!({
@@ -441,6 +444,12 @@ fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
     );
     let mut engine = engine.with_static_world_frag_blast().unwrap();
     engine.match_started = true;
+    (engine, target, feet)
+}
+
+/// (quarter points dealt, those the falloff gives) of a frag 1 m from a bot.
+fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
+    let (mut engine, target, feet) = bot_blast_fixture();
     if seated {
         crate::character_seats::tests::sit(
             &mut engine,

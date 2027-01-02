@@ -2189,6 +2189,30 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         Some(registry) => registry.character_weapon_reports(),
         None => (static_world_rocket_info, static_world_frag_info),
     };
+    let setting = std::env::var_os("MAG_GAMEPLAY_V212_DEPLOYABLES");
+    let deployables = mag_gameplay::deployables::Catalog::load(
+        setting.as_ref().map(|s| s.to_str().unwrap_or("")),
+        &item_catalog,
+        mag_gameplay::protocol_v212::OptIn::from_env().is_ok(),
+    )
+    .map_err(io::Error::other)?;
+    if deployables.is_some() {
+        if !mag_gameplay::protocol_v212::live::LiveConfig::from_env()
+            .map_err(io::Error::other)?
+            .snapshot_type_numbers()
+            .contains(&4)
+        {
+            return Err(io::Error::other("deployables_require_mine_snapshots"));
+        }
+        if !match_profiles
+            .as_ref()
+            .is_some_and(|profiles| profiles.supports_deployables())
+        {
+            return Err(io::Error::other(
+                "deployables_require_match_profiles_with_character_and_ground_blast",
+            ));
+        }
+    }
     let mut resources = match application_id {
         Some(id) => {
             EngineResources::for_application(item_catalog, catalog, bunker_world, wire_profiles, id)
@@ -2228,6 +2252,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 .as_ref()
                 .is_some_and(|profiles| profiles.has_map_borders())
         );
+        validated["deployables_enabled"] = serde_json::json!(deployables.is_some());
         // Authored 2.12 skill modifier kinds the worker loads but does not apply.
         validated["skill_unmodelled_modifiers"] =
             serde_json::json!(skill_catalog.unmodelled_modifiers().collect::<Vec<_>>());
@@ -2465,6 +2490,9 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                     "snapshot_hold":config.hold.describe(),"gamestate_flags":config.game_state_flags,
                     "vehicles":config.indices.vehicles().describe()})
             );
+            if let Some(catalog) = deployables {
+                engine.enable_deployables(catalog);
+            }
             engine.enable_protocol_1793(opt_in, config);
             engine.check_bot_crews().map_err(io::Error::other)?;
             // Test worlds only: off unless set, and acts only in 2.12 worlds.
