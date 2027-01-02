@@ -409,13 +409,12 @@ fn equipped_grenades<W: Write>(actor: &Active, engine: &Engine<W>) -> [Option<(u
 fn equipped_grenade<W: Write>(actor: &Active, engine: &Engine<W>, gear: u8) -> Option<(u16, u8)> {
     let kit = actor.equipped_loadout()?;
     let item = kit.current_inventory()?.slots[usize::from(gear)]?;
-    if engine
-        .gas_grenades
-        .as_deref()
-        .and_then(|catalog| catalog.variant(actor.reservation.character.faction, item))
-        .is_some()
-        && !crate::gas_grenades::owns_poison_skill(actor)
-    {
+    if engine.gas_grenades.as_deref().is_some_and(|catalog| {
+        catalog
+            .variant(actor.reservation.character.faction, item)
+            .is_some()
+            && !catalog.allowed(actor)
+    }) {
         return None;
     }
     // Exactly the same configured item/faction capability authorizes launch.
@@ -885,6 +884,39 @@ pub(crate) mod tests {
         assert_eq!(ammo(&engine), 0);
         assert!(engine.active.as_ref().unwrap().projectiles.get(2).is_some());
         assert!(engine.active.as_ref().unwrap().projectiles.get(3).is_some());
+    }
+
+    #[test]
+    fn v212_depot_gas_refills_and_throws_from_gear_five_without_skills() {
+        let mut engine = fixture();
+        let variants = std::array::from_fn(|f| crate::gas_grenades::Variant {
+            faction: f as u8,
+            item_id: 451 + f as u16,
+            ammo_token: 800 + f as u32,
+            initial_count: 2,
+            fuse_ms: 100,
+            projectile_lifetime_ms: 2000,
+            volume_duration_ms: 5000,
+            warmup_ms: 1000,
+            interval_ms: 500,
+            inner_radius_m: 2.,
+            outer_radius_m: 4.,
+            inner_scale: 0.5,
+            outer_scale: 0.,
+            character_hp_per_pulse: 5.,
+        });
+        engine.gas_grenades = Some(Arc::new(crate::gas_grenades::Catalog::depot(variants)));
+        let actor = engine.active.as_mut().unwrap();
+        actor.reservation.character.skills = None;
+        actor.spawned_loadout.as_mut().unwrap().inventories[0].slots[5] =
+            Some(451 + u16::from(actor.reservation.character.faction));
+        actor.gear5_grenade_remaining = 0;
+        dispatch(&mut engine, &request(0, FAMILY_PREFIX), 200).unwrap();
+        tick(&mut engine, 1200).unwrap();
+        assert_eq!(engine.active.as_ref().unwrap().gear5_grenade_remaining, 2);
+        let wire = hospital_rocket_runtime::tests::launch_wire(&engine, 3, 5);
+        dispatch(&mut engine, &wire, 1201).unwrap();
+        assert_eq!(engine.active.as_ref().unwrap().gear5_grenade_remaining, 1);
     }
 
     #[test]

@@ -625,6 +625,7 @@ impl<W: Write> Engine<W> {
         let mut messages = Vec::new();
         let perception_holds = self.bot_perception.held_ids();
         let perception = self.bot_perception_policy();
+        let screens = self.smoke_screens(now);
         let mut rays = policy.max_rays_per_tick;
         let mut work = policy.geometry_work_per_tick;
         let map = self.map_name().to_owned();
@@ -778,6 +779,7 @@ impl<W: Write> Engine<W> {
                     a.life == *life
                         && a.health > 0
                         && policy.within_range(length(from, a.torso()), metadata.max_range)
+                        && !screens.blocks(from, a.torso())
                 })
             }) {
                 state.target = None;
@@ -811,6 +813,10 @@ impl<W: Write> Engine<W> {
                 let mut selected = None;
                 let mut confirmed_quiet = true;
                 for candidate in candidates.into_iter().take(policy.max_candidates_per_bot) {
+                    if screens.blocks(from, candidate.torso()) {
+                        blocked = Some("smoke_blocked");
+                        continue;
+                    }
                     match visible(
                         self.collision_world.as_ref(),
                         self.bot_sight_structures(),

@@ -15,6 +15,7 @@ const ARCHIVE: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d35
 
 #[derive(Clone, Debug)]
 pub struct Catalog {
+    requires_skill: bool,
     variants: [Variant; 3],
 }
 
@@ -59,9 +60,23 @@ pub struct Variant {
 }
 
 impl Catalog {
+    pub(crate) fn depot(variants: [Variant; 3]) -> Self {
+        Self {
+            variants,
+            requires_skill: false,
+        }
+    }
+
+    pub(crate) fn allowed(&self, actor: &crate::Active) -> bool {
+        !self.requires_skill || owns_poison_skill(actor)
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
-        Self { variants }
+        Self {
+            variants,
+            requires_skill: true,
+        }
     }
 
     pub fn from_bytes(
@@ -103,6 +118,7 @@ impl Catalog {
         }
         Ok(Self {
             variants: doc.variants,
+            requires_skill: true,
         })
     }
 
@@ -260,26 +276,28 @@ impl<W: std::io::Write> crate::Engine<W> {
         let messages = if pulses.is_empty() {
             Vec::new()
         } else {
-            let collision = self
+            let overlap = self
                 .poison_grenade_overlap()
-                .ok_or("gas_grenade_world_required")?;
-            let filter_rows = *collision.filter_rows;
-            let limits = collision.limits;
+                .map(|c| (*c.filter_rows, c.limits));
             let world = pulses[0].source.world;
             let mut native = self.owned_acquisition_characters();
             let candidate =
                 self.prepare_acquisition_character_callback(&native, now, |engine, native| {
+                    let sequences = Default::default();
+                    let materials = Default::default();
                     engine.stage_gas_pulses(
                         pulses,
                         native,
                         now,
-                        BlastCollision {
-                            filter_rows: &filter_rows,
-                            limits,
-                            sequences: &Default::default(),
-                            material_costs: &Default::default(),
-                            terrain_materials: None,
-                        },
+                        overlap
+                            .as_ref()
+                            .map(|(filter_rows, limits)| BlastCollision {
+                                filter_rows,
+                                limits: *limits,
+                                sequences: &sequences,
+                                material_costs: &materials,
+                                terrain_materials: None,
+                            }),
                     )
                 })?;
             if candidate.check_extra_shared(self, world, 0).is_err() {

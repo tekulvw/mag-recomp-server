@@ -153,6 +153,42 @@ impl State {
     }
 }
 
+/// Bot perception policy: the authored smoke extent is opaque to sight.
+/// Poison shares the pool but is never an occluder.
+#[derive(Default)]
+pub(crate) struct Screens {
+    centers: Vec<[f64; 3]>,
+    radius: f64,
+}
+
+impl Screens {
+    pub(crate) fn blocks(&self, from: [f64; 3], to: [f64; 3]) -> bool {
+        self.centers
+            .iter()
+            .any(|p| crate::bot_perception::segment_distance(*p, from, to) <= self.radius)
+    }
+}
+
+impl<W: std::io::Write> crate::Engine<W> {
+    pub(crate) fn smoke_screens(&self, now: Duration) -> Screens {
+        let Some(radius) = self.smoke_grenades.as_ref().and_then(|c| c.sight_radius) else {
+            return Screens::default();
+        };
+        let centers = self
+            .active
+            .iter()
+            .chain(self.peers.values())
+            .flat_map(|actor| actor.smoke_volumes.volumes())
+            .filter(|volume| volume.poison.is_none() && !volume.expired(now))
+            .map(|volume| {
+                let p = volume.creation.position;
+                [p.x, p.y, p.z].map(f64::from)
+            })
+            .collect();
+        Screens { centers, radius }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

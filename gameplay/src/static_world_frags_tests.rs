@@ -139,7 +139,11 @@ fn throw(engine: &mut Engine<Vec<u8>>, now_ms: u64) -> Vec<OutboundMessage> {
 }
 
 /// The owner reports the frag resting at `at` (state 2).
-fn report_detonation(engine: &mut Engine<Vec<u8>>, at: [f32; 3], now_ms: u64) {
+fn report_detonation(
+    engine: &mut Engine<Vec<u8>>,
+    at: [f32; 3],
+    now_ms: u64,
+) -> Vec<OutboundMessage> {
     let actor = engine.active.as_ref().unwrap();
     let wire = projectile_replication::ProjectileOwnerDelta {
         header: replication::UpdateHeader {
@@ -165,7 +169,7 @@ fn report_detonation(engine: &mut Engine<Vec<u8>>, at: [f32; 3], now_ms: u64) {
     }
     .encode_with_profile(engine.wire_profile)
     .unwrap();
-    dispatch(engine, &wire, now_ms).unwrap();
+    dispatch(engine, &wire, now_ms).unwrap()
 }
 
 fn idle(engine: &mut Engine<Vec<u8>>, now_ms: u64) {
@@ -356,18 +360,18 @@ fn the_static_scene_requires_its_inputs() {
 
 #[test]
 fn a_registered_enemy_bot_in_range_takes_the_frag_dose() {
-    let (dealt, expected) = frag_beside_a_bot(false);
+    let (dealt, expected) = grenade_beside_a_bot(false, false);
     assert!(expected > 0);
     assert!(dealt.abs_diff(expected) <= 1, "{dealt} vs {expected}");
 }
 
 #[test]
 fn a_seated_bot_takes_no_frag_damage() {
-    assert_eq!(frag_beside_a_bot(true).0, 0);
+    assert_eq!(grenade_beside_a_bot(true, false).0, 0);
 }
 
 /// (quarter points dealt, those the falloff gives) of a frag 1 m from a bot.
-fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
+fn grenade_beside_a_bot(seated: bool, gas: bool) -> (u16, u16) {
     let mut engine = crate::bot_registry::identity_tests::engine("Synthetic Frag");
     // The shared bot fixture leaves its mode unset; make it Sabotage.
     engine.spawn_catalog = Some(serde_json::from_value(json!({
@@ -452,7 +456,15 @@ fn frag_beside_a_bot(seated: bool) -> (u16, u16) {
         );
     }
     let at = [feet[0], feet[1] + 0.05, feet[2] + 1.];
+    if gas {
+        equip_gas(&mut engine);
+    }
     detonate_at(&mut engine, at);
+    if gas {
+        engine
+            .tick_gas_grenades(std::time::Duration::from_millis(2200), 1)
+            .unwrap();
+    }
     assert_eq!(denials(&engine), Vec::<String>::new());
     let anchor = [
         feet[0],
@@ -789,4 +801,89 @@ fn a_refusal_never_releases_a_slot_the_server_still_holds() {
             .iter()
             .all(|packet| !is_removal(&engine, packet, 0))
     );
+}
+
+fn equip_gas(engine: &mut Engine<Vec<u8>>) {
+    engine.gas_grenades = Some(Arc::new(crate::gas_grenades::Catalog::depot(
+        std::array::from_fn(|f| crate::gas_grenades::Variant {
+            faction: f as u8,
+            item_id: FRAG,
+            ammo_token: 37,
+            initial_count: 1,
+            fuse_ms: 100,
+            projectile_lifetime_ms: 10000,
+            volume_duration_ms: 3000,
+            warmup_ms: 1000,
+            interval_ms: 500,
+            inner_radius_m: HALF_M,
+            outer_radius_m: OUTER_M,
+            inner_scale: 0.5,
+            outer_scale: 0.,
+            character_hp_per_pulse: DOSE_HP,
+        }),
+    )));
+}
+
+#[test]
+fn v212_static_gas_hurts_a_bot_and_human_through_cover_only_after_warmup() {
+    let mut engine = sabotage(Some(101.), 1.);
+    equip_gas(&mut engine);
+    detonate(&mut engine);
+    for ms in [1700, 2199, 2200] {
+        engine
+            .tick_gas_grenades(std::time::Duration::from_millis(ms), 1)
+            .unwrap();
+        assert_eq!(health(victim(&engine)) < 400, ms >= 2200);
+    }
+    let (dealt, expected) = grenade_beside_a_bot(false, true);
+    assert!(
+        dealt > 0 && dealt.abs_diff(expected) <= 1,
+        "{dealt} vs {expected}"
+    );
+}
+
+#[test]
+fn v212_static_flash_obeys_cover_and_facing_and_translates_to_blinded() {
+    use crate::{
+        flash_grenades::{Catalog, Variant, YawWitness},
+        protocol_v212::{
+            OptIn,
+            live::{Dialect, LiveConfig},
+        },
+    };
+    let dialect = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    for (wall, yaw, expected) in [(None, 512, 1), (None, 0, 0), (Some(101.), 512, 0)] {
+        let mut engine = sabotage(wall, 1.);
+        let peer = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+        peer.flash_yaw = Some(YawWitness {
+            allocation: peer.allocation_sequence,
+            generation: 4,
+            yaw,
+        });
+        let variants = std::array::from_fn(|f| Variant {
+            faction: f as u8,
+            item_id: FRAG,
+            ammo_token: 34,
+            initial_count: 2,
+            fuse_ms: 100,
+            projectile_lifetime_ms: 10000,
+            inner_radius_m: HALF_M,
+            outer_radius_m: OUTER_M,
+            material_penetration: 0.,
+        });
+        engine.flash_grenades = Some(Arc::new(Catalog::depot(variants, 4., 0., 1.2)));
+        throw(&mut engine, 1000);
+        let messages = report_detonation(&mut engine, BLAST, 1200);
+        let blinds: Vec<_> = messages
+            .iter()
+            .filter(|m| m.payload_hex.starts_with("0200"))
+            .collect();
+        assert_eq!(blinds.len(), expected, "{:?}", events(&engine));
+        for blind in blinds {
+            let sent = dialect.outbound(&crate::protocol::decode_hex(&blind.payload_hex));
+            assert!(sent.notes.is_empty());
+            assert_eq!(&sent.messages[0][..2], &[2, 16]);
+        }
+        assert_eq!(health(victim(&engine)), 400);
+    }
 }

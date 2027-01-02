@@ -94,7 +94,10 @@ def duration_ms(value, field):
     return int(milliseconds)
 
 
-def project_parameters(weapon, ammo, faction_color, native_values):
+def project_parameters(weapon, ammo, faction_color, native_values, *, v212=False):
+    """2.12 takes the dose, count, radii and times from the source-pinned tables.
+    Only the interval and scale defaults come from its engine.
+    """
     require(weapon['category'] == 'kWepCategoryGrenade'
             and weapon['faction'] == f'FactionType{faction_color}'
             and weapon['menu_selection_slot'] == 'kSelectionMenuSlotEquipment'
@@ -109,7 +112,7 @@ def project_parameters(weapon, ammo, faction_color, native_values):
     size, count = weapon['magazine_capacity'], weapon['initial_magazine_count']
     require(weapon['infinite_ammo'] is False and weapon['bSupportLightAmmoPack'] is False
             and type(size) is int and size == 1 and type(count) is int and 0 < count <= 255
-            and count == native_values['capacity'], 'unsupported gas inventory')
+            and (v212 or count == native_values['capacity']), 'unsupported gas inventory')
     for field, expected in {
         'propulsion_strategy': 'kWepPropulsionStrategyThrown',
         'detonation_strategy': 'kWepDetonationStrategyTimer',
@@ -134,11 +137,12 @@ def project_parameters(weapon, ammo, faction_color, native_values):
     amount = scalar(damage['character'], 'Character pulse', .001, 100_000)
     require(fuse < lifetime and warmup < limit and interval <= limit and inner < outer,
             'invalid gas timing or radius ordering')
-    require(warmup == duration_ms(native_values['delay_s'], 'native warmup')
-            and limit == duration_ms(native_values['limit_s'], 'native duration')
-            and inner == native_values['inner_radius_m'] and outer == native_values['outer_radius_m']
-            and amount == native_values['character_amount_per_pulse'],
-            'authored gas parameters disagree with the native qualification')
+    if not v212:
+        require(warmup == duration_ms(native_values['delay_s'], 'native warmup')
+                and limit == duration_ms(native_values['limit_s'], 'native duration')
+                and inner == native_values['inner_radius_m'] and outer == native_values['outer_radius_m']
+                and amount == native_values['character_amount_per_pulse'],
+                'authored gas parameters disagree with the native qualification')
     return {
         'initial_count': count, 'fuse_ms': fuse, 'projectile_lifetime_ms': lifetime,
         'volume_duration_ms': limit, 'warmup_ms': warmup, 'interval_ms': interval,

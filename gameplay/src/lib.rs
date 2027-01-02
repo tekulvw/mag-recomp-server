@@ -3454,6 +3454,7 @@ impl<W: Write> Engine<W> {
                 self.sync_escalation_forward_spawns(now)?;
                 self.interdiction = interdiction;
                 self.v212 = dialect;
+                self.configure_depot_grenades();
                 // Players still on a finished match's results keep their holds.
                 let old_holds = self.v212_holds.take();
                 self.v212_holds = dialect.map(|d| {

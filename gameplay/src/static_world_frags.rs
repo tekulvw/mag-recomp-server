@@ -63,41 +63,13 @@ impl<W: Write> Engine<W> {
         self.frag_character_blast || self.static_frag_world().is_some()
     }
 
-    /// Dose Characters from reported frag detonations against the
-    /// loaded static collision world. Requires that world, friendly-fire rules
-    /// and retail grenade damage metadata.
-    pub fn with_static_world_frag_blast(mut self) -> Result<Self, &'static str> {
-        qualified_items(&self.item_catalog, self.character_damage_rules.is_some())?;
-        self.static_world_frag_blast = true;
-        if self.static_frag_world().is_none() {
-            return Err("static_world_frag_blast_requires_sabotage_collision");
-        }
-        Ok(self)
-    }
-
-    /// Characters in `world` reached by a blast at `origin`. The event's
-    /// Character uses its accepted same-event pose; others use their latest
-    /// tracked position and owner stance. Each Character inside the outer
-    /// radius that the blast does not reach is recorded in `misses` (log only).
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn collect_static_frag_blast(
+    /// Shared on-foot samples for static frag, flash and poison. Gas uses
+    /// these directly since a cloud has no line-of-damage test.
+    pub(crate) fn static_character_anchors(
         &self,
-        scene: &CollisionWorld,
         world: u32,
-        origin: [f64; 3],
-        half_radius_m: f32,
-        outer_radius_m: f32,
         accepted: OnFootBlastPose,
-        misses: &mut Vec<serde_json::Value>,
-    ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
-        if !origin.into_iter().all(f64::is_finite)
-            || !half_radius_m.is_finite()
-            || !outer_radius_m.is_finite()
-            || half_radius_m <= 0.
-            || outer_radius_m < half_radius_m
-        {
-            return Err("invalid_character_blast_shape");
-        }
+    ) -> Vec<(character::Target, [f32; 3])> {
         let anchor_height = |stance: u8| {
             CHARACTER_BLAST_ANCHOR_HEIGHT_M
                 .get(usize::from(stance))
@@ -171,6 +143,45 @@ impl<W: Write> Engine<W> {
                 ));
             }
         }
+        anchors
+    }
+
+    /// Dose Characters from reported frag detonations against the
+    /// loaded static collision world. Requires that world, friendly-fire rules
+    /// and retail grenade damage metadata.
+    pub fn with_static_world_frag_blast(mut self) -> Result<Self, &'static str> {
+        qualified_items(&self.item_catalog, self.character_damage_rules.is_some())?;
+        self.static_world_frag_blast = true;
+        if self.static_frag_world().is_none() {
+            return Err("static_world_frag_blast_requires_sabotage_collision");
+        }
+        Ok(self)
+    }
+
+    /// Characters in `world` reached by a blast at `origin`. The event's
+    /// Character uses its accepted same-event pose; others use their latest
+    /// tracked position and owner stance. Each Character inside the outer
+    /// radius that the blast does not reach is recorded in `misses` (log only).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn collect_static_frag_blast(
+        &self,
+        scene: &CollisionWorld,
+        world: u32,
+        origin: [f64; 3],
+        half_radius_m: f32,
+        outer_radius_m: f32,
+        accepted: OnFootBlastPose,
+        misses: &mut Vec<serde_json::Value>,
+    ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
+        if !origin.into_iter().all(f64::is_finite)
+            || !half_radius_m.is_finite()
+            || !outer_radius_m.is_finite()
+            || half_radius_m <= 0.
+            || outer_radius_m < half_radius_m
+        {
+            return Err("invalid_character_blast_shape");
+        }
+        let anchors = self.static_character_anchors(world, accepted);
         let origin_f32 = origin.map(|axis| axis as f32);
         let mut budget = QUERY_BUDGET;
         let mut observations = Vec::new();

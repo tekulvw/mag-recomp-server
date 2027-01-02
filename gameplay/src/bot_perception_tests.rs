@@ -689,3 +689,54 @@ fn a_bot_that_waits_on_crew_duty_shoots_back_from_where_it_stands() {
     let now = position(&engine, bot);
     assert!((now[0] - start[0]).hypot(now[2] - start[2]) < 0.1);
 }
+
+#[test]
+fn v212_smoke_hides_a_crossing_human_until_expiry() {
+    let (mut engine, bot) = fixture("Smoke");
+    let start = position(&engine, bot);
+    let x = start[0] as f32 - 8.;
+    place_human(&mut engine, x, 20.);
+    walk(&mut engine, bot, 15.);
+    let variants = crate::smoke_runtime_tests::fixture()
+        .smoke_grenades
+        .unwrap()
+        .variants()
+        .try_into()
+        .unwrap();
+    engine.smoke_grenades = Some(std::sync::Arc::new(crate::smoke_grenades::Catalog::depot(
+        variants, 3.,
+    )));
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .smoke_volumes
+        .push(crate::smoke_runtime::Volume {
+            object_index: 0,
+            generation: 1,
+            expires: Duration::from_millis(1000),
+            poison: None,
+            creation: crate::projectile::ProjectileCreation {
+                slot: 0,
+                object_index: 0,
+                owner_index: 0,
+                ammo_token: 1,
+                position: replication::CharacterPosition {
+                    x,
+                    y: start[1] as f32 + 1.,
+                    z: 20.,
+                },
+                rotation_xyzw: [0., 0., 0., 1.],
+                shooter_id: 0x0380_0000,
+            },
+        });
+    for t in (0..1000).step_by(50) {
+        tick(&mut engine, t);
+    }
+    assert!(records(&engine, "bot_perception_interrupt").is_empty());
+    assert!(records(&engine, "bot_firearm_shot").is_empty());
+    for t in (1000..4000).step_by(50) {
+        tick(&mut engine, t);
+    }
+    assert!(!records(&engine, "bot_firearm_shot").is_empty());
+}

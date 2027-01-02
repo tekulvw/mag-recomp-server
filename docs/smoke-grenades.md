@@ -1,5 +1,7 @@
 # Retail stock smoke grenades
 
+For protocol 1793, use the [2.12 Supply Depot grenade rules](v212-grenades.md).
+
 The offline projector reads an owner's original retail files and the retained,
 attested all-faction item binding. It selects gear 4 from each stock Marksman
 kit, verifies its faction and original ItemList row, resolves the original ammo

@@ -111,3 +111,40 @@ class FlashGrenadeProjectorTests(unittest.TestCase):
     def test_rejects_unreviewed_original_proof_before_reading_native_values(self):
         with self.assertRaisesRegex(ValueError, 'unreviewed original flash'):
             self.tool['qualified_native'](b'changed', b'{}', b'{}', object())
+
+
+class Flash212Tests(unittest.TestCase):
+    def test_depot_pair_with_no_penetration_or_weak_pulse(self):
+        project = runpy.run_path(str(TOOLS / 'project-retail-flash-grenades.py'))['project_parameters']
+        weapon, ammo, color = authored_inputs()
+        weapon['initial_magazine_count'] = 2
+        ammo.update(MaterialPenetration=0., m_fInitialDelay=0.)
+        variant, blind = project(weapon, ammo, color, v212=True)
+        self.assertEqual((variant['initial_count'], variant['material_penetration']), (2, 0))
+        self.assertEqual(blind['weak_duration_s'], 0)
+        with self.assertRaises(ValueError):
+            project(weapon, ammo, color)
+        ammo['damage']['character'] = 1
+        with self.assertRaises(ValueError):
+            project(weapon, ammo, color, v212=True)
+
+    def test_depot_requires_a_complete_faction_join_without_skill_gate(self):
+        select = runpy.run_path(str(TOOLS / 'project-retail-v212-grenades.py'))['select']
+        depot, ids, items = {'factions': []}, {}, {}
+        for f, color in enumerate(('green', 'black', 'red')):
+            rows = []
+            for n, kind in enumerate(('frag', 'smoke', 'flash', 'gas')):
+                name = f'grenade_{kind}_{color}'
+                wire = 100 + 4 * f + n
+                ref = f'FactionItemList{f + 1}:{n}'
+                rows.append(dict(name=name, wire_id=wire, skill_token=None))
+                ids[wire] = ref
+                items[ref] = dict(name=name, item_type='kWeapon')
+            depot['factions'].append(dict(faction=f, items=rows))
+        self.assertEqual(len(select(depot, ids, items)), 12)
+        rows[-1]['skill_token'] = 1
+        with self.assertRaisesRegex(ValueError, 'requires a skill'):
+            select(depot, ids, items)
+        rows.pop()
+        with self.assertRaisesRegex(ValueError, 'incomplete'):
+            select(depot, ids, items)

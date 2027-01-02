@@ -703,7 +703,13 @@ pub(super) fn fire_grenade<W: Write>(
         plan.gameplay_denial = Some("unowned_projectile_shooter");
     } else if !eligible || active.is_mounted() {
         plan.gameplay_denial = Some("projectile_requires_living_on_foot_character");
-    } else if gas && !gas_grenades::owns_poison_skill(active) {
+    } else if gas
+        && ctx
+            .engine
+            .gas_grenades
+            .as_ref()
+            .is_some_and(|catalog| !catalog.allowed(active))
+    {
         plan.gameplay_denial = Some("gas_grenade_requires_owned_skill");
     } else if !grenade_gear
         || request.projectile_index

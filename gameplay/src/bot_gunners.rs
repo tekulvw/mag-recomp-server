@@ -470,6 +470,7 @@ impl Tick {
 
 /// What a gunner may do with a sight line.
 struct Sight<'a, W: Write> {
+    screens: crate::smoke_runtime::Screens,
     engine: &'a Engine<W>,
     world: Option<&'a collision::CollisionWorld>,
     structures: Option<Structures<'a>>,
@@ -490,6 +491,9 @@ impl<W: Write> Sight<'_, W> {
             return Err("perception_budget");
         }
         *self.rays -= 1;
+        if self.screens.blocks(from, to) {
+            return Err("smoke_blocked");
+        }
         let distance = length(from, to);
         // What the gun stands on is not in its way: a bunker right before the
         // muzzle, a vehicle at all.
@@ -781,6 +785,7 @@ impl<W: Write> Engine<W> {
         let actors = tick.actors.as_deref().unwrap_or_default();
         let unsure = !std::mem::take(&mut state.nobody);
         let mut sight = Sight {
+            screens: self.smoke_screens(tick.now),
             engine: self,
             world: self.collision_world.as_ref(),
             structures: self.bot_sight_structures(),
@@ -901,6 +906,7 @@ impl<W: Write> Engine<W> {
             return Ok(Ok(None));
         }
         let mut sight = Sight {
+            screens: self.smoke_screens(tick.now),
             engine: self,
             world: self.collision_world.as_ref(),
             structures: self.bot_sight_structures(),

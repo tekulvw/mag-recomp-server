@@ -120,7 +120,7 @@ def duration_ms(value, field):
     return int(ms)
 
 
-def project_parameters(weapon, ammo, color):
+def project_parameters(weapon, ammo, color, *, v212=False):
     require(weapon['category'] == 'kWepCategoryGrenade'
             and weapon['faction'] == f'FactionType{color}'
             and weapon['menu_selection_slot'] == 'kSelectionMenuSlotEquipment'
@@ -133,7 +133,7 @@ def project_parameters(weapon, ammo, color):
             and modes['FireModeTypeClass0']['FireModeTypeClass']['fire_mode_value'] == 'kGrenade',
             'unsupported flash grenade launch role')
     size, count = weapon['magazine_capacity'], weapon['initial_magazine_count']
-    require(type(size) is int and size == 1 and type(count) is int and count == 3
+    require(type(size) is int and size == 1 and type(count) is int and count == (2 if v212 else 3)
             and weapon['infinite_ammo'] is False and weapon['bSupportLightAmmoPack'] is False,
             'unsupported flash inventory')
     for field, expected in {
@@ -152,9 +152,9 @@ def project_parameters(weapon, ammo, color):
     lifetime = duration_ms(ammo['m_fLifetimeMax'], 'lifetime')
     inner = scalar(ammo['half_damage_radius'], 'inner radius', .001, 300)
     outer = scalar(ammo['full_damage_radius'], 'outer radius', .001, 300)
-    penetration = scalar(ammo['MaterialPenetration'], 'penetration', .001, 100)
+    penetration = scalar(ammo['MaterialPenetration'], 'penetration', 0 if v212 else .001, 100)
     strong = scalar(ammo['m_fDuration'], 'strong duration', 1 / 1024, 31 + 1023 / 1024)
-    weak = scalar(ammo['m_fInitialDelay'], 'weak duration', 1 / 1024, 31 + 1023 / 1024)
+    weak = scalar(ammo['m_fInitialDelay'], 'weak duration', 0 if v212 else 1 / 1024, 31 + 1023 / 1024)
     require(fuse < lifetime and inner < outer, 'invalid flash fuse/lifetime or radii ordering')
     require(weak < strong, 'invalid flash durations ordering')
     return {

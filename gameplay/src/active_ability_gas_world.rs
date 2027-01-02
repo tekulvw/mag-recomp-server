@@ -204,7 +204,7 @@ impl GasWorld {
             }),
             native,
             now,
-            collision,
+            Some(collision),
         )
     }
 }
@@ -224,7 +224,7 @@ impl<W: Write> Engine<W> {
         pulses: impl IntoIterator<Item = GasPulse>,
         native: &mut BTreeMap<u32, NativeState>,
         now: Duration,
-        collision: BlastCollision<'_>,
+        collision: Option<BlastCollision<'_>>,
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
         self.gas_cooldowns
             .0
@@ -253,8 +253,31 @@ impl<W: Write> Engine<W> {
             } else {
                 u32::MAX
             };
-            let observations =
-                self.collect_gas_pulse_characters(origin, falloff, raw_hp, collision)?;
+            let observations = if let Some(collision) = collision {
+                self.collect_gas_pulse_characters(origin, falloff, raw_hp, collision)?
+            } else if projectile_id.is_some() && self.static_frag_world().is_some() {
+                self.static_character_anchors(source.world, Default::default())
+                    .into_iter()
+                    .filter(|(_, point)| {
+                        point
+                            .iter()
+                            .zip(origin)
+                            .map(|(a, b)| (a - b).powi(2))
+                            .sum::<f32>()
+                            < falloff.outer_radius.powi(2)
+                    })
+                    .map(|(target, sample_position)| {
+                        crate::domination_structural_world::BlastObservation {
+                            target: BlastTarget::Character(target),
+                            sample_position,
+                            origin_index: 0,
+                            line_of_damage: true,
+                        }
+                    })
+                    .collect()
+            } else {
+                return Err("gas_grenade_world_required");
+            };
             audit.push(json!({
                 "op": operation, "world": source.world, "attacker": attacker,
                 "origin": origin, "pairs": observations.len(), "projectile_id": projectile_id,

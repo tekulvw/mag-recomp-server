@@ -126,6 +126,29 @@ impl Blind {
     }
 }
 impl Catalog {
+    pub(crate) fn depot(
+        variants: [Variant; 3],
+        strong_duration_s: f32,
+        weak_duration_s: f32,
+        facing_angle_rad: f32,
+    ) -> Self {
+        Self {
+            variants,
+            blind: Blind {
+                strong_duration_s,
+                weak_duration_s,
+                facing_angle_rad,
+                inner_scale: 0.5,
+                outer_scale: 0.,
+                yaw_max: 1023,
+                ray_filter_mask: 0x0040_0601,
+                message_id: 0x0210,
+                duration_integer_bits: 5,
+                duration_fraction_bits: 10,
+            },
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
         Self {
@@ -456,87 +479,20 @@ impl<W: std::io::Write> crate::Engine<W> {
             .position
             .ok_or("flash_terminal_position_required")?;
         let origin = [origin.x, origin.y, origin.z];
-        let collision = self.flash_collision().ok_or("flash_collision_required")?;
-        let contacts = self
-            .projectile_contacts
-            .as_deref()
-            .ok_or("flash_contacts_required")?;
-        let scene = self
-            .collision_world
-            .as_ref()
-            .ok_or("flash_static_world_required")?;
-        let snapshot = self.owner_collision_snapshot(
-            collision.filter_rows[6] | collision.filter_rows[24],
-            OwnerCollisionView {
-                active_position: pose.position,
-                ground,
-            },
-        )?;
         let world = source.reservation.world;
-        let mut budget = collision.limits.max_support_points;
-        let mut mesh_budget = 1_000_000;
-        let sphere = Geometry::Sphere {
-            radius: f64::from(variant.outer_radius_m),
-        };
         let mut messages = Vec::new();
         let mut audit = Vec::new();
-        for body in snapshot.bodies().iter().filter(|b| {
-            b.target.kind == crate::acquisition_volume_damage::TargetKind::Character
-                && collision.filter_rows[6] & (1 << b.layer) != 0
-        }) {
-            let Some(actor) = self.active.iter().chain(self.peers.values()).find(|a| {
-                a.reservation.world == world
-                    && u64::from(0x0380_0000 | u32::from(a.reservation.player))
-                        == body.target.key.id
-            }) else {
-                continue;
-            };
-            if !actor.ready_for_updates
-                || !actor.entered_game
-                || actor.initial_objects.is_none()
-                || actor.is_mounted()
-                || !matches!(actor.life,crate::CharacterLife::Alive {generation,..} if generation==body.target.key.generation)
-            {
-                continue;
-            }
-            if !geometry::penetrates(
-                &sphere,
-                Pose::at(origin.map(f64::from)),
-                &body.shape,
-                body.pose,
-                collision.limits,
-                &mut budget,
-            )? {
-                continue;
-            }
-            let Some((target, anchor)) =
-                self.domination_character_blast_anchor(body.target, world, pose)?
-            else {
-                continue;
-            };
+        let mut deliver = |actor: &crate::Active,
+                           target: crate::acquisition_character_effects::Target,
+                           distance: f32,
+                           ray: Result<bool, &'static str>|
+         -> Result<(), &'static str> {
             let base = if actor.reservation.id == source.reservation.id {
                 pose.position.map(|p| [p.x, p.y, p.z])
             } else {
                 None
             }
             .unwrap_or(self.acquisition_character_position(target)?);
-            let distance = origin
-                .iter()
-                .zip(anchor)
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f32>()
-                .sqrt();
-            let ray = collision.flash_clear_path(
-                scene,
-                &snapshot,
-                (
-                    origin.map(f64::from),
-                    anchor.map(f64::from),
-                    variant.material_penetration,
-                ),
-                contacts,
-                &mut mesh_budget,
-            );
             let duration = ray.and_then(|clear| {
                 catalog.blind.duration(
                     variant,
@@ -575,6 +531,103 @@ impl<W: std::io::Write> crate::Engine<W> {
                     "supported": false, "reason": error,
                 })),
             }
+            Ok(())
+        };
+        // 2.12 flash has zero penetration and zero duration behind cover.
+        // The static frag collector already selects unobstructed row-24 rays.
+        if let Some(scene) = self.static_frag_world() {
+            for hit in self.collect_static_frag_blast(
+                scene,
+                world,
+                origin.map(f64::from),
+                variant.inner_radius_m,
+                variant.outer_radius_m,
+                pose,
+                &mut Vec::new(),
+            )? {
+                if let Some(actor) = self.active.iter().chain(self.peers.values()).find(|actor| {
+                    actor.reservation.world == world
+                        && actor.reservation.player == hit.target.character_id as u16
+                        && actor.life.is_alive()
+                }) {
+                    deliver(actor, hit.target, hit.distance, Ok(true))?;
+                }
+            }
+            return Ok((messages, audit));
+        }
+        let collision = self.flash_collision().ok_or("flash_collision_required")?;
+        let contacts = self
+            .projectile_contacts
+            .as_deref()
+            .ok_or("flash_contacts_required")?;
+        let scene = self
+            .collision_world
+            .as_ref()
+            .ok_or("flash_static_world_required")?;
+        let snapshot = self.owner_collision_snapshot(
+            collision.filter_rows[6] | collision.filter_rows[24],
+            OwnerCollisionView {
+                active_position: pose.position,
+                ground,
+            },
+        )?;
+        let mut budget = collision.limits.max_support_points;
+        let mut mesh_budget = 1_000_000;
+        let sphere = Geometry::Sphere {
+            radius: f64::from(variant.outer_radius_m),
+        };
+        for body in snapshot.bodies().iter().filter(|b| {
+            b.target.kind == crate::acquisition_volume_damage::TargetKind::Character
+                && collision.filter_rows[6] & (1 << b.layer) != 0
+        }) {
+            let Some(actor) = self.active.iter().chain(self.peers.values()).find(|a| {
+                a.reservation.world == world
+                    && u64::from(0x0380_0000 | u32::from(a.reservation.player))
+                        == body.target.key.id
+            }) else {
+                continue;
+            };
+            if !actor.ready_for_updates
+                || !actor.entered_game
+                || actor.initial_objects.is_none()
+                || actor.is_mounted()
+                || !matches!(actor.life,crate::CharacterLife::Alive {generation,..} if generation==body.target.key.generation)
+            {
+                continue;
+            }
+            if !geometry::penetrates(
+                &sphere,
+                Pose::at(origin.map(f64::from)),
+                &body.shape,
+                body.pose,
+                collision.limits,
+                &mut budget,
+            )? {
+                continue;
+            }
+            let Some((target, anchor)) =
+                self.domination_character_blast_anchor(body.target, world, pose)?
+            else {
+                continue;
+            };
+            let distance = origin
+                .iter()
+                .zip(anchor)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f32>()
+                .sqrt();
+            let ray = collision.flash_clear_path(
+                scene,
+                &snapshot,
+                (
+                    origin.map(f64::from),
+                    anchor.map(f64::from),
+                    variant.material_penetration,
+                ),
+                contacts,
+                &mut mesh_budget,
+            );
+            deliver(actor, target, distance, ray)?;
         }
         Ok((messages, audit))
     }

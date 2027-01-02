@@ -438,6 +438,10 @@ fn smoke_runtime_full_late_join_bootstrap_preserves_ordinary_queue_budget() {
 }
 
 fn gas_fixture() -> Engine<Vec<u8>> {
+    gas_engine(false)
+}
+
+pub(crate) fn gas_engine(depot: bool) -> Engine<Vec<u8>> {
     let mut engine = fixture();
     let smoke = engine.smoke_grenades.take().unwrap();
     engine
@@ -449,27 +453,30 @@ fn gas_fixture() -> Engine<Vec<u8>> {
         .unwrap()
         .inventories[MARKSMAN]
         .slots[12] = Some(3);
-    engine.gas_grenades = Some(Arc::new(gas_grenades::Catalog::synthetic(
-        std::array::from_fn(|i| {
-            let s = smoke.variants()[i];
-            gas_grenades::Variant {
-                faction: s.faction,
-                item_id: s.item_id,
-                ammo_token: s.ammo_token,
-                initial_count: s.initial_count,
-                fuse_ms: s.fuse_ms,
-                projectile_lifetime_ms: s.projectile_lifetime_ms,
-                volume_duration_ms: 3000,
-                warmup_ms: 1000,
-                interval_ms: 500,
-                inner_radius_m: 3.0,
-                inner_scale: 0.5,
-                outer_radius_m: 5.0,
-                outer_scale: 0.0,
-                character_hp_per_pulse: 20.0,
-            }
-        }),
-    )));
+    let variants = std::array::from_fn(|i| {
+        let s = smoke.variants()[i];
+        gas_grenades::Variant {
+            faction: s.faction,
+            item_id: s.item_id,
+            ammo_token: s.ammo_token,
+            initial_count: s.initial_count,
+            fuse_ms: s.fuse_ms,
+            projectile_lifetime_ms: s.projectile_lifetime_ms,
+            volume_duration_ms: 3000,
+            warmup_ms: 1000,
+            interval_ms: 500,
+            inner_radius_m: 3.0,
+            inner_scale: 0.5,
+            outer_radius_m: 5.0,
+            outer_scale: 0.0,
+            character_hp_per_pulse: 20.0,
+        }
+    });
+    engine.gas_grenades = Some(Arc::new(if depot {
+        gas_grenades::Catalog::depot(variants)
+    } else {
+        gas_grenades::Catalog::synthetic(variants)
+    }));
     engine
 }
 
@@ -637,13 +644,13 @@ fn gas_grenade_and_leadership_pulse_share_one_current_life_cooldown() {
                 }],
                 native,
                 now,
-                domination_structural_world::BlastCollision {
+                Some(domination_structural_world::BlastCollision {
                     filter_rows: &rows,
                     limits: Default::default(),
                     sequences: &Default::default(),
                     material_costs: &Default::default(),
                     terrain_materials: None,
-                },
+                }),
             )
         })
         .unwrap();
@@ -673,4 +680,84 @@ fn gas_grenade_unresolved_firer_keeps_the_historical_projectile_source() {
     assert!(victim.life.damage_health().unwrap().1 < 400);
     assert_eq!(victim.last_damage.last_attacker, u32::MAX);
     assert_eq!(victim.last_damage.last_source_object, 0x1380_0000);
+}
+
+#[test]
+fn v212_gas_depot_equipment_needs_no_legacy_skill() {
+    let mut engine = gas_engine(true);
+    let request = rocket_fixture::launch_wire(&engine, 3, 4);
+    dispatch(&mut engine, &request, 1000).unwrap();
+    assert_eq!(engine.active.as_ref().unwrap().grenade_remaining, 1);
+    drain_shared(&mut engine, 1000);
+    let terminal = owner_terminal(&engine, 1101);
+    dispatch(&mut engine, &terminal, 1101).unwrap();
+    assert!(
+        engine.active.as_ref().unwrap().smoke_volumes.volumes()[0]
+            .poison
+            .is_some()
+    );
+}
+
+#[test]
+fn v212_smoke_late_join_cleanup_and_sight_use_the_detonation() {
+    use protocol_v212::{
+        OptIn,
+        live::{Dialect, Inbound, LiveConfig},
+    };
+    let dialect = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    let mut engine = fixture();
+    let variants = engine
+        .smoke_grenades
+        .take()
+        .unwrap()
+        .variants()
+        .try_into()
+        .unwrap();
+    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 3.)));
+    let mut request = rocket_fixture::launch_wire(&engine, 3, 4);
+    request[..2].copy_from_slice(&0x0222u16.to_be_bytes());
+    let Inbound::Forward(launch) = dialect.inbound(&request).unwrap() else {
+        panic!("launch dropped")
+    };
+    dispatch(&mut engine, &launch, 1000).unwrap();
+    drain_shared(&mut engine, 1000);
+    let terminal = dialect.outbound(&owner_terminal(&engine, 1100));
+    let Inbound::Forward(report) = dialect.inbound(&terminal.messages[0]).unwrap() else {
+        panic!("terminal dropped")
+    };
+    dispatch(&mut engine, &report, 1100).unwrap();
+    let now = Duration::from_millis(1100);
+    let state = &engine.active.as_ref().unwrap().smoke_volumes;
+    let mut packets = state
+        .snapshot_packets(1100, now, engine.wire_profile)
+        .unwrap();
+    packets.extend(state.removal_packets(1850, engine.wire_profile).unwrap());
+    assert_eq!(packets.len(), 4);
+    for (packet, family) in packets.iter().zip([20, 20, 5, 5]) {
+        let out = dialect.outbound(packet);
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+        assert_eq!(out.messages.len(), 1);
+        let wire = &out.messages[0];
+        let mut bits = replication::BitReader::with_profile(wire, engine.wire_profile);
+        bits.position = 96;
+        assert_eq!(bits.read(23), Ok(1 << family));
+        if family == 5 {
+            let removal =
+                smoke_volume_replication::is_removal(packet, engine.wire_profile).is_some();
+            assert_eq!(wire.len(), if removal { 22 } else { 30 });
+            bits.position = 151;
+            assert_eq!(bits.read(1), Ok(1));
+            assert_eq!(bits.read(16), Ok(0));
+            assert_eq!(bits.read(2), Ok(if removal { 2 } else { 3 }));
+        }
+    }
+    let ray = ([-10., 2.5, 2.5], [10., 2.5, 2.5]);
+    let screens = engine.smoke_screens(now);
+    assert!(screens.blocks(ray.0, ray.1));
+    assert!(!screens.blocks(ray.0, [-9., 2.5, 2.5]));
+    assert!(
+        !engine
+            .smoke_screens(Duration::from_millis(1850))
+            .blocks(ray.0, ray.1)
+    );
 }
