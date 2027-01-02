@@ -323,3 +323,35 @@ fn a_new_life_counts_each_equipment_gear_from_its_own_item() {
         [0, 0]
     );
 }
+
+#[test]
+fn early_smoke_report_creates_one_volume_on_the_world_tick() {
+    let mut engine = sabotage_fixture();
+    engine.enable_world_ticks();
+    let launch = launch_wire(&engine, u16::from(SLOT), 5);
+    let terminal = owner_terminal(&engine, 1099);
+    let mut wire = Delivered::default();
+    wire.event(&mut engine, &launch, 1000);
+    wire.event(&mut engine, &terminal, 1099);
+    assert!(actor(&engine, THROWER).smoke_volumes.volumes().is_empty());
+    for ms in [1100, 1150] {
+        let reply = engine.tick_world(Duration::from_millis(ms), 1, "tick".into());
+        assert!(reply.ok, "{:?}", reply.error);
+        wire.take(reply.messages);
+    }
+    let volumes = actor(&engine, THROWER).smoke_volumes.volumes();
+    assert_eq!(volumes.len(), 1);
+    assert_eq!(volumes[0].expires, Duration::from_millis(1100 + VOLUME_MS));
+    assert_eq!(
+        wire.count(&engine, OBSERVER, |p| is_state_two(p, &engine)),
+        1
+    );
+    assert_eq!(
+        wire.count(&engine, OBSERVER, |p| is_volume_creation(p, &engine)),
+        1
+    );
+    assert_eq!(
+        wire.count(&engine, THROWER, |p| is_state_two(p, &engine)),
+        0
+    );
+}

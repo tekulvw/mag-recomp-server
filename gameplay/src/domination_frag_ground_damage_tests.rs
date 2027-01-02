@@ -308,6 +308,31 @@ fn domination_frag_ground_rejects_stale_terminal_and_rolls_back_on_record_refusa
 }
 
 #[test]
+fn early_frag_report_hits_ground_and_helo_like_an_on_time_report() {
+    let resolve = |report_ms| {
+        let mut engine = fixture(APC, 1, true);
+        add_helo(&mut engine);
+        let wire = owner_terminal(&engine, 200);
+        dispatch(&mut engine, &wire, report_ms).unwrap();
+        engine
+            .tick_reported_projectiles(std::time::Duration::from_millis(1100), 1)
+            .unwrap();
+        let state = &engine.domination_gameplay.as_ref().unwrap().state;
+        (
+            damage_wire(&engine, APC).health_quarter_points,
+            state.helo.as_ref().unwrap().carriers[0]
+                .damage
+                .wire
+                .health_quarter_points,
+        )
+    };
+    let on_time = resolve(1100);
+    assert_eq!(on_time.0, 502);
+    assert!(on_time.1 < 400);
+    assert_eq!(resolve(1099), on_time);
+}
+
+#[test]
 fn domination_frag_ground_preserves_existing_helo_frag_damage() {
     let helo_health = |enabled| {
         let mut engine = fixture(APC, 1, enabled);

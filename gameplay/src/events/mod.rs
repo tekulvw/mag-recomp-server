@@ -53,10 +53,11 @@ pub(super) struct EventInput {
     pub payload_hex: String,
 }
 
-struct PlanningContext<'a, W: Write> {
+// A tick can use the effect planners with D = () without fabricating a packet.
+struct PlanningContext<'a, W: Write, D = &'a DecodedEvent<'a>> {
     engine: &'a Engine<W>,
     active: &'a Active,
-    decoded: &'a DecodedEvent<'a>,
+    decoded: D,
     now: Duration,
     next_sequence: u32,
     history_available: bool,
@@ -807,9 +808,77 @@ impl<W: Write> Engine<W> {
         if self.has_hospital_turrets() && plan.replication.emplacement_creation.is_some() {
             plan.hospital_late_join = self.hospital_turret_late_join(now)?;
         }
-        self.stage_ground_gunner_revocations(&mut plan, now)?;
-        self.stage_turret_aim_budget(&mut plan);
-        statistics::stage(self, &mut plan)?;
+        self.prepare_commit(&mut plan, now)?;
+        let gameplay_denial = plan.gameplay_denial.or_else(|| {
+            if decoded_log["type"] == "command_ability" && decoded_log["accepted"] == false {
+                decoded_log["reason"].as_str()
+            } else {
+                None
+            }
+        });
+        self.last_gameplay_denial = plan.gameplay_denial;
+        // This is the final direct batch, including the owner reply and clock.
+        // Messages that do not fit in one reply wait for the next (see
+        // `direct_replies`); only one too large for any reply is denied here,
+        // before terminal, facing, ammo or history state is committed.
+        crate::direct_replies::check_sizes(&plan.messages)?;
+        self.record(
+            json!({
+                "op": "event",
+                "reservation_id": event.reservation_id,
+                "world_id": event.world_id,
+                "player_id": event.player_id,
+                "transport": event.transport,
+                "direction": event.direction,
+                "rt_type": event.rt_type,
+                "plugin_id": event.plugin_id,
+                "payload_hex": event.payload_hex.to_ascii_lowercase(),
+                "decoded": decoded_log,
+                "leadership_changes": plan.leadership.audit(),
+                "peer_lives":plan.combat.peer_lives.iter().map(|(id,life)|json!({"reservation_id":id,"life":format!("{life:?}")})).collect::<Vec<_>>(),
+                "new_life":plan.combat.new_life.map(|life|format!("{life:?}")),
+                "death_notifications": plan.combat.death_notifications.iter().map(|p| p.audit()).collect::<Vec<_>>(),
+                "falling_death_notice": plan.combat.falling_death_notice.as_ref().map(|p| p.audit()),
+                "self_kill_notice": plan.combat.self_kill_notice.as_ref().map(|p| p.audit()),
+                "bot_firearm_kd": plan.combat.bot_firearm_kd.as_ref().map(bot_firearm_kd::Plan::audit),
+                "firearm_assists": plan.combat.firearm_assists.as_ref().map(firearm_assists::Plan::audit),
+                "ordered_health": plan.replication.ordered_health.as_ref().map(|p| protocol::encode_hex(p)),
+                "ordered_seat": plan.replication.ordered_seat.as_ref().map(|p| protocol::encode_hex(p)),
+                "domination_sequence_batches": plan.replication.domination_sequence_batches.iter()
+                    .map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
+                "ground_turret_packets": plan.ground_turret_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
+                "ground_gunner_revocations": plan.ground_gunner_revocations.iter().map(|(index, owner, packets)| json!({
+                    "vehicle_index": index, "owner": owner,
+                    "packets": packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>()
+                })).collect::<Vec<_>>(),
+                "hospital_aim_packets": plan.hospital_aim_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
+                "hospital_redeploy_ownership": plan.hospital_redeploy_ownership.as_ref().map(|packet| protocol::encode_hex(packet)),
+                "hospital_late_join": plan.hospital_late_join.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
+                "messages": plan.messages,
+                "guided_warnings":plan.guided_warnings.as_ref().map(|c|c.audit()),
+                "rewards": plan.combat.new_rewards,
+                "rejection": plan.rejection,
+                "gameplay_denial": gameplay_denial,
+                "clock_points": plan.session.clock_points,
+                "representation": if event.rt_type == 0x3d {
+                    "plugin_application"
+                } else {
+                    "scert_body_canonical"
+                },
+            }),
+            wall_secs,
+        )?;
+        if let Some(code) = plan.rejection {
+            return Err(code);
+        }
+        self.commit_event(&event, decoded, plan, now)
+    }
+
+    fn prepare_commit(&self, plan: &mut EventPlan, now: Duration) -> Result<(), &'static str> {
+        let active = self.active.as_ref().ok_or("no_reservation")?;
+        self.stage_ground_gunner_revocations(plan, now)?;
+        self.stage_turret_aim_budget(plan);
+        statistics::stage(self, plan)?;
         if let Some(points) = plan.session.clock_points {
             let score = protocol::ScoreChange {
                 team: 0,
@@ -817,9 +886,9 @@ impl<W: Write> Engine<W> {
                 reason: protocol::ScoreChangeReason::TimedBleed,
             };
             plan.messages.push(OutboundMessage {
-                reservation_id: event.reservation_id.clone(),
-                world_id: event.world_id,
-                player_id: event.player_id,
+                reservation_id: active.reservation.id.clone(),
+                world_id: active.reservation.world,
+                player_id: active.reservation.player,
                 plugin_id: 1,
                 payload_hex: protocol::encode_hex(&score.encode_with_profile(self.wire_profile)?),
             });
@@ -888,69 +957,7 @@ impl<W: Write> Engine<W> {
         if let Some(assists) = &plan.combat.firearm_assists {
             assists.check_before_record(self)?;
         }
-        let gameplay_denial = plan.gameplay_denial.or_else(|| {
-            if decoded_log["type"] == "command_ability" && decoded_log["accepted"] == false {
-                decoded_log["reason"].as_str()
-            } else {
-                None
-            }
-        });
-        self.last_gameplay_denial = plan.gameplay_denial;
-        // This is the final direct batch, including the owner reply and clock.
-        // Messages that do not fit in one reply wait for the next (see
-        // `direct_replies`); only one too large for any reply is denied here,
-        // before terminal, facing, ammo or history state is committed.
-        crate::direct_replies::check_sizes(&plan.messages)?;
-        self.record(
-            json!({
-                "op": "event",
-                "reservation_id": event.reservation_id,
-                "world_id": event.world_id,
-                "player_id": event.player_id,
-                "transport": event.transport,
-                "direction": event.direction,
-                "rt_type": event.rt_type,
-                "plugin_id": event.plugin_id,
-                "payload_hex": event.payload_hex.to_ascii_lowercase(),
-                "decoded": decoded_log,
-                "leadership_changes": plan.leadership.audit(),
-                "peer_lives":plan.combat.peer_lives.iter().map(|(id,life)|json!({"reservation_id":id,"life":format!("{life:?}")})).collect::<Vec<_>>(),
-                "new_life":plan.combat.new_life.map(|life|format!("{life:?}")),
-                "death_notifications": plan.combat.death_notifications.iter().map(|p| p.audit()).collect::<Vec<_>>(),
-                "falling_death_notice": plan.combat.falling_death_notice.as_ref().map(|p| p.audit()),
-                "self_kill_notice": plan.combat.self_kill_notice.as_ref().map(|p| p.audit()),
-                "bot_firearm_kd": plan.combat.bot_firearm_kd.as_ref().map(bot_firearm_kd::Plan::audit),
-                "firearm_assists": plan.combat.firearm_assists.as_ref().map(firearm_assists::Plan::audit),
-                "ordered_health": plan.replication.ordered_health.as_ref().map(|p| protocol::encode_hex(p)),
-                "ordered_seat": plan.replication.ordered_seat.as_ref().map(|p| protocol::encode_hex(p)),
-                "domination_sequence_batches": plan.replication.domination_sequence_batches.iter()
-                    .map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
-                "ground_turret_packets": plan.ground_turret_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
-                "ground_gunner_revocations": plan.ground_gunner_revocations.iter().map(|(index, owner, packets)| json!({
-                    "vehicle_index": index, "owner": owner,
-                    "packets": packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>()
-                })).collect::<Vec<_>>(),
-                "hospital_aim_packets": plan.hospital_aim_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
-                "hospital_redeploy_ownership": plan.hospital_redeploy_ownership.as_ref().map(|packet| protocol::encode_hex(packet)),
-                "hospital_late_join": plan.hospital_late_join.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
-                "messages": plan.messages,
-                "guided_warnings":plan.guided_warnings.as_ref().map(|c|c.audit()),
-                "rewards": plan.combat.new_rewards,
-                "rejection": plan.rejection,
-                "gameplay_denial": gameplay_denial,
-                "clock_points": plan.session.clock_points,
-                "representation": if event.rt_type == 0x3d {
-                    "plugin_application"
-                } else {
-                    "scert_body_canonical"
-                },
-            }),
-            wall_secs,
-        )?;
-        if let Some(code) = plan.rejection {
-            return Err(code);
-        }
-        self.commit_event(&event, decoded, plan, now)
+        Ok(())
     }
 
     fn stage_ground_gunner_revocations(
@@ -1079,9 +1086,24 @@ impl<W: Write> Engine<W> {
         &mut self,
         event: &EventInput,
         decoded: &DecodedEvent<'_>,
+        plan: EventPlan,
+        now: Duration,
+    ) -> Result<Vec<OutboundMessage>, &'static str> {
+        self.commit_plan(Some((event, decoded)), plan, now)
+    }
+
+    fn commit_plan(
+        &mut self,
+        input: Option<(&EventInput, &DecodedEvent<'_>)>,
         mut plan: EventPlan,
         now: Duration,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        let world = self
+            .active
+            .as_ref()
+            .ok_or("no_reservation")?
+            .reservation
+            .world;
         let previously_driving = self.active_ground_drivers();
         let takes_seat = plan.session.takes_seat();
         let respawned = plan.replication.spawn_delta.is_some();
@@ -1172,7 +1194,10 @@ impl<W: Write> Engine<W> {
             if fields.primary.is_some()
                 && let CharacterLife::Alive { generation, .. } = self.active.as_ref().unwrap().life
             {
-                self.alpha_turret_reporter = Some((event.reservation_id.clone(), generation));
+                self.alpha_turret_reporter = Some((
+                    self.active.as_ref().unwrap().reservation.id.clone(),
+                    generation,
+                ));
             }
         }
         let squad_changed = plan.session.squad_catalog.is_some();
@@ -1189,7 +1214,8 @@ impl<W: Write> Engine<W> {
         }
         let source_frag_owner_updates = self.source_frag_owner_updates();
         let active = self.active.as_mut().unwrap();
-        if let Some((update, report)) = decoded.owner_update()
+        if let Some((event, decoded)) = input
+            && let Some((update, report)) = decoded.owner_update()
             && update.header.client_index == 0
             && update.header.nak_sequence == 0
             && update.header.sequence > active.latest_owner_sequence
@@ -1435,7 +1461,9 @@ impl<W: Write> Engine<W> {
         if let Some(deadline) = plan.session.published_wave_deadline {
             active.published_wave_deadline = Some(deadline);
         }
-        active.last_event = now;
+        if input.is_some() {
+            active.last_event = now;
+        }
         if plan.session.new_claim.is_some() {
             active.claimed = plan.session.new_claim;
         }
@@ -1662,7 +1690,7 @@ impl<W: Write> Engine<W> {
                     .peers
                     .values_mut()
                     .chain(self.active.iter_mut())
-                    .filter(|actor| hospital_blast_damage_recipient(actor, event.world_id))
+                    .filter(|actor| hospital_blast_damage_recipient(actor, world))
                 {
                     actor.queue_shared(packet.clone());
                 }
@@ -1681,7 +1709,7 @@ impl<W: Write> Engine<W> {
                     .peers
                     .values_mut()
                     .chain(self.active.iter_mut())
-                    .filter(|actor| source_helo_damage_recipient(actor, event.world_id))
+                    .filter(|actor| source_helo_damage_recipient(actor, world))
                 {
                     actor.queue_shared(packet.clone());
                 }
@@ -1714,6 +1742,9 @@ impl<W: Write> Engine<W> {
             if let Some(active) = self.active.as_mut().filter(|a| a.initial_objects.is_some()) {
                 // It waits only to keep its place, and is never sent again: a
                 // full queue must not evict the player for it.
+                if input.is_none() {
+                    active.ordered_health_pending = true;
+                }
                 if respawned {
                     active.queue_respawn(form_for(active.reservation.player), takes_seat);
                 } else {
@@ -1725,11 +1756,16 @@ impl<W: Write> Engine<W> {
                 .values_mut()
                 .filter(|a| a.initial_objects.is_some())
             {
+                if input.is_none() {
+                    peer.ordered_health_pending = true;
+                }
                 peer.queue_shared(form_for(peer.reservation.player));
             }
         }
         // The relay of this event's update to the peers follows the commit.
-        self.split_update = plan.replication.split_update;
+        if input.is_some() {
+            self.split_update = plan.replication.split_update;
+        }
         if let Some((index, turret)) = plan.ground_turret {
             let accepts = !turret.has_grant()
                 || (self.ground_vehicle_is_operational(index)
@@ -1813,7 +1849,7 @@ impl<W: Write> Engine<W> {
                 .iter_mut()
                 .chain(self.peers.values_mut())
                 .filter(|actor| {
-                    actor.reservation.world == event.world_id
+                    actor.reservation.world == world
                         && actor.initial_objects.is_some()
                         && actor.emplacement_creation.is_some()
                 })
@@ -1845,7 +1881,8 @@ impl<W: Write> Engine<W> {
                 active.queue_seat_transition(packet);
             }
         }
-        if let Some(active) = self.active.as_mut()
+        if input.is_some()
+            && let Some(active) = self.active.as_mut()
             && active.seat_update_waiting()
         {
             // The player's own view of its seat is out of date until then.

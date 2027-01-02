@@ -36,6 +36,31 @@ fuse still governs detonation. Reported expiry or an unknown position does not
 become a damage source. Retail uses four projectile slots and prototype uses three.
 This path does not reconstruct native grenade flight, bounce or contact physics.
 
+## Report timing
+
+An accepted state 2 or 4 can arrive before the fuse measured from server
+launch receipt. The owner update still resolves reports that are due. With
+a world subscription, the first 50 ms world tick at or past the fuse also
+checks pending reports, including those of silent players. The two paths
+consume the same flight in slot order. Neither subtracts a network allowance
+from the fuse. No report means no explosion.
+
+A tick uses the current installed poses and processes throwers by player
+index. Leaving, dying or entering a new life cancels a live throw as on the
+owner path. Once a blast has been evaluated, a self-kill does not cancel
+doses already owed to other players. The tick also drains those left after
+an on-time owner reply, preserving queue order. Health updates use each
+recipient's reliable queue. The tick leaves the owner's incoming sequence
+and idle clock alone.
+
+Look for `op=projectile_tick` with `projectile_terminals` and
+`applied_damage`. Additional doses have separate records at the same
+`timestamp_ms`. Configured smoke and gas use `smoke_terminals`, and flash
+uses `flash_terminals`. A terminal already consumed in an owner event
+stays in that event's audit.
+
+## Damage evaluation
+
 The Character collector tests current represented collision bodies against the
 blast sphere, uses the current stance-adjusted Character anchor for radial falloff,
 and traces one layer-24 material ray. Accepted same-event on-foot position and
@@ -46,14 +71,13 @@ world used for hospital rocket contacts.
 
 Qualified damage retains the callback's Character armor inputs, native location
 and type, encoded direction and the admitted projectile's object identity.
-Reservation and life generation bind each queued target. Existing owner-reply
-health, incapacitation, statistics and reward handling consume the recorded
-pending dose. Armor and team modifiers are captured at detonation; later replies
-recheck current reservation, life and mount eligibility and existing downed-life
-rules. This is the replacement's established queue timing, not a claim of the
-native immediate callback order. The bounded queue withholds excess new doses
-and records its capacity denial. The owner event records before installing
-terminal, position, queue or damage changes. Configured source handling takes precedence over the
+Reservation and life generation bind each queued target. Both paths use
+the same health, incapacitation, statistics and reward handling. Armor and
+team modifiers are captured at detonation. Each dose rechecks reservation,
+life, mount eligibility and downed-life rules. The bounded queue withholds
+excess new doses and records its capacity denial. Each plan is recorded
+before installing terminal, position, queue or damage changes. Configured
+source handling takes precedence over the
 legacy development route, so a terminal cannot apply both paths.
 
 Each qualified ordinary-frag dose carries private server-side provenance:
