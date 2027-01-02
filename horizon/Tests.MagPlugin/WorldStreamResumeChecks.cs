@@ -209,6 +209,9 @@ internal static partial class LeadershipProgressionChecks
         public int Refusals { get; private set; }
         /// <summary>What the current process advertises. It refuses subscription options it does not list.</summary>
         public volatile string[] Capabilities = { "world_stream_resume_v1", "event_replay_v1" };
+        public int UnansweredHellos;
+        public Task HelloAnswered = Task.CompletedTask;
+        public volatile bool RefusePositions;
         /// <summary>Optional match profiles; a process then admits only after it selected and configured one.</summary>
         public Func<JsonArray> Profiles;
         /// <summary>Shutting down: reserves are refused, and marked on what a subscriber that asked receives.</summary>
@@ -371,6 +374,8 @@ internal static partial class LeadershipProgressionChecks
                     lock (_gate) _requests.Add(request);
                     if (op == "hello")
                     {
+                        if (Interlocked.Decrement(ref UnansweredHellos) >= 0) return;
+                        await HelloAnswered.WaitAsync(_stop.Token);
                         response["capabilities"] = new JsonArray(new[] { "committed_loadout_selection_v1", "active_loadout_refresh_v1" }
                             .Concat(Capabilities).Select(capability => (JsonNode)JsonValue.Create(capability)).ToArray());
                         if (Profiles != null) response["match_profiles"] = Profiles();
@@ -439,6 +444,7 @@ internal static partial class LeadershipProgressionChecks
             {
                 bool refuse; lock (_gate) refuse = _refuse;
                 string error = refuse ? "world_subscription_exists" : null;
+                if (RefusePositions && request.ContainsKey("positions")) error = "invalid_subscription";
                 foreach (var (option, capability) in new[] { ("positions", "world_stream_resume_v1"), ("resume", "world_stream_resume_v1"),
                     ("voice_groups", "voice_groups_v1"), ("control_plane", "control_plane_rebind_v1"), ("drain_notices", "worker_drain_v1") })
                     if (request.ContainsKey(option) && !Capabilities.Contains(capability)) error = "invalid_subscription";

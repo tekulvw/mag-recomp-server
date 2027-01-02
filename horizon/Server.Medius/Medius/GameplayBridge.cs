@@ -65,6 +65,8 @@ namespace Server.Medius {
   }
   public async Task<bool> RequestAsync(object request) => (await ExchangeAsync(request,false))?.Ok == true;
   public Task<GameplayBridgeResponse> RequestHelloAsync(object request) => ExchangeAsync(request,true);
+  internal Task<GameplayBridgeResponse> RequestHelloAsync(object request,CancellationToken cancellation) =>
+   ExchangeAsync(request,true,RequestDeadline,cancellation);
   public Task<GameplayBridgeResponse> RequestLoadoutSelectionSettlementAsync(object request) => ExchangeAsync(request,true);
   public Task<GameplayBridgeResponse> RequestEventAsync(object request) => ExchangeAsync(request,true,EventDeadline);
   public Task<GameplayBridgeResponse> RequestProgressionAsync(object request) => ExchangeAsync(request,true);
@@ -231,12 +233,13 @@ namespace Server.Medius {
    return entry;
   }
   Task<GameplayBridgeResponse> ExchangeAsync(object request,bool eventReply)=>ExchangeAsync(request,eventReply,RequestDeadline);
-  async Task<GameplayBridgeResponse> ExchangeAsync(object request,bool eventReply,TimeSpan timeout) {
+  async Task<GameplayBridgeResponse> ExchangeAsync(object request,bool eventReply,TimeSpan timeout,CancellationToken cancellation=default) {
    var elapsed=Stopwatch.StartNew();
    bool sending=false;
    GameplayBridgeResponse Failed(GameplayBridgeFailure failure)=>MarkUnsent(GameplayBridgeResponse.Failed(failure,elapsed.ElapsedMilliseconds));
    GameplayBridgeResponse MarkUnsent(GameplayBridgeResponse reply) { reply.RequestNotSent=!sending; return reply; }
-   using var deadline=new CancellationTokenSource(timeout);
+   using var deadline=cancellation.CanBeCanceled?CancellationTokenSource.CreateLinkedTokenSource(cancellation):new CancellationTokenSource();
+   deadline.CancelAfter(timeout);
    try {
     var body=JsonSerializer.SerializeToUtf8Bytes(request); if(body.Length>65536) return Failed(GameplayBridgeFailure.InvalidRequest);
     using var sent=JsonDocument.Parse(body);var root=sent.RootElement;

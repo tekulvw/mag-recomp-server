@@ -177,14 +177,17 @@ internal static partial class LeadershipProgressionChecks
         catch (TimeoutException) { return false; }
     }
 
-    static void WithLegacyWorld(string[] capabilities, Func<LocalDmeHost, ResumableGameplay, Func<Task<MagJoinGameResponse>>, Task> test) => WithDirectory(directory =>
+    static void WithLegacyWorld(string[] capabilities, Func<LocalDmeHost, ResumableGameplay, Func<Task<MagJoinGameResponse>>, Task> test,
+        bool retail212 = false) => WithDirectory(directory =>
     {
-        var store = AdoptionStore(directory, "legacy", ("alpha", 0));
+        var store = retail212 ? WorkerCapabilityStore(directory) : AdoptionStore(directory, "legacy", ("alpha", 0));
         var settings = Server.Medius.Program.Settings;
         int previous = settings.MagApplicationId;
+        uint previousProtocol = settings.MagProtocolVersion;
         settings.MagApplicationId = 20231;
+        if (retail212) settings.MagProtocolVersion = 1793;
         try { Run().GetAwaiter().GetResult(); }
-        finally { settings.MagApplicationId = previous; }
+        finally { settings.MagApplicationId = previous; settings.MagProtocolVersion = previousProtocol; }
 
         async Task Run()
         {
