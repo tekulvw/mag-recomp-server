@@ -123,6 +123,7 @@ fn blow_up_truck(engine: &mut Engine<Vec<u8>>) -> Vec<Value> {
                 policy: Some(&state.ground_damage),
                 filter_row: rows[6],
                 limits: Default::default(),
+                frago: Default::default(),
                 domination_blast: Some((
                     BlastCollision {
                         filter_rows: &rows,
@@ -301,4 +302,28 @@ fn a_truck_that_blows_up_hurts_a_player_who_reports_not_ready() {
     crate::spawn_progression::tests::report_ready(&mut engine, false, 1050);
     blow_up_truck(&mut engine);
     assert!(!alive_at_full_health(&engine));
+}
+
+#[test]
+fn vehicle_destroyed_xp_motor_pool_truck_must_be_sent() {
+    for (families, expected) in [(WITH_GROUND, 1), (DEPLOYED, 0)] {
+        let mut engine = world(families, CharacterPosition { x: 40., ..TARGET });
+        let other = crate::manual_ground_repair_domination_tests::add_peer(&mut engine, 1, 0, 0);
+        crate::vehicle_rewards::enable(engine.peers.get_mut(&other).unwrap(), 2);
+        let ground = engine.ground_runtime.as_mut().unwrap();
+        let key = ground.get(MOTOR_POOL).unwrap().key;
+        ground
+            .apply_explosion_damage(key, 500., 0x0380_0001)
+            .unwrap();
+        blow_up_truck(&mut engine);
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|r| r.kind == progression::RewardKind::EnemyVehicleDestroyed
+                    && r.player_id == 1)
+                .count(),
+            expected
+        );
+    }
 }

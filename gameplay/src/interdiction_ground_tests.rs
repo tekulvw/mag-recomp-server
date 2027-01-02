@@ -940,3 +940,48 @@ fn a_walled_in_apc_lets_its_occupants_out_at_the_alternate_insertion() {
     let away = (f64::from(feet.x) - x - 30.).hypot(f64::from(feet.z));
     assert!(away <= 3.01, "{feet:?}");
 }
+
+#[test]
+fn vehicle_destroyed_xp_interdiction_opposing_apcs_score_again_only_after_respawn() {
+    let world = World::new();
+    let mut engine = started(&world);
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        crate::vehicle_rewards::enable(actor, 5);
+    }
+    run(&mut engine, 100, 1000);
+    let kill = |e: &mut Engine<Vec<u8>>, side: usize, attacker| {
+        let key = apc(e, side).key;
+        e.ground_runtime
+            .as_mut()
+            .unwrap()
+            .apply_explosion_damage(key, 500., attacker)
+            .unwrap();
+    };
+    kill(&mut engine, 1, 0x0380_0000);
+    kill(&mut engine, 0, 0x0380_0000);
+    run(&mut engine, 1100, 3000);
+    let awards = |e: &Engine<Vec<u8>>| {
+        e.pending_reward_batch()
+            .into_iter()
+            .filter(|r| r.kind == crate::progression::RewardKind::EnemyVehicleDestroyed)
+            .collect::<Vec<_>>()
+    };
+    let first = awards(&engine);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].player_id, first[0].units, first[0].frago),
+        (0, 1, None)
+    );
+    let mut now = 3100;
+    while now < 90_000 && apc(&engine, 1).state != 2 {
+        engine.tick_match_clock(at(now), 1).unwrap();
+        now += 100;
+    }
+    assert_eq!(apc(&engine, 1).state, 2);
+    assert_eq!(awards(&engine), first);
+    kill(&mut engine, 1, 0x0380_0000);
+    run(&mut engine, now, now + 200);
+    let both = awards(&engine);
+    assert_eq!(both.len(), 2);
+    assert_ne!(both[0].reward_id, both[1].reward_id);
+}

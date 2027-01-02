@@ -206,6 +206,7 @@ mod resources;
 mod reward_outbox;
 mod v212_surplus;
 mod vehicle_hit_areas;
+mod vehicle_rewards;
 mod vehicle_routes;
 mod verified_read;
 mod world_bounds;
@@ -394,6 +395,8 @@ pub struct Character {
     pub extended_objective_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repair_rewards_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_destroyed_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist_rewards_enabled: Option<bool>,
 }
@@ -3065,6 +3068,9 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
+        if self.v212_enabled.is_some() {
+            capabilities.push("vehicle_destroyed_rewards_v1".into());
+        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }

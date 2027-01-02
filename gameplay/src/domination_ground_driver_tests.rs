@@ -454,6 +454,7 @@ pub(super) fn destroy_vehicle(engine: &mut Engine<Vec<u8>>, index: u16, now_ms: 
                 policy: None,
                 filter_row: 0,
                 limits: Default::default(),
+                frago: Default::default(),
                 domination_blast: Some((
                     BlastCollision {
                         filter_rows: &[0; 32],
@@ -581,6 +582,7 @@ fn a_destroyed_apc_kills_the_bots_at_its_wheel_and_gun_and_its_passenger() {
                 policy: None,
                 filter_row: 0,
                 limits: Default::default(),
+                frago: Default::default(),
                 domination_blast: Some((
                     BlastCollision {
                         filter_rows: &[0; 32],

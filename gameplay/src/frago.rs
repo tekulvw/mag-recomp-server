@@ -12,6 +12,8 @@ pub(crate) struct Frame<'a> {
     pub active_reservation: Option<&'a str>,
     pub position: Option<[f32; 3]>,
     pub ground: Option<&'a acquisition_ground_runtime::Runtime>,
+    /// Domination takes the world out of the engine for its Sim update.
+    pub domination_assignments: Option<&'a [Option<domination_gameplay_effects::OwnedAssignment>]>,
     pub helo: Option<&'a domination_helo::FleetRuntime>,
 }
 
@@ -155,7 +157,9 @@ impl<W: Write> Engine<W> {
     ) -> progression::RewardEvent {
         if !matches!(
             event.kind,
-            progression::RewardKind::EnemyKilled | progression::RewardKind::EnemyKillAssist
+            progression::RewardKind::EnemyKilled
+                | progression::RewardKind::EnemyKillAssist
+                | progression::RewardKind::EnemyVehicleDestroyed
         ) || event.units != 1
             || !killer
                 .reservation
@@ -255,7 +259,12 @@ impl<W: Write> Engine<W> {
             actor,
             context_position,
             frame,
-            self.frago_assignment(actor),
+            match frame.domination_assignments {
+                Some(orders) => orders
+                    .get(usize::from(actor.squad_catalog.squad_index()))
+                    .and_then(|o| o.map(|o| o.assignment)),
+                None => self.frago_assignment(actor),
+            },
         )
     }
     fn frago_with_assignment(

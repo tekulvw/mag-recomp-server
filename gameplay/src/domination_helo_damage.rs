@@ -166,6 +166,7 @@ pub(crate) struct HullDamage {
     pub(crate) wire: replication::VehicleDamage,
     pub(crate) state: replication::VehicleState,
     destroyed_age: f32,
+    pub(crate) attacker_retired: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -191,6 +192,7 @@ impl HullDamage {
             },
             state: replication::VehicleState::Operational,
             destroyed_age: 0.,
+            attacker_retired: false,
         }
     }
 
@@ -257,6 +259,7 @@ impl HullDamage {
             return Ok(false);
         }
         self.wire.last_attacker = dose.attacker;
+        self.attacker_retired = false;
         self.wire.last_location_and_type = dose.location_and_type;
         self.wire.last_source_object = dose.source_object;
         self.wire.last_user_data = dose.user_data;

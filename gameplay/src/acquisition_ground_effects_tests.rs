@@ -45,6 +45,34 @@ fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec
 
 /// Destroyed by the plant of a bot of this team, else by the other player.
 fn destruction_fixture_by(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
+    let mut engine = before_destruction_update(wall, planter);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
+        .unwrap();
+    assert_eq!(
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(4)
+            .unwrap()
+            .state,
+        3
+    );
+    assert!(
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(4)
+            .unwrap()
+            .health_quarter_points
+            > 0
+    );
+    engine
+}
+
+fn before_destruction_update(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
     let mut engine =
         ground_firearm_fixture(135., false).with_collision_world(destruction_scene(wall));
     let sha = engine
@@ -126,29 +154,7 @@ fn destruction_fixture_by(wall: bool, planter: Option<u8>) -> Engine<Vec<u8>> {
     } else {
         ground_hit(&mut engine, 3300).unwrap();
     }
-    engine
-        .tick_acquisition_objectives(Duration::from_millis(3300), 3)
-        .unwrap();
-    assert_eq!(
-        engine
-            .ground_runtime
-            .as_ref()
-            .unwrap()
-            .get(4)
-            .unwrap()
-            .state,
-        3
-    );
-    assert!(
-        engine
-            .ground_runtime
-            .as_ref()
-            .unwrap()
-            .get(4)
-            .unwrap()
-            .health_quarter_points
-            > 0
-    );
+
     engine
 }
 
@@ -895,4 +901,113 @@ fn a_dying_vehicles_blast_hurts_a_player_who_reports_not_ready() {
         .unwrap();
     let life = engine.active.as_ref().unwrap().life;
     assert!(life.damage_health().unwrap().1 < 400);
+}
+
+fn enable_vehicle_rewards(engine: &mut Engine<Vec<u8>>) {
+    engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+        crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        crate::protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("ground"), None, None)
+            .unwrap(),
+    ));
+    let actor = engine.active.as_mut().unwrap();
+    crate::vehicle_rewards::enable(actor, 1);
+}
+
+#[test]
+fn vehicle_destroyed_xp_credits_critical_once_and_is_separate_from_occupants() {
+    for occupied in [false, true] {
+        let mut engine = before_destruction_update(false, None);
+        enable_vehicle_rewards(&mut engine);
+        if !occupied {
+            engine.peers.clear();
+        }
+        assert!(engine.pending_reward_batch().is_empty());
+        for ms in [3300, 7300, 7350] {
+            engine
+                .tick_acquisition_objectives(Duration::from_millis(ms), 4)
+                .unwrap();
+            let rewards = engine.pending_reward_batch();
+            let vehicle: Vec<_> = rewards
+                .iter()
+                .filter(|r| r.kind == progression::RewardKind::EnemyVehicleDestroyed)
+                .collect();
+            assert_eq!(vehicle.len(), 1, "{rewards:?}");
+            assert_eq!((vehicle[0].player_id, vehicle[0].units), (1, 1));
+            assert_eq!(
+                rewards
+                    .iter()
+                    .filter(|r| r.kind == progression::RewardKind::EnemyKilled)
+                    .count(),
+                usize::from(occupied && ms >= 7300)
+            );
+        }
+    }
+}
+
+#[test]
+fn vehicle_destroyed_xp_requires_the_original_admitted_enemy_and_record() {
+    for scenario in ["legacy", "disabled", "reused", "failed record", "bot"] {
+        let mut engine = before_destruction_update(false, (scenario == "bot").then_some(1));
+        enable_vehicle_rewards(&mut engine);
+        match scenario {
+            "legacy" => engine.v212 = None,
+            "disabled" => {
+                engine
+                    .active
+                    .as_mut()
+                    .unwrap()
+                    .reservation
+                    .character
+                    .vehicle_destroyed_rewards_enabled = None
+            }
+            "reused" => engine.retire_vehicle_attacker(1),
+            "failed record" => engine.max_log = engine.written,
+            _ => (),
+        }
+        let result = engine.tick_acquisition_objectives(Duration::from_millis(3300), 4);
+        assert_eq!(
+            result.err(),
+            (scenario == "failed record").then_some("log_limit_reached")
+        );
+        assert!(
+            !engine
+                .pending_reward_batch()
+                .iter()
+                .any(|r| r.kind == progression::RewardKind::EnemyVehicleDestroyed),
+            "{scenario}"
+        );
+    }
+}
+
+#[test]
+fn vehicle_destroyed_xp_ack_publishes_one_native_stat_and_match_xp() {
+    let mut engine = before_destruction_update(false, None);
+    enable_vehicle_rewards(&mut engine);
+    engine.peers.clear();
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let award = engine.pending_reward_batch().remove(0);
+    let response = crate::extended_objective_reward_tests::ack(&mut engine, &award);
+    assert!(response.ok, "{:?}", response.error);
+    // CharacterStats for player 1: match XP, destroyed hulls, raw XP, live.
+    assert!(
+        response
+            .messages
+            .iter()
+            .any(|m| protocol::decode_hex(&m.payload_hex)
+                == [2, 21, 0, 1, 3, 2, 40, 22, 1, 3, 40, 0]),
+        "{:?}",
+        response
+            .messages
+            .iter()
+            .map(|m| &m.payload_hex)
+            .collect::<Vec<_>>()
+    );
+    let duplicate = crate::extended_objective_reward_tests::ack(&mut engine, &award);
+    assert!(duplicate.ok && duplicate.messages.is_empty());
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.reward_statistics.get(&18), Some(&1));
+    assert_eq!(actor.match_experience, 40);
 }

@@ -10,6 +10,8 @@ namespace Server.Medius
     /// the selected application disk catalog; conversion mirrors native single-precision math.</summary>
     public sealed class MagProgressionCatalog
     {
+        internal const string VehicleDestroyed = "enemy_vehicle_destroyed";
+        internal bool VehicleDestroyedEnabled => _optionalActionAwards.ContainsKey(VehicleDestroyed);
         internal const string RepairRewardKind = "repair_units";
         internal const string AssistRewardKind = "enemy_kill_assist";
         private sealed class LevelRow { public int Threshold; public byte Points; }
@@ -34,6 +36,7 @@ namespace Server.Medius
             { "motor_pools_destroyed", "MotorPoolsDestroyed" },
             { "escort_vehicle_delivered", "EscortVehicleDelivered" } };
         private static readonly Dictionary<string, string> OptionalActionAwardKeys = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { VehicleDestroyed, "EnemyVehicleDestroyed" },
             { "enemy_finished", "FinishingMoves" }, { "teammate_resuscitated", "Resuscitations" } };
         private static readonly Dictionary<string, string> VictoryModifierKeys = new Dictionary<string, string>(StringComparer.Ordinal) {
             { "match_major_victory", "MajorVictory" }, { "match_minor_victory", "MinorVictory" },
@@ -139,11 +142,16 @@ namespace Server.Medius
                     result._objectiveAwards.Add(entry.Key, value);
                 }
                 result.LoadExtendedObjectiveAwards(awards);
+                bool retail212 = applicationId == 20231 && root.TryGetProperty("protocol_version", out var protocol) &&
+                    protocol.ValueKind == JsonValueKind.Number && protocol.TryGetInt32(out int version) && version == 1793;
                 foreach (var entry in OptionalActionAwardKeys)
                 {
+                    if (entry.Key == VehicleDestroyed && !retail212) continue;
                     if (!awards.TryGetProperty(entry.Value, out var authored)) continue;
                     float value = authored.GetSingle();
-                    if (!float.IsFinite(value) || value < 0 || (double)value > int.MaxValue) throw new InvalidDataException("Invalid optional action reward field.");
+                    if (!float.IsFinite(value) || value < 0 || (double)value > int.MaxValue ||
+                        entry.Key == VehicleDestroyed && authored.GetDouble() < 0)
+                        throw new InvalidDataException("Invalid optional action reward field.");
                     result._optionalActionAwards.Add(entry.Key, value);
                 }
                 var victory = awards.GetProperty("VictoryModifier");
@@ -274,7 +282,7 @@ namespace Server.Medius
             kind != null && (ObjectiveAwardKeys.ContainsKey(kind) || IsExtendedObjectiveRewardKind(kind));
         internal static bool ValidFragoContext(string kind, int units, bool? frago) =>
             frago == null || frago == true &&
-            (kind is "enemy_killed" or AssistRewardKind || IsFragoSupportKind(kind) || IsFragoObjectiveKind(kind)) && ValidKindUnits(kind, units);
+            (kind is "enemy_killed" or AssistRewardKind or VehicleDestroyed || IsFragoSupportKind(kind) || IsFragoObjectiveKind(kind)) && ValidKindUnits(kind, units);
         internal bool CanApplyFragoBonus(string kind) => kind switch {
             "teammate_resuscitated" => FragoActionBonusEnabled,
             RepairRewardKind => FragoBonusEnabled && RepairRewardsEnabled,

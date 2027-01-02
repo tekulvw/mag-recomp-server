@@ -288,6 +288,7 @@ Test("repair reward admission compatibility", LeadershipProgressionChecks.Repair
 Test("repair reward durable XP and match points settlement", LeadershipProgressionChecks.RepairRewardDurableSettlement);
 Test("assist reward admission compatibility", LeadershipProgressionChecks.AssistRewardAdmission);
 Test("assist reward durable XP and match points settlement", LeadershipProgressionChecks.AssistRewardDurableSettlement);
+Test("vehicle destroyed reward admission and durable replay", LeadershipProgressionChecks.VehicleDestroyedReward);
 Test("objective FRAGO bridge receipt schema", LeadershipProgressionChecks.ObjectiveFragoBridgeSchema);
 Test("objective FRAGO admission compatibility", LeadershipProgressionChecks.ObjectiveFragoAdmissionCapability);
 Test("objective FRAGO admission opt-in survives reservation release", LeadershipProgressionChecks.ObjectiveFragoAdmissionRetainedOnRelease);

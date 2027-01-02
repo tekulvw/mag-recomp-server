@@ -149,6 +149,7 @@ pub struct Vehicle {
     damage_user_data: u32,
     damage_source_object: u32,
     pub last_attacker: u32,
+    pub(crate) attacker_retired: bool,
     pub(crate) bot_plant_source: Option<crate::objective_control::BotPlantSource>,
     pub damage_changed: bool,
     pub vaporize_on_death: bool,
@@ -309,6 +310,7 @@ impl Vehicle {
         user_data: u32,
     ) -> LifecycleEvent {
         self.last_attacker = attacker;
+        self.attacker_retired = false;
         self.bot_plant_source = None;
         // Untyped damage retains its existing condition-suppression behavior.
         self.damage_conditions_resolved = location_and_type != 0;
@@ -421,6 +423,7 @@ impl Runtime {
             damage_user_data: 0,
             damage_source_object: u32::MAX,
             last_attacker: u32::MAX,
+            attacker_retired: false,
             bot_plant_source: None,
             damage_changed: false,
             vaporize_on_death: false,
@@ -487,6 +490,14 @@ impl Runtime {
     pub fn get(&self, index: u16) -> Option<&Vehicle> {
         self.vehicles.get(&index)
     }
+    pub(crate) fn retire_attacker(&mut self, attacker: u32) {
+        for vehicle in self.vehicles.values_mut() {
+            if vehicle.last_attacker == attacker {
+                vehicle.attacker_retired = true;
+            }
+        }
+    }
+
     pub fn vehicles(&self) -> impl Iterator<Item = &Vehicle> {
         self.vehicles.values()
     }
@@ -978,6 +989,7 @@ impl Runtime {
             }
             let source = v.damage_source_object;
             let bot_plant_source = v.bot_plant_source;
+            let retired = v.attacker_retired;
             let event = v.set_damage_health(
                 hp,
                 v.last_attacker,
@@ -986,6 +998,7 @@ impl Runtime {
             );
             v.damage_source_object = source;
             v.bot_plant_source = bot_plant_source;
+            v.attacker_retired = retired;
             Ok(vec![event])
         })
     }

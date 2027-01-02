@@ -31,6 +31,7 @@ pub(crate) struct GroundFrame<'a> {
     pub policy: Option<&'a Policy>,
     pub filter_row: u32,
     pub limits: QueryLimits,
+    pub frago: frago::Frame<'a>,
     pub domination_blast: Option<(BlastCollision<'a>, f32)>,
 }
 
@@ -70,6 +71,7 @@ impl<W: Write> Engine<W> {
                 policy: runtime.setup.ground_damage.as_ref(),
                 filter_row: runtime.setup.filter_rows[6],
                 limits: runtime.setup.physics.query_limits,
+                frago: Default::default(),
                 domination_blast: None,
             },
             ground,
@@ -108,6 +110,7 @@ impl<W: Write> Engine<W> {
             let before = ground
                 .get(key.index)
                 .ok_or("stale_acquisition_ground_candidate")?;
+            let was_critical = before.state == 3;
             let timer_running = before.inert_seconds > 0. || before.is_dying();
             let team = self
                 .ground_vehicles
@@ -132,6 +135,37 @@ impl<W: Write> Engine<W> {
                     );
                 }
                 continue;
+            }
+            // The first critical transition is already a loss. A late
+            // update may go directly to death. Never pay again on decay.
+            if self.v212.is_some()
+                && !was_critical
+                && !self.v212_ground_hidden(key.index)
+                && events.iter().any(|e| {
+                    matches!(
+                        e.effect,
+                        Effect::StateChanged(3) | Effect::VehicleDestroyed { .. }
+                    )
+                })
+                && let Some(vehicle) = ground.get(key.index)
+                && vehicle.bot_plant_source.is_none()
+                && !vehicle.attacker_retired
+            {
+                self.stage_vehicle_destroyed(
+                    crate::vehicle_rewards::Destruction {
+                        object: key.object_id(),
+                        life: u64::from(key.generation) << 16 | u64::from(vehicle.spawn_counter),
+                        team,
+                        attacker: vehicle.last_attacker,
+                        position: vehicle.pose.position,
+                    },
+                    now,
+                    frago::Frame {
+                        ground: Some(ground),
+                        ..frame.frago
+                    },
+                    &mut output.audit,
+                )?;
             }
             let previous = self
                 .ground_runtime
