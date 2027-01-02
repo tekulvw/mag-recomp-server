@@ -4,8 +4,9 @@ use super::*;
 pub(super) fn hit<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
-    request: bullet_hit::NetMessageHit,
+    mut request: bullet_hit::NetMessageHit,
 ) -> Result<Value, &'static str> {
+    let reported_hit_location = request.hit_location;
     let indexed_hospital = ctx.active.is_indexed_hospital_gunner();
     let gunner_kind = ctx.engine.ground_gunner_kind(ctx.active);
     let ground_gunner = gunner_kind.is_some();
@@ -218,6 +219,17 @@ pub(super) fn hit<W: Write>(
                 .map(|(a, b)| (*a - b) * (*a - b))
                 .sum::<f32>()
                 .sqrt();
+            // Damage, replication, notices and kill credit share this location.
+            let target_team = peer_target
+                .map(Active::team)
+                .or_else(|| registry_target.map(|bot| bot.team))
+                .or_else(|| retail_target.map(|target| target.squad.team()));
+            request.hit_location = ctx.engine.character_hit_location(
+                profile.item_id(),
+                distance,
+                reported_hit_location,
+                target_team == Some(active.team()),
+            );
             let target_inventory = peer_target
                 .and_then(|p| p.current_inventory_handle)
                 .map_or(0, |h| h.inventory_index);
@@ -544,6 +556,9 @@ pub(super) fn hit<W: Write>(
         "hit_authority":"client_reported",
         "collision_audit":collision_audit(ctx.engine.collision_world.as_ref(), ctx.engine.map_name(), request.hit_origin, request.hit_dest),
         "ammo_authority":"observed_only_no_fire_event"});
+    if ctx.engine.v212.is_some() {
+        audit["reported_hit_location"] = json!(reported_hit_location);
+    }
     // Name the life state behind a refused hit so each refusal can be told
     // apart: a late round on a body that already died, or a shooter the
     // server holds down or dead while its client keeps firing.

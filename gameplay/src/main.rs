@@ -1370,6 +1370,9 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
         .map_err(io::Error::other)?;
     if let Some(combat) = retail_combat_catalog {
         item_catalog = item_catalog.with_retail_combat(combat);
+        if mag_gameplay::protocol_v212::OptIn::from_env().is_ok() {
+            item_catalog.validate_v212_headshot_ranges()?;
+        }
         // Character firearms beyond the projected rows come from the loaded
         // item catalog; record which ones did and did not qualify.
         if let (Some(info), Ok(combat)) = (retail_metadata.as_mut(), item_catalog.retail_combat()) {

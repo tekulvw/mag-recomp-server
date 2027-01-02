@@ -98,3 +98,31 @@ so missing coverage can be seen in the event log.
 Gear-3 rocket launchers fire through the separate launcher runtime, not
 ordinary Hits. In Sabotage their rows are derived from the item catalog in the
 same way; see [stock infantry launchers](infantry-rocket-runtime.md#sabotage).
+
+## 2.12 head hits
+
+Protocol 1793 resolves head hits (armour area 0) before damage, replication,
+kill accounting and the death notice. A teammate's head counts as chest
+(location 3) at any distance. Against an enemy, a shot **beyond** the weapon's
+`headshot_range` in metres counts as chest. Equality keeps the head hit.
+Ordinary range falloff is independent. The worker needs a non-head location 3
+for either conversion. Protocol 1740 keeps the reported location.
+
+The 2.12 Hit handler gets the weapon through the shooter's equipment provider
+(0x68f100–0x68f1b4). That lookup can select the occupied seat's weapons
+(0x688894–0x688a8c). The head check uses the same weapon field for both paths
+(binding 0x409b70, comparison 0x68f9ac), then checks team equality
+(0x68f570–0x68f58c and 0x68f9c0). Projected mounted primaries, projected and
+derived character firearms, and bot shots therefore share the distance rule.
+Seat and on-foot equipment checks still apply. Bots normally aim at the torso.
+
+The optional value comes from the matched item catalog weapon parameters.
+An absent value leaves enemy head hits unchanged. Startup warns once per item
+and ignores an invalid value (anything other than a finite, nonnegative f32)
+or a mismatched weapon or ammunition binding. The human shot distance still
+comes from the reported segment. It does not verify the shooter's position.
+
+Compare `decoded.reported_hit_location` with `decoded.hit_location` in the
+1793 character Hit event. Only the latter is used for damage and credit.
+A converted hit cannot count as a head kill for statistic 28 or its ribbon
+when career accounting is installed. This change does not enable awards.

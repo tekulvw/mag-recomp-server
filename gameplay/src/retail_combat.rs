@@ -1177,6 +1177,37 @@ impl RetailBulletProfile {
     }
 }
 
+impl<W: std::io::Write> crate::Engine<W> {
+    /// Resolve the body region once, independently of ordinary damage falloff.
+    pub(crate) fn character_hit_location(
+        &self,
+        item: u16,
+        distance: f32,
+        location: u8,
+        teammate: bool,
+    ) -> u8 {
+        const CHEST: u8 = 3;
+        if self.v212.is_some()
+            && let Ok(combat) = self.item_catalog.retail_combat()
+            && combat
+                .body_metadata(location)
+                .is_some_and(|body| body.armor_area == 0)
+            && combat
+                .body_metadata(CHEST)
+                .is_some_and(|body| body.armor_area != 0)
+            && (teammate
+                || self
+                    .item_catalog
+                    .headshot_range(item)
+                    .is_some_and(|limit| distance > limit))
+        {
+            CHEST
+        } else {
+            location
+        }
+    }
+}
+
 #[cfg(test)]
 mod incapacitated_body_tests {
     use super::*;
