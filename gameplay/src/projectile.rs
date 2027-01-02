@@ -259,7 +259,19 @@ pub struct ProjectileFlights {
     slots: [Option<ProjectileFlight>; MAX_PROJECTILE_SLOTS],
     next_generation: u32,
 }
+impl ProjectileFlight {
+    fn report_due(&self, now: u64) -> bool {
+        self.terminal_reported && now.saturating_sub(self.launched_at_ms) >= self.fuse_ms
+    }
+}
+
 impl ProjectileFlights {
+    pub(crate) fn has_due_report(&self, now: u64, life: u32) -> bool {
+        self.slots.iter().flatten().any(|flight| {
+            flight.life_generation == life && !flight.completed && flight.report_due(now)
+        })
+    }
+
     pub fn get(&self, slot: u8) -> Option<&ProjectileFlight> {
         self.slots.get(usize::from(slot)).and_then(Option::as_ref)
     }
@@ -498,7 +510,7 @@ impl ProjectileFlights {
                 continue;
             }
             let age = now.saturating_sub(flight.launched_at_ms);
-            let reason = if flight.terminal_reported && age >= flight.fuse_ms {
+            let reason = if flight.report_due(now) {
                 Some(ProjectileTerminalReason::ReportedDetonation)
             } else if age >= flight.expiry_after_ms {
                 Some(ProjectileTerminalReason::LifetimeExpired)

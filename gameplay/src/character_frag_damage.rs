@@ -470,6 +470,19 @@ mod tests {
     }
 
     #[test]
+    fn early_frag_report_uses_the_acquisition_structural_frame_at_the_tick() {
+        let mut engine = acquisition_fixture();
+        let early = update(&engine, 1099, false, true);
+        dispatch(&mut engine, &early, 1099).unwrap();
+        engine
+            .tick_reported_projectiles(std::time::Duration::from_millis(1100), 1)
+            .unwrap();
+        let peer = &engine.peers["synthetic-rocket-target"];
+        assert_eq!(health(peer), 330);
+        assert_eq!(peer.last_damage.last_source_object, 0x1380_0000);
+    }
+
+    #[test]
     fn acquisition_frag_uses_the_current_structural_frame_at_fuse() {
         let mut engine = acquisition_fixture();
         let terminal = update(&engine, 1100, false, true);

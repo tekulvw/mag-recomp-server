@@ -717,3 +717,23 @@ fn flash_event_local_max_keeps_strongest_not_last_duration_and_all_terminal_audi
         3
     );
 }
+
+#[test]
+fn early_flash_report_blinds_once_at_the_fuse() {
+    let mut engine = fixture();
+    let yaw = report(&engine, 1001, Some(0));
+    dispatch(&mut engine, &yaw, 999).unwrap();
+    launch(&mut engine, 3, 1000);
+    let early = terminal(&engine, 1099);
+    assert!(blind(&dispatch(&mut engine, &early, 1099).unwrap()).is_empty());
+    let effect = engine
+        .tick_reported_projectiles(Duration::from_millis(1100), 1)
+        .unwrap();
+    assert_eq!(blind(&effect).len(), 1);
+    assert!(
+        engine
+            .tick_reported_projectiles(Duration::from_millis(1150), 1)
+            .unwrap()
+            .is_empty()
+    );
+}

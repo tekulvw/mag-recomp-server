@@ -1,6 +1,9 @@
 //! Native owner event planning; authoritative state is read-only.
 use super::*;
 
+#[path = "owner_projectiles.rs"]
+mod owner_projectiles;
+
 pub(super) fn object_update<W: Write>(
     ctx: &PlanningContext<'_, W>,
     plan: &mut EventPlan,
@@ -18,61 +21,9 @@ pub(super) fn object_update<W: Write>(
         accepted_stance,
         bleed_out_reported,
     } = plan_owner_report(ctx, plan, &update)?;
-    let mut flash_recipients = std::collections::BTreeMap::new();
-    for terminal in std::mem::take(&mut plan.combat.flash_pending) {
-        match ctx.engine.plan_flash(
-            active,
-            &terminal,
-            crate::domination_structural_world::OnFootBlastPose {
-                position: plan.session.client_position.map(|(p, _)| p),
-                stance: accepted_stance,
-            },
-            plan.ground_runtime.as_ref(),
-            if plan.session.clear_flash_yaw {
-                None
-            } else {
-                plan.session.flash_yaw.or(active.flash_yaw)
-            },
-        ) {
-            Ok((messages, audit)) => {
-                for delivery in messages {
-                    let message = &delivery.message;
-                    let recipient = (
-                        message.reservation_id.clone(),
-                        message.world_id,
-                        message.player_id,
-                    );
-                    // Bounded replacement policy: the native visual retains the
-                    // stronger duration. Merge only this same recorded event;
-                    // equal-pulse retrigger timing is not a parity claim.
-                    flash_recipients
-                        .entry(recipient)
-                        .and_modify(|current: &mut crate::flash_grenades::BlindDelivery| {
-                            if delivery.duration > current.duration {
-                                current
-                                    .message
-                                    .payload_hex
-                                    .clone_from(&delivery.message.payload_hex);
-                                current.duration = delivery.duration;
-                            }
-                        })
-                        .or_insert(delivery);
-                }
-                plan.audit.flash_terminals.extend(audit);
-            }
-            Err(code) => {
-                plan.audit
-                    .flash_terminals
-                    .push(json!({"terminal":terminal,"supported":false,"reason":code}));
-            }
-        }
-    }
-    plan.messages.extend(
-        flash_recipients
-            .into_values()
-            .map(|delivery| delivery.message),
-    );
-    let mut grenade_queue = plan_grenade_blasts(ctx, plan, h, body_supported, accepted_stance)?;
+    plan_flashes(ctx, plan, accepted_stance)?;
+    let valid_update = body_supported && h.nak_sequence == 0 && h.client_index == 0;
+    let mut grenade_queue = plan_grenade_blasts(ctx, plan, valid_update, accepted_stance)?;
     if let Some(fall) = plan.combat.queued_fall.take() {
         if grenade_queue.len() < 64 {
             grenade_queue.push_back(fall);
@@ -144,6 +95,11 @@ pub(super) fn object_update<W: Write>(
     if let Some(dev) = &plan.audit.dev_spawn_point {
         audit["v212_dev_spawn_point"] = dev.clone();
     }
+    add_blast_audit(&mut audit, plan);
+    Ok(audit)
+}
+
+fn add_blast_audit(audit: &mut Value, plan: &EventPlan) {
     if !plan.audit.ground_grenade_checks.is_empty() {
         audit["ground_grenade_checks"] = json!(plan.audit.ground_grenade_checks);
     }
@@ -161,7 +117,6 @@ pub(super) fn object_update<W: Write>(
         audit["native_grenade_character_checks"] =
             json!(plan.audit.native_grenade_character_checks);
     }
-    Ok(audit)
 }
 
 fn stage_ground_dynamics<W: Write>(
@@ -383,6 +338,7 @@ fn plan_owner_report<W: Write>(
                     accepted_stance = active.owner_presentation(&fields).state.map(|s| s.stance);
                 }
                 if let CharacterLife::Alive { generation, .. } = active.life
+                    && (ctx.accepted_owner_route || ctx.engine.static_frag_world().is_none())
                     && (!ctx.engine.source_frag_owner_updates()
                         || h.sequence > active.latest_owner_sequence)
                 {
@@ -439,187 +395,13 @@ fn plan_owner_report<W: Write>(
                             .projectile_reports
                             .push(json!({"report":report,"accepted":accepted.is_ok_and(|v|v)}));
                     }
-                    let terminals = flights.take_due(now.as_millis() as u64, generation);
-                    for terminal in terminals {
-                        let faction = active.reservation.character.faction;
-                        let smoke = ctx
-                            .engine
-                            .smoke_grenades
-                            .as_deref()
-                            .and_then(|catalog| catalog.variant(faction, terminal.item_id));
-                        let gas = ctx
-                            .engine
-                            .gas_grenades
-                            .as_deref()
-                            .and_then(|catalog| catalog.variant(faction, terminal.item_id));
-                        if ctx
-                            .engine
-                            .flash_grenades
-                            .as_deref()
-                            .is_some_and(|c| c.variant(faction, terminal.item_id).is_some())
-                        {
-                            let valid = flights.get(terminal.slot).is_some_and(|f| {
-                                f.flash_source.as_ref().is_some_and(|source| {
-                                    source.current(active, ctx.engine.round_number)
-                                }) && (now.as_millis() as u64).saturating_sub(f.launched_at_ms)
-                                    < f.expiry_after_ms
-                            }) && ctx.accepted_owner_route
-                                && h.sequence > active.latest_owner_sequence
-                                && ctx.engine.round_combat_allowed(now)
-                                && terminal.reason
-                                    == projectile::ProjectileTerminalReason::ReportedDetonation;
-                            if valid {
-                                plan.combat.flash_pending.push(terminal);
-                            }
-                            if let Some(removal) = plan
-                                .combat
-                                .projectile_replicas
-                                .take_removal(terminal.slot, terminal.generation)?
-                            {
-                                if valid {
-                                    let update = projectile::ProjectileOwnerUpdate {
-                                        slot: terminal.slot,
-                                        object_index: active.reservation.player,
-                                        fields: projectile::ProjectileOwnerFields {
-                                            state: Some(2),
-                                            position: terminal.position,
-                                            rotation_xyzw: None,
-                                        },
-                                    };
-                                    let wire = projectile_replication::ProjectileOwnerDelta {
-                                        header: replication::UpdateHeader {
-                                            sequence: 1,
-                                            nak_sequence: 0,
-                                            client_index: 0,
-                                            object_type_mask: 1 << (16 + terminal.slot),
-                                            timestamp_ms: now.as_millis() as u32,
-                                        },
-                                        update: &update,
-                                    }
-                                    .encode_with_profile(ctx.engine.wire_profile)?;
-                                    plan.combat.projectile_publications.push(
-                                        ProjectilePublication {
-                                            include_owner: false,
-                                            wire,
-                                        },
-                                    );
-                                }
-                                plan.combat.projectile_cleanup[usize::from(terminal.slot)] =
-                                    Some(ProjectileCleanup {
-                                        due: if valid {
-                                            now.checked_add(Duration::from_millis(500))
-                                                .ok_or("flash_cleanup_overflow")?
-                                        } else {
-                                            now
-                                        },
-                                        removal,
-                                    });
-                            }
-                            continue;
-                        }
-                        if let Some(duration) = smoke
-                            .map(|v| v.volume_duration_ms)
-                            .or_else(|| gas.map(|v| v.volume_duration_ms))
-                        {
-                            let expired = flights.get(terminal.slot).is_some_and(|flight| {
-                                (now.as_millis() as u64).saturating_sub(flight.launched_at_ms)
-                                    >= flight.expiry_after_ms
-                            });
-                            let source = flights
-                                .get(terminal.slot)
-                                .and_then(|flight| flight.poison_source.as_deref());
-                            let gas_source =
-                                gas.zip(source.filter(|source| {
-                                    source.current(active, ctx.engine.round_number)
-                                }));
-                            if terminal.reason
-                                == projectile::ProjectileTerminalReason::ReportedDetonation
-                                && (gas.is_none() || gas_source.is_some())
-                                && !expired
-                                && ctx.engine.round_combat_allowed(now)
-                            {
-                                match plan_smoke_terminal(
-                                    ctx,
-                                    plan,
-                                    &terminal,
-                                    duration,
-                                    gas_source.map(|(variant, source)| (*variant, source)),
-                                ) {
-                                    Ok(index) => plan.audit.smoke_terminals.push(json!({
-                                        "terminal":terminal,"volume_index":index,"created":true,
-                                        "volume_duration_ms":duration
-                                    })),
-                                    Err(code) => {
-                                        flights.defer_terminal(terminal.slot, terminal.generation);
-                                        plan.gameplay_denial.get_or_insert(code);
-                                        plan.audit.smoke_terminals.push(json!({"terminal":terminal,"created":false,"deferred":code}));
-                                    }
-                                }
-                            } else if let Some(removal) = plan
-                                .combat
-                                .projectile_replicas
-                                .take_removal(terminal.slot, terminal.generation)?
-                            {
-                                plan.combat.projectile_cleanup[usize::from(terminal.slot)] =
-                                    Some(ProjectileCleanup { due: now, removal });
-                                plan.audit.smoke_terminals.push(
-                                    json!({"terminal":terminal,"created":false,"retired":true}),
-                                );
-                            }
-                            // A persistent Volume terminal never enters any frag consumer.
-                            continue;
-                        }
-                        plan.audit.projectile_terminals.push(terminal);
-                        if let Some(removal) = plan
-                            .combat
-                            .projectile_replicas
-                            .take_removal(terminal.slot, terminal.generation)?
-                        {
-                            let detonation = terminal.reason
-                                == projectile::ProjectileTerminalReason::ReportedDetonation;
-                            if detonation {
-                                let update = projectile::ProjectileOwnerUpdate {
-                                    slot: terminal.slot,
-                                    object_index: active.reservation.player,
-                                    fields: projectile::ProjectileOwnerFields {
-                                        state: Some(2),
-                                        position: terminal.position,
-                                        rotation_xyzw: None,
-                                    },
-                                };
-                                let wire = projectile_replication::ProjectileOwnerDelta {
-                                    header: replication::UpdateHeader {
-                                        sequence: 1,
-                                        nak_sequence: 0,
-                                        client_index: 0,
-                                        object_type_mask: 1 << (16 + terminal.slot),
-                                        timestamp_ms: now.as_millis() as u32,
-                                    },
-                                    update: &update,
-                                }
-                                .encode_with_profile(ctx.engine.wire_profile)?;
-                                plan.combat
-                                    .projectile_publications
-                                    .push(ProjectilePublication {
-                                        include_owner: true,
-                                        wire,
-                                    });
-                            }
-                            // Local timing policy: give native state2 a separate frame
-                            // opportunity before common active=false deletion.
-                            plan.combat.projectile_cleanup[usize::from(terminal.slot)] =
-                                Some(ProjectileCleanup {
-                                    due: if detonation {
-                                        now.checked_add(Duration::from_millis(500))
-                                            .ok_or("projectile_cleanup_time_overflow")?
-                                    } else {
-                                        now
-                                    },
-                                    removal,
-                                });
-                        }
-                    }
-                    plan.combat.new_projectiles = Some(flights);
+                    plan_terminals(
+                        ctx,
+                        plan,
+                        flights,
+                        generation,
+                        h.sequence > active.latest_owner_sequence,
+                    )?;
                 }
             }
             falling::plan_report(ctx, plan, h, &fields)?;
@@ -680,8 +462,261 @@ fn plan_owner_report<W: Write>(
     })
 }
 
-fn plan_smoke_terminal<W: Write>(
-    ctx: &PlanningContext<'_, W>,
+fn plan_terminals<W: Write, D>(
+    ctx: &PlanningContext<'_, W, D>,
+    plan: &mut EventPlan,
+    mut flights: projectile::ProjectileFlights,
+    generation: u32,
+    fresh_report: bool,
+) -> Result<(), &'static str> {
+    let active = ctx.active;
+    let now = ctx.now;
+    let terminals = flights.take_due(now.as_millis() as u64, generation);
+    for terminal in terminals {
+        let faction = active.reservation.character.faction;
+        let smoke = ctx
+            .engine
+            .smoke_grenades
+            .as_deref()
+            .and_then(|catalog| catalog.variant(faction, terminal.item_id));
+        let gas = ctx
+            .engine
+            .gas_grenades
+            .as_deref()
+            .and_then(|catalog| catalog.variant(faction, terminal.item_id));
+        if ctx
+            .engine
+            .flash_grenades
+            .as_deref()
+            .is_some_and(|c| c.variant(faction, terminal.item_id).is_some())
+        {
+            let valid = flights.get(terminal.slot).is_some_and(|f| {
+                f.flash_source
+                    .as_ref()
+                    .is_some_and(|source| source.current(active, ctx.engine.round_number))
+                    && (now.as_millis() as u64).saturating_sub(f.launched_at_ms) < f.expiry_after_ms
+            }) && ctx.accepted_owner_route
+                && fresh_report
+                && ctx.engine.round_combat_allowed(now)
+                && terminal.reason == projectile::ProjectileTerminalReason::ReportedDetonation;
+            if valid {
+                plan.combat.flash_pending.push(terminal);
+            }
+            if let Some(removal) = plan
+                .combat
+                .projectile_replicas
+                .take_removal(terminal.slot, terminal.generation)?
+            {
+                if valid {
+                    let update = projectile::ProjectileOwnerUpdate {
+                        slot: terminal.slot,
+                        object_index: active.reservation.player,
+                        fields: projectile::ProjectileOwnerFields {
+                            state: Some(2),
+                            position: terminal.position,
+                            rotation_xyzw: None,
+                        },
+                    };
+                    let wire = projectile_replication::ProjectileOwnerDelta {
+                        header: replication::UpdateHeader {
+                            sequence: 1,
+                            nak_sequence: 0,
+                            client_index: 0,
+                            object_type_mask: 1 << (16 + terminal.slot),
+                            timestamp_ms: now.as_millis() as u32,
+                        },
+                        update: &update,
+                    }
+                    .encode_with_profile(ctx.engine.wire_profile)?;
+                    plan.combat
+                        .projectile_publications
+                        .push(ProjectilePublication {
+                            include_owner: false,
+                            wire,
+                        });
+                }
+                plan.combat.projectile_cleanup[usize::from(terminal.slot)] =
+                    Some(ProjectileCleanup {
+                        due: if valid {
+                            now.checked_add(Duration::from_millis(500))
+                                .ok_or("flash_cleanup_overflow")?
+                        } else {
+                            now
+                        },
+                        removal,
+                    });
+            }
+            continue;
+        }
+        if let Some(duration) = smoke
+            .map(|v| v.volume_duration_ms)
+            .or_else(|| gas.map(|v| v.volume_duration_ms))
+        {
+            let expired = flights.get(terminal.slot).is_some_and(|flight| {
+                (now.as_millis() as u64).saturating_sub(flight.launched_at_ms)
+                    >= flight.expiry_after_ms
+            });
+            let source = flights
+                .get(terminal.slot)
+                .and_then(|flight| flight.poison_source.as_deref());
+            let gas_source =
+                gas.zip(source.filter(|source| source.current(active, ctx.engine.round_number)));
+            if terminal.reason == projectile::ProjectileTerminalReason::ReportedDetonation
+                && (gas.is_none() || gas_source.is_some())
+                && !expired
+                && ctx.engine.round_combat_allowed(now)
+            {
+                match plan_smoke_terminal(
+                    ctx,
+                    plan,
+                    &terminal,
+                    duration,
+                    gas_source.map(|(variant, source)| (*variant, source)),
+                ) {
+                    Ok(index) => plan.audit.smoke_terminals.push(json!({
+                        "terminal":terminal,"volume_index":index,"created":true,
+                        "volume_duration_ms":duration
+                    })),
+                    Err(code) => {
+                        flights.defer_terminal(terminal.slot, terminal.generation);
+                        plan.gameplay_denial.get_or_insert(code);
+                        plan.audit
+                            .smoke_terminals
+                            .push(json!({"terminal":terminal,"created":false,"deferred":code}));
+                    }
+                }
+            } else if let Some(removal) = plan
+                .combat
+                .projectile_replicas
+                .take_removal(terminal.slot, terminal.generation)?
+            {
+                plan.combat.projectile_cleanup[usize::from(terminal.slot)] =
+                    Some(ProjectileCleanup { due: now, removal });
+                plan.audit
+                    .smoke_terminals
+                    .push(json!({"terminal":terminal,"created":false,"retired":true}));
+            }
+            // A persistent Volume terminal never enters any frag consumer.
+            continue;
+        }
+        plan.audit.projectile_terminals.push(terminal);
+        if let Some(removal) = plan
+            .combat
+            .projectile_replicas
+            .take_removal(terminal.slot, terminal.generation)?
+        {
+            let detonation =
+                terminal.reason == projectile::ProjectileTerminalReason::ReportedDetonation;
+            if detonation {
+                let update = projectile::ProjectileOwnerUpdate {
+                    slot: terminal.slot,
+                    object_index: active.reservation.player,
+                    fields: projectile::ProjectileOwnerFields {
+                        state: Some(2),
+                        position: terminal.position,
+                        rotation_xyzw: None,
+                    },
+                };
+                let wire = projectile_replication::ProjectileOwnerDelta {
+                    header: replication::UpdateHeader {
+                        sequence: 1,
+                        nak_sequence: 0,
+                        client_index: 0,
+                        object_type_mask: 1 << (16 + terminal.slot),
+                        timestamp_ms: now.as_millis() as u32,
+                    },
+                    update: &update,
+                }
+                .encode_with_profile(ctx.engine.wire_profile)?;
+                plan.combat
+                    .projectile_publications
+                    .push(ProjectilePublication {
+                        include_owner: true,
+                        wire,
+                    });
+            }
+            // Local timing policy: give native state2 a separate frame
+            // opportunity before common active=false deletion.
+            plan.combat.projectile_cleanup[usize::from(terminal.slot)] = Some(ProjectileCleanup {
+                due: if detonation {
+                    now.checked_add(Duration::from_millis(500))
+                        .ok_or("projectile_cleanup_time_overflow")?
+                } else {
+                    now
+                },
+                removal,
+            });
+        }
+    }
+    plan.combat.new_projectiles = Some(flights);
+    Ok(())
+}
+
+fn plan_flashes<W: Write, D>(
+    ctx: &PlanningContext<'_, W, D>,
+    plan: &mut EventPlan,
+    accepted_stance: Option<u8>,
+) -> Result<(), &'static str> {
+    let active = ctx.active;
+    let mut flash_recipients = std::collections::BTreeMap::new();
+    for terminal in std::mem::take(&mut plan.combat.flash_pending) {
+        match ctx.engine.plan_flash(
+            active,
+            &terminal,
+            crate::domination_structural_world::OnFootBlastPose {
+                position: plan.session.client_position.map(|(p, _)| p),
+                stance: accepted_stance,
+            },
+            plan.ground_runtime.as_ref(),
+            if plan.session.clear_flash_yaw {
+                None
+            } else {
+                plan.session.flash_yaw.or(active.flash_yaw)
+            },
+        ) {
+            Ok((messages, audit)) => {
+                for delivery in messages {
+                    let message = &delivery.message;
+                    let recipient = (
+                        message.reservation_id.clone(),
+                        message.world_id,
+                        message.player_id,
+                    );
+                    // Bounded replacement policy: the native visual retains the
+                    // stronger duration. Merge only this same recorded event;
+                    // equal-pulse retrigger timing is not a parity claim.
+                    flash_recipients
+                        .entry(recipient)
+                        .and_modify(|current: &mut crate::flash_grenades::BlindDelivery| {
+                            if delivery.duration > current.duration {
+                                current
+                                    .message
+                                    .payload_hex
+                                    .clone_from(&delivery.message.payload_hex);
+                                current.duration = delivery.duration;
+                            }
+                        })
+                        .or_insert(delivery);
+                }
+                plan.audit.flash_terminals.extend(audit);
+            }
+            Err(code) => {
+                plan.audit
+                    .flash_terminals
+                    .push(json!({"terminal":terminal,"supported":false,"reason":code}));
+            }
+        }
+    }
+    plan.messages.extend(
+        flash_recipients
+            .into_values()
+            .map(|delivery| delivery.message),
+    );
+    Ok(())
+}
+
+fn plan_smoke_terminal<W: Write, D>(
+    ctx: &PlanningContext<'_, W, D>,
     plan: &mut EventPlan,
     terminal: &projectile::ProjectileTerminal,
     duration: u64,
@@ -783,11 +818,10 @@ fn plan_smoke_terminal<W: Write>(
     Ok(object_index)
 }
 
-fn plan_grenade_blasts<W: Write>(
-    ctx: &PlanningContext<'_, W>,
+fn plan_grenade_blasts<W: Write, D>(
+    ctx: &PlanningContext<'_, W, D>,
     plan: &mut EventPlan,
-    h: replication::UpdateHeader,
-    body_supported: bool,
+    valid_update: bool,
     accepted_stance: Option<u8>,
 ) -> Result<std::collections::VecDeque<PendingDamage>, &'static str> {
     let active = ctx.active;
@@ -795,10 +829,8 @@ fn plan_grenade_blasts<W: Write>(
     let world = active.reservation.world;
     let mut grenade_queue = active.grenade_damage.clone();
     let admitted_owner_blast = ctx.accepted_owner_route
-        && body_supported
+        && valid_update
         && plan.rejection.is_none()
-        && h.nak_sequence == 0
-        && h.client_index == 0
         && ctx.engine.round_combat_allowed(ctx.now);
     let detonated = plan.audit.projectile_terminals.iter().any(|terminal| {
         terminal.reason == projectile::ProjectileTerminalReason::ReportedDetonation
@@ -974,10 +1006,8 @@ fn plan_grenade_blasts<W: Write>(
 
     if !ctx.engine.frag_character_blast_enabled()
         && ctx.engine.development_grenade_radius
-        && body_supported
+        && valid_update
         && plan.rejection.is_none()
-        && h.nak_sequence == 0
-        && h.client_index == 0
     {
         let mut targets = Vec::new();
         if let Some((generation, _)) = active.life.damage_health() {
