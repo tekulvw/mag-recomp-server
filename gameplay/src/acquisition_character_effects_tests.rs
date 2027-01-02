@@ -336,6 +336,7 @@ fn bot_death_candidate_cleans_bot_state_and_rewards_source_once_without_live_mut
     engine.bot_registry.bots.insert(bot_id, owned_bot);
     let bot = engine.bot_registry.bots.get_mut(&bot_id).unwrap();
     bot.target.loadout = loadout;
+    bot.target.loadout.inventories[0].slots[12] = Some(2); // A rifle cannot protect the bot.
     bot.target.squad =
         replication::SquadAddress::from_index(u16::from(1 - source_team) * 16).unwrap();
     bot.health = 120;
@@ -833,6 +834,41 @@ fn air_strike_preserves_protection_and_uses_ordinary_enemy_death_attribution() {
         Some(&1)
     );
     assert_eq!(engine.pending_reward_batch().len(), 1);
+}
+
+#[test]
+fn unarmored_character_keeps_body_and_team_scaling() {
+    let engine = crate::human_kill_reward_tests::fixture();
+    let mut kit = engine.active.as_ref().unwrap().equipped_loadout().unwrap();
+    let catalog = engine.item_catalog.retail_combat().unwrap();
+    for item in [None, Some(2), Some(4094)] {
+        kit.inventories[0].slots[12] = item;
+        let profile = armor::ArmorProfile::from_retail_loadout(&kit, catalog)
+            .unwrap()
+            .with_incoming_base(0.25)
+            .unwrap();
+        let raw = armor::RawCharacterDamage {
+            amount_hp: 40.,
+            hit_location: 1,
+            armor_rating_redux: 0.,
+            armor_prevention_redux: 0.,
+        };
+        for kind in [
+            damage::DamageKind::Bullet,
+            damage::DamageKind::Poison,
+            damage::DamageKind::Explosive,
+        ] {
+            let audit = profile.calculation(raw, kind).unwrap();
+            assert_eq!(audit["armor_type"], 0);
+            assert_eq!(audit["body_multiplier"], 1.);
+            assert_eq!(audit["after_armor_hp"], 10.);
+        }
+    }
+    kit.handle.inventory_index = 99;
+    assert_eq!(
+        armor::ArmorProfile::from_retail_loadout(&kit, catalog),
+        Err("unsupported_inventory_index")
+    );
 }
 
 #[test]
