@@ -21,7 +21,7 @@ namespace Server.Medius
         {
             if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
                 reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId) return "admission-identity-mismatch";
-            if (reward.Statistics != null && (owner.WireProtocol != 1793 || !_store.CareerStatisticsEnabled))
+            if (reward.Statistics != null && (!owner.CareerEnabled || !_store.CareerStatisticsEnabled))
                 return "career-statistics-disabled-at-admission";
             if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled) return "repair-rewards-disabled-at-admission";
             if (reward.Kind == MagProgressionCatalog.AssistRewardKind &&

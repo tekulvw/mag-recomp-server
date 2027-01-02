@@ -52,6 +52,13 @@ namespace Server.Medius
         public uint UniverseId { get; set; }
         [JsonRequired]
         public byte[] NpId { get; set; }
+        internal StoredCharacter WithProgressionDefaults()
+        {
+            var copy = (StoredCharacter)MemberwiseClone();
+            copy.Experience ??= 0;
+            copy.Level ??= 1;
+            return copy;
+        }
         // Null preserves legacy files and the existing native default-import path until the first save.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public StoredLoadout[] Loadouts { get; set; }
@@ -303,6 +310,8 @@ namespace Server.Medius
             [JsonRequired] public int Experience { get; set; }
             [JsonRequired] public float Fraction { get; set; }
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? FragoPoints { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public GameplayStatistics CareerSheet { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public long CareerAdmission { get; set; }
             // Older schema-three matches have no end receipt and remain open.
             public bool Finalized { get; set; }
             // Unix seconds of the row's last committed reward. Rows written before this field existed
@@ -324,6 +333,7 @@ namespace Server.Medius
             public Dictionary<string, RewardReceipt> RewardReceipts { get; set; }
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
             public Dictionary<string, MatchRewardProgress> MatchRewardProgress { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<uint, long> CareerPrunedThrough { get; set; }
             /// <summary>Server-side voice mutes and bans, at most one of each per account; absent when none
             /// (LocalCharacterStore.VoiceSanctions.cs). An older build keeps the field as extension data.</summary>
             [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -476,7 +486,7 @@ namespace Server.Medius
         private static StoredCharacter Owned(IEnumerable<StoredCharacter> characters, string account, uint characterId) =>
             characters.SingleOrDefault(c => c.Account == account && c.Id == characterId && !c.Deleted);
         private static bool Valid(StoredCharacter c, int schema) => c != null && c.Id > 0 && ValidName(c.Name) && c.Faction <= 2 &&
-            (c.CareerMatches == null || c.CareerMatches.All(m => ValidRewardKey(m.Key) && m.Value?.Valid == true)) &&
+            c.Career?.Valid != false &&
             c.Slot < CharacterSlots && (c.DeletedAt == null || c.DeletedAt >= 0) &&
             (c.OriginalName == null || c.DeletedAt != null && ValidName(c.OriginalName)) &&
             (c.Experience == null || c.Experience >= 0) && (c.Level == null || c.Level >= 1) &&
@@ -731,7 +741,7 @@ namespace Server.Medius
             foreach (var entry in document.MatchRewardProgress)
             {
                 var progress = entry.Value;
-                if (progress == null || !ValidRewardKey(progress.MatchKey) || progress.Experience < 0 || progress.LastRewardAt < 0 ||
+                if (progress == null || progress.CareerSheet?.Valid == false || !ValidRewardKey(progress.MatchKey) || progress.Experience < 0 || progress.LastRewardAt < 0 ||
                     !float.IsFinite(progress.Fraction) || progress.Fraction < 0 || progress.Fraction >= 1 ||
                     progress.FragoPoints is int tally && (tally < 0 || tally > progress.Experience) ||
                     entry.Key != MatchProgressKey(progress.Account, progress.CharacterId, progress.MatchKey) ||
@@ -1054,6 +1064,7 @@ namespace Server.Medius
                 return AdminCharacterChange.Refused("backup-directory-required", account, character.Name);
             change.BackupPath = session.Backup(backupDirectory, "character-purge", account, character.Id, character.Id.ToString(System.Globalization.CultureInfo.InvariantCulture));
             document.Characters.Remove(character);
+            document.CareerPrunedThrough?.Remove(character.Id);
             // The JSON store holds the whole ledger; PostgreSQL's rows go with the character (ON DELETE CASCADE).
             if (document.MatchRewardProgress != null)
                 foreach (var key in document.MatchRewardProgress.Where(e => e.Value.Account == account && e.Value.CharacterId == character.Id)
@@ -1098,6 +1109,10 @@ namespace Server.Medius
                 LedgerOverCount(document)))
                 contents = CompactRewardLedger(document, touchedProgress, expiredBefore, contents,
                     keepHistoryToBound ? MaximumStoreBytes : LedgerCompactionTargetBytes, out compaction);
+            // Dense weapon triples have far more indentation than data. Drop
+            // whitespace before refusing a large live store or losing a sheet.
+            if (contents.Length > LedgerCompactionTriggerBytes && all.Any(c => c.Career != null))
+                contents = JsonSerializer.SerializeToUtf8Bytes(document, new JsonSerializerOptions(JsonOptions) { WriteIndented = false });
             if (contents.Length > MaximumStoreBytes || LedgerOverCount(document))
                 throw new InvalidDataException(DescribeOverflow(document, expiredBefore, contents.Length));
             _committer.WriteAtomically(path, contents);
@@ -1142,6 +1157,7 @@ namespace Server.Medius
                     receipts = receipts.ToDictionary(id => id, id => document.RewardReceipts[id], StringComparer.Ordinal) }, JsonOptions).Length;
                 foreach (var id in receipts) document.RewardReceipts.Remove(id);
                 if (!document.MatchRewardProgress[row].Finalized) abandoned++;
+                RecordPrunedSheet(document, document.MatchRewardProgress[row]);
                 document.MatchRewardProgress.Remove(row);
                 return size;
             }

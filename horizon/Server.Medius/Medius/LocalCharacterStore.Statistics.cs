@@ -6,73 +6,145 @@ using RT.Models.MAG;
 
 namespace Server.Medius
 {
-    // One sparse, absolute 1793 sheet per authenticated character and reward match.
-    // Never use the (reusable) DME player index as a career identity.
-    public sealed record GameplayStatistics(byte Mode, SortedDictionary<byte, int> Values)
+    // Absolute positive counters. Weapon triples are kills, shots and hits
+    // indexed by the admitted inventory item, never by the DME player slot.
+    public sealed record GameplayStatistics(byte Mode, SortedDictionary<byte, int> Values,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SortedDictionary<ushort, int[]> Weapons = null)
     {
-        internal bool Valid => Mode <= 4 && Values is { Count: > 0 and <= 137 } &&
-            Values.All(pair => pair.Value > 0 && pair.Key is >= 2 and <= 137 and not 3 and not 32);
+        internal static bool Counter(byte id) => id is >= 2 and <= 137 and not 3 and not 32;
+        internal bool Valid => Mode <= 4 && Values != null && (Values.Count > 0 || Weapons?.Count > 0) &&
+            Values.All(p => Counter(p.Key) && p.Value > 0) &&
+            (Weapons == null || Weapons.Count <= 128 && Weapons.All(p => p.Key < 4096 &&
+                p.Value is { Length: 3 } && p.Value.All(n => n >= 0) && p.Value.Any(n => n > 0)));
+    }
+
+    public sealed class CareerTotals
+    {
+        public SortedDictionary<byte, SortedDictionary<byte, long>> Modes { get; set; } = new();
+        public SortedDictionary<ushort, long[]> Weapons { get; set; } = new();
+        internal bool Valid => Modes != null && Modes.All(m => m.Key <= 4 && m.Value != null &&
+            m.Value.All(p => GameplayStatistics.Counter(p.Key) && p.Value > 0)) &&
+            Weapons != null && Weapons.All(p => p.Key < 4096 && p.Value is { Length: 3 } && p.Value.All(n => n >= 0));
+
+        internal bool Advance(GameplayStatistics previous, GameplayStatistics current)
+        {
+            bool changed = false;
+            if (!Modes.TryGetValue(current.Mode, out var totals)) Modes.Add(current.Mode, totals = new());
+            foreach (var (id, value) in current.Values)
+            {
+                int old = previous.Values.GetValueOrDefault(id);
+                if (value <= old) continue;
+                long prior = totals.GetValueOrDefault(id);
+                totals[id] = id == 19 ? Math.Max(prior, value) : checked(prior + (value - old));
+                previous.Values[id] = value;
+                changed = true;
+            }
+            if (current.Weapons != null)
+                foreach (var (item, values) in current.Weapons)
+                {
+                    if (!previous.Weapons.TryGetValue(item, out var old)) previous.Weapons.Add(item, old = new int[3]);
+                    if (!Weapons.TryGetValue(item, out var total)) Weapons.Add(item, total = new long[3]);
+                    for (int i = 0; i < 3; i++)
+                    {
+                        if (values[i] <= old[i]) continue;
+                        total[i] = checked(total[i] + (values[i] - old[i]));
+                        old[i] = values[i];
+                        changed = true;
+                    }
+                }
+            return changed;
+        }
     }
 
     public sealed partial class StoredCharacter
     {
-        // These are also the replay watermarks. XP receipt compaction must never
-        // drop them. Character exports and administrative backups include them.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public Dictionary<string, GameplayStatistics> CareerMatches { get; set; }
-
-        private static Dictionary<byte, long> Total(IEnumerable<GameplayStatistics> matches)
-        {
-            var result = new Dictionary<byte, long>();
-            foreach (var match in matches)
-                foreach (var (id, value) in match.Values)
-                {
-                    long prior = result.GetValueOrDefault(id);
-                    result[id] = id == 19 ? Math.Max(prior, value) : prior + value;
-                }
-            return result;
-        }
-
+        public CareerTotals Career { get; set; }
         [JsonIgnore]
-        public Dictionary<byte, long> CareerStatistics => CareerMatches == null ? null : Total(CareerMatches.Values);
+        public Dictionary<byte, long> CareerStatistics => Career?.Modes.Values.SelectMany(m => m)
+            .GroupBy(p => p.Key).ToDictionary(g => g.Key, g => g.Key == 19 ? g.Max(p => p.Value) : g.Sum(p => p.Value));
         [JsonIgnore]
-        public Dictionary<string, Dictionary<byte, long>> CareerByMode => CareerMatches?.Values
-            .GroupBy(match => match.Mode).ToDictionary(group => $"{group.Key}/{Faction}", group => Total(group));
+        public Dictionary<string, Dictionary<byte, long>> CareerByMode => Career?.Modes
+            .ToDictionary(m => $"{m.Key}/{Faction}", m => new Dictionary<byte, long>(m.Value));
     }
 
     public sealed partial class LocalCharacterStore
     {
-        internal StoredCharacter ReadPublicCharacter(uint id) => _backend is PostgresBackend postgres
-            ? postgres.ReadPublicCharacter(id) : ReadAll().SingleOrDefault(c => c.Id == id && !c.Deleted);
-
         public bool CareerStatisticsEnabled { get; set; }
+        // A burst of downloads cannot consume connections reserved for XP.
+        internal StoredCharacter ReadCareer(string account, uint id) => _backend is PostgresBackend pg
+            ? pg.ReadCareer(account, id) : ReadCharacter(account, id);
 
-        public ProgressionRewardOutcome ApplyStatistics(string account, uint characterId, string matchKey, GameplayStatistics sheet) =>
-            Retrying(() => ApplyStatisticsOnce(account, characterId, matchKey, sheet));
+        internal const string PrunedStatistics = "statistics-match-pruned";
+        static ProgressionRewardOutcome StatisticsError(string reason) => new() { Result = MagNetResult.Error, Reason = reason };
 
-        private ProgressionRewardOutcome ApplyStatisticsOnce(string account, uint characterId, string matchKey, GameplayStatistics sheet)
+        static ProgressionRewardOutcome MergeStatistics(CareerTotals totals, ref GameplayStatistics previous, GameplayStatistics sheet)
         {
-            static ProgressionRewardOutcome Deny(string reason) => new() { Result = MagNetResult.Error, Reason = reason };
-            if (!CareerStatisticsEnabled || !MagDevelopmentAccountPolicy.ValidAccount(account) || characterId == 0 ||
-                !ValidRewardKey(matchKey) || sheet?.Valid != true) return Deny("invalid-career-statistics");
-            using var session = _backend.Open(new StoreScope(account, characterId));
-            var character = session.Document.Characters.SingleOrDefault(c => c.Account == account && c.Id == characterId);
-            if (character == null) return Deny("character-not-owned");
-            character.CareerMatches ??= new();
-            if (!character.CareerMatches.TryGetValue(matchKey, out var row))
-                character.CareerMatches.Add(matchKey, row = new(sheet.Mode, new()));
-            if (row.Mode != sheet.Mode) return Deny("statistics-mode-conflict");
-            bool changed = false;
-            foreach (var (id, value) in sheet.Values)
-                if (value > row.Values.GetValueOrDefault(id))
-                {
-                    row.Values[id] = value;
-                    changed = true;
-                }
-            if (changed) session.Commit();
-            // This ACK only retires the statistics envelope, never changes progression.
+            previous ??= new(sheet.Mode, new());
+            if (previous.Mode != sheet.Mode) return StatisticsError("statistics-mode-conflict");
+            if (sheet.Weapons != null && previous.Weapons == null) previous = previous with { Weapons = new() };
+            bool changed = totals.Advance(previous, sheet);
             return new ProgressionRewardOutcome { Result = MagNetResult.Success, Reason = "statistics-committed",
                 Level = 1, PreviousLevel = 1, Duplicate = !changed };
+        }
+
+        static void RecordPrunedSheet(Document document, MatchRewardProgress expired)
+        {
+            if (expired.CareerSheet == null) return;
+            var floor = document.CareerPrunedThrough ??= new();
+            floor[expired.CharacterId] = Math.Max(floor.GetValueOrDefault(expired.CharacterId), expired.CareerAdmission);
+        }
+
+        // A stats-only round never gets an XP finalizer. Keep a short replay
+        // window even for early departures. Never evict a row holding XP here.
+        static void TrimStatisticsOnly(Document document, MatchRewardProgress current)
+        {
+            var history = document.MatchRewardProgress.Where(p => p.Value.CharacterId == current.CharacterId &&
+                p.Value.CareerSheet != null && p.Value != current && !p.Value.Finalized)
+                .OrderByDescending(p => p.Value.CareerAdmission).ThenByDescending(p => p.Value.LastRewardAt)
+                .ToList();
+            if (history.Count < RetainedFinalizedMatchRows) return;
+            var earned = document.RewardReceipts?.Values.Where(r => r.CharacterId == current.CharacterId)
+                .Select(r => r.MatchKey).ToHashSet(StringComparer.Ordinal) ?? new();
+            foreach (var (key, row) in history.Where(p => !earned.Contains(p.Value.MatchKey)).Skip(RetainedFinalizedMatchRows - 1))
+            {
+                RecordPrunedSheet(document, row);
+                document.MatchRewardProgress.Remove(key);
+            }
+        }
+
+        public ProgressionRewardOutcome ApplyStatistics(string account, uint characterId, string matchKey, GameplayStatistics sheet,
+            long admittedAt = 0)
+        {
+            if (!CareerStatisticsEnabled || !MagDevelopmentAccountPolicy.ValidAccount(account) || characterId == 0 ||
+                !ValidRewardKey(matchKey) || sheet?.Valid != true) return StatisticsError("invalid-career-statistics");
+            if (_backend is PostgresBackend pg)
+                return Retrying(() => ApplyPostgresStatistics(pg, account, characterId, matchKey, sheet));
+
+            using var session = _backend.Open(new StoreScope(account, characterId));
+            var document = session.Document;
+            var character = document.Characters.SingleOrDefault(c => c.Account == account && c.Id == characterId);
+            if (character == null) return StatisticsError("character-not-owned");
+            document.SchemaVersion = 3;
+            document.MatchRewardProgress ??= new();
+            string key = MatchProgressKey(account, characterId, matchKey);
+            document.MatchRewardProgress.TryGetValue(key, out var row);
+            // An evicted sheet cannot be opened again by a delayed admission.
+            if (row?.CareerSheet == null && document.CareerPrunedThrough?.GetValueOrDefault(characterId, -1) >= admittedAt)
+                return StatisticsError(PrunedStatistics);
+            row ??= new MatchRewardProgress { Account = account, CharacterId = characterId, MatchKey = matchKey };
+            var previous = row.CareerSheet;
+            var result = MergeStatistics(character.Career ??= new(), ref previous, sheet);
+            if (result.Result == MagNetResult.Success && !result.Duplicate)
+            {
+                row.CareerAdmission = Math.Max(row.CareerAdmission, admittedAt);
+                row.CareerSheet = previous;
+                row.LastRewardAt = Clock().ToUnixTimeSeconds();
+                document.MatchRewardProgress[key] = row;
+                TrimStatisticsOnly(document, row);
+                session.Commit(key);
+            }
+            return result;
         }
     }
 }

@@ -231,11 +231,24 @@ namespace Server.Medius {
        !reward.GetProperty("units").TryGetUInt32(out var units)|| units>int.MaxValue) return false;
       GameplayStatistics sheet=null;
       if(hasStats) {
-       if(kind!="career_statistics"||units!=1||hasFrago||hasLeadership||!ExactFields(stats,"mode","values")||
+       bool hasWeapons=stats.ValueKind==JsonValueKind.Object&&stats.TryGetProperty("weapons",out _);
+       if(kind!="career_statistics"||units!=1||hasFrago||hasLeadership||
+        !(hasWeapons?ExactFields(stats,"mode","values","weapons"):ExactFields(stats,"mode","values"))||
         !stats.GetProperty("mode").TryGetByte(out byte mode)||stats.GetProperty("values").ValueKind!=JsonValueKind.Object)return false;
        sheet=new GameplayStatistics(mode,new());
        foreach(var p in stats.GetProperty("values").EnumerateObject())
         if(!byte.TryParse(p.Name,out byte stat)||stat.ToString()!=p.Name||!p.Value.TryGetInt32(out int n)||!sheet.Values.TryAdd(stat,n))return false;
+       if(hasWeapons) {
+        var weapons=stats.GetProperty("weapons");
+        if(weapons.ValueKind!=JsonValueKind.Object)return false;
+        sheet=sheet with { Weapons=new() };
+        foreach(var p in weapons.EnumerateObject()) {
+         if(!ushort.TryParse(p.Name,out ushort item)||item.ToString()!=p.Name||p.Value.ValueKind!=JsonValueKind.Array||p.Value.GetArrayLength()!=3)return false;
+         var triple=new int[3];
+         for(int i=0;i<3;i++)if(!p.Value[i].TryGetInt32(out triple[i]))return false;
+         if(!sheet.Weapons.TryAdd(item,triple))return false;
+        }
+       }
        if(!sheet.Valid)return false;
       } else if(!MagProgressionCatalog.ValidKindUnits(kind,(int)units))return false;
       GameplayLeadershipResult leadership=null;

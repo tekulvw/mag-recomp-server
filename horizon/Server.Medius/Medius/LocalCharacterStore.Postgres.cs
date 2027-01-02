@@ -78,7 +78,7 @@ namespace Server.Medius
 
         private const string CharacterColumns = "id, account, name, faction, head_id, voice_id, flags, universe_id, np_id, experience, level, " +
             "skill_points, owned_skills, unlocked_items, last_used_loadout, loadout_layout_revision, leadership_level, nominations, " +
-            "matches_since_last_command, leadership_points, leadership_level_floor, slot, deleted_at, original_name, respec_count, respec_points, career_matches";
+            "matches_since_last_command, leadership_points, leadership_level_floor, slot, deleted_at, original_name, respec_count, respec_points";
 
         private sealed class PostgresBackend : ICharacterBackend
         {
@@ -94,20 +94,25 @@ namespace Server.Medius
             public StoredCharacter ReadPublicCharacter(uint id) => Read("SELECT " + CharacterColumns +
                 " FROM mag.characters WHERE id = @id AND deleted_at IS NULL", null, id).SingleOrDefault();
 
-            private IReadOnlyList<StoredCharacter> Read(string sql, string account, uint? id = null)
+            internal StoredCharacter ReadCareer(string account, uint id) => Read("SELECT " + CharacterColumns +
+                " FROM mag.characters WHERE account = @account AND id = @id AND deleted_at IS NULL",
+                account, id, statistics: true).SingleOrDefault();
+
+            private IReadOnlyList<StoredCharacter> Read(string sql, string account, uint? id = null, bool statistics = false)
             {
                 try
                 {
-                    using var connection = Database.OpenConnection();
+                    using var connection = statistics ? Database.OpenStatisticsConnection() : Database.OpenConnection();
                     using var command = new NpgsqlCommand(sql, connection);
                     if (account != null) command.Parameters.Add(Text("account", account));
                     if (id.HasValue) command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id.Value));
                     var characters = ReadCharacters(command);
                     LoadLoadouts(connection, null, characters);
+                    LoadCareer(connection, null, characters);
                     foreach (var character in characters) Store.PrepareLoaded(character);
                     return characters;
                 }
-                catch (Exception e) { throw Database.Translate(e); }
+                catch (Exception e) { throw Database.Translate(e, statistics); }
             }
 
             public StoreSession Open(StoreScope scope) => new PostgresSession(this, scope);
@@ -127,6 +132,7 @@ namespace Server.Medius
             private readonly NpgsqlConnection _connection;
             private readonly NpgsqlTransaction _transaction;
             private readonly HashSet<uint> _loadedCharacters = new();
+            private readonly Dictionary<uint, string> _originals = new();
             private readonly HashSet<string> _loadedReceipts = new(StringComparer.Ordinal);
             private (string Operation, string Account, uint CharacterId, string Before)? _audit;
             private bool _committed;
@@ -149,13 +155,24 @@ namespace Server.Medius
                         account.ExecuteNonQuery();
                     }
                     using var characters = new NpgsqlCommand("SELECT " + CharacterColumns + " FROM mag.characters " +
-                        "WHERE account = @account OR (@name::text IS NOT NULL AND lower(name) = lower(@name::text)) ORDER BY id FOR UPDATE",
+                        (scope.RewardId != null ? "WHERE account = @account AND id = @id FOR NO KEY UPDATE" :
+                        "WHERE account = @account OR (@name::text IS NOT NULL AND lower(name) = lower(@name::text)) ORDER BY id FOR UPDATE"),
                         _connection, _transaction);
                     characters.Parameters.Add(Text("account", scope.Account ?? ""));
-                    characters.Parameters.Add(Text("name", scope.Name));
+                    if (scope.RewardId != null) characters.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)scope.CharacterId));
+                    else characters.Parameters.Add(Text("name", scope.Name));
                     var list = ReadCharacters(characters);
                     LoadLoadouts(_connection, _transaction, list);
-                    foreach (var character in list) { backend.Store.PrepareLoaded(character); _loadedCharacters.Add(character.Id); }
+                    if (scope.RewardId == null) LoadCareer(_connection, _transaction, list);
+                    foreach (var character in list)
+                    {
+                        backend.Store.PrepareLoaded(character);
+                        _loadedCharacters.Add(character.Id);
+                        // Reward scopes contain only the target. Creation and
+                        // administrative operations may load unrelated slots.
+                        if (scope.RewardId == null)
+                            _originals.Add(character.Id, JsonSerializer.Serialize(character, JsonOptions));
+                    }
                     var receipts = new Dictionary<string, RewardReceipt>(StringComparer.Ordinal);
                     var progress = new Dictionary<string, MatchRewardProgress>(StringComparer.Ordinal);
                     if (scope.RewardId != null)
@@ -170,7 +187,7 @@ namespace Server.Medius
                     if (scope.MatchKey != null && owner != null)
                     {
                         using var match = new NpgsqlCommand("SELECT character_id, match_key, experience, fraction, frago_points, finalized, last_reward_at " +
-                            "FROM mag.match_progress WHERE character_id = @character AND match_key = @match FOR UPDATE", _connection, _transaction);
+                            "FROM mag.match_progress WHERE character_id = @character AND match_key = @match FOR NO KEY UPDATE", _connection, _transaction);
                         match.Parameters.Add(new NpgsqlParameter("character", NpgsqlDbType.Bigint) { Value = (long)owner.Id });
                         match.Parameters.Add(Text("match", scope.MatchKey));
                         foreach (var row in ReadProgress(match, id => owner.Account))
@@ -228,6 +245,8 @@ namespace Server.Medius
                     }
                     foreach (var character in Document.Characters)
                     {
+                        if (_originals.TryGetValue(character.Id, out string before) &&
+                            before == JsonSerializer.Serialize(character, JsonOptions)) continue;
                         if (store.ProgressionCatalog != null) { character.Experience ??= 0; character.Level ??= 1; }
                         WriteCharacter(_connection, _transaction, character, insert: !_loadedCharacters.Contains(character.Id));
                     }
@@ -331,8 +350,6 @@ namespace Server.Medius
                     LoadoutLayoutRevision = decimal.ToUInt64(r.GetDecimal(15)), Slot = Small(21).Value,
                     DeletedAt = r.IsDBNull(22) ? null : new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(22), DateTimeKind.Utc)).ToUnixTimeSeconds(),
                     OriginalName = r.IsDBNull(23) ? null : r.GetString(23),
-                    CareerMatches = r.IsDBNull(26) ? null :
-                        JsonSerializer.Deserialize<Dictionary<string, GameplayStatistics>>(r.GetString(26), JsonOptions),
                     RespecCount = Small(24), RespecPoints = r.IsDBNull(25) ? null : checked((uint)r.GetInt64(25)),
                     Leadership = r.IsDBNull(16) ? null : new StoredLeadershipRecord
                     {
@@ -371,13 +388,13 @@ namespace Server.Medius
             string sql = insert
                 ? "INSERT INTO mag.characters (" + CharacterColumns + ") VALUES (@id, @account, @name, @faction, @head, @voice, @flags, @universe, " +
                   "@np, @experience, @level, @skill_points, @owned_skills, @unlocked_items, @last_used, @layout, @leadership_level, @nominations, " +
-                  "@recency, @leadership_points, @leadership_floor, @slot, @deleted_at, @original_name, @respec_count, @respec_points, @career_matches)"
+                  "@recency, @leadership_points, @leadership_floor, @slot, @deleted_at, @original_name, @respec_count, @respec_points)"
                 : "UPDATE mag.characters SET account = @account, name = @name, faction = @faction, head_id = @head, voice_id = @voice, " +
                   "flags = @flags, universe_id = @universe, np_id = @np, experience = @experience, level = @level, skill_points = @skill_points, " +
                   "owned_skills = @owned_skills, unlocked_items = @unlocked_items, last_used_loadout = @last_used, loadout_layout_revision = @layout, " +
                   "leadership_level = @leadership_level, nominations = @nominations, matches_since_last_command = @recency, " +
                   "leadership_points = @leadership_points, leadership_level_floor = @leadership_floor, slot = @slot, deleted_at = @deleted_at, original_name = @original_name, " +
-                  "respec_count = @respec_count, respec_points = @respec_points, career_matches = @career_matches, " +
+                  "respec_count = @respec_count, respec_points = @respec_points, " +
                   "revision = revision + 1, updated_at = now() " +
                   "WHERE id = @id";
             using (var command = new NpgsqlCommand(sql, connection, transaction))
@@ -409,8 +426,6 @@ namespace Server.Medius
                 p.Add(Typed("deleted_at", NpgsqlDbType.TimestampTz,
                     c.DeletedAt is long deleted ? DateTimeOffset.FromUnixTimeSeconds(deleted).UtcDateTime : null));
                 p.Add(Text("original_name", c.OriginalName));
-                p.Add(Typed("career_matches", NpgsqlDbType.Jsonb,
-                    c.CareerMatches == null ? null : JsonSerializer.Serialize(c.CareerMatches, JsonOptions)));
                 p.Add(Typed("respec_count", NpgsqlDbType.Smallint, c.RespecCount is byte respecs ? (short)respecs : null));
                 p.Add(Typed("respec_points", NpgsqlDbType.Bigint, c.RespecPoints is uint balance ? (long)balance : null));
                 if (command.ExecuteNonQuery() != 1) throw new CharacterStoreConflictException("Character row changed concurrently.");
@@ -498,18 +513,22 @@ namespace Server.Medius
             return list;
         }
 
-        private static List<MatchRewardProgress> ReadProgress(NpgsqlCommand command, Func<uint, string> accountOf)
+        private static List<MatchRewardProgress> ReadProgress(NpgsqlCommand command, Func<uint, string> accountOf, bool includeStatistics = false)
         {
             var list = new List<MatchRewardProgress>();
             using var r = command.ExecuteReader();
+            int Col(string name) => r.GetOrdinal(name);
             while (r.Read())
             {
-                uint id = checked((uint)r.GetInt64(0));
+                uint id = checked((uint)r.GetInt64(Col("character_id")));
                 list.Add(new MatchRewardProgress
                 {
-                    Account = accountOf(id), CharacterId = id, MatchKey = r.GetString(1), Experience = r.GetInt32(2), Fraction = r.GetFloat(3),
-                    FragoPoints = r.IsDBNull(4) ? null : r.GetInt32(4), Finalized = r.GetBoolean(5),
-                    LastRewardAt = new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(6), DateTimeKind.Utc)).ToUnixTimeSeconds()
+                    Account = accountOf(id), CharacterId = id, MatchKey = r.GetString(Col("match_key")),
+                    Experience = r.GetInt32(Col("experience")), Fraction = r.GetFloat(Col("fraction")),
+                    FragoPoints = r.IsDBNull(Col("frago_points")) ? null : r.GetInt32(Col("frago_points")),
+                    Finalized = r.GetBoolean(Col("finalized")),
+                    CareerSheet = includeStatistics ? ReadStatistics<GameplayStatistics>(r, "sheet") : null,
+                    LastRewardAt = new DateTimeOffset(DateTime.SpecifyKind(r.GetDateTime(Col("last_reward_at")), DateTimeKind.Utc)).ToUnixTimeSeconds()
                 });
             }
             return list;
@@ -536,13 +555,14 @@ namespace Server.Medius
             using var characters = new NpgsqlCommand("SELECT " + CharacterColumns + " FROM mag.characters ORDER BY id", connection, transaction);
             var list = ReadCharacters(characters);
             LoadLoadouts(connection, transaction, list);
+            LoadCareer(connection, transaction, list);
             foreach (var character in list) PrepareLoaded(character);
             var accounts = list.ToDictionary(c => c.Id, c => c.Account);
-            using var rows = new NpgsqlCommand("SELECT character_id, match_key, experience, fraction, frago_points, finalized, last_reward_at " +
-                "FROM mag.match_progress ORDER BY last_reward_at, character_id, match_key", connection, transaction)
+            using var rows = new NpgsqlCommand("SELECT character_id, match_key, experience, fraction, frago_points, finalized, last_reward_at, sheet " +
+                "FROM mag.match_progress LEFT JOIN mag.career_sheets USING (character_id, match_key) ORDER BY last_reward_at, character_id, match_key", connection, transaction)
                 { CommandTimeout = PostgresCharacterDatabase.MaintenanceCommandTimeoutSeconds };
             var progress = new Dictionary<string, MatchRewardProgress>(StringComparer.Ordinal);
-            foreach (var row in ReadProgress(rows, id => accounts[id]))
+            foreach (var row in ReadProgress(rows, id => accounts[id], includeStatistics: true))
                 progress[MatchProgressKey(row.Account, row.CharacterId, row.MatchKey)] = row;
             using var receipts = new NpgsqlCommand("SELECT r.reward_id, c.account, r.character_id, r.match_key, r.kind, r.units, " +
                 "r.leadership::text, r.frago, r.outcome::text FROM mag.reward_receipts r JOIN mag.characters c ON c.id = r.character_id " +
@@ -618,7 +638,7 @@ namespace Server.Medius
             {
                 using var connection = pg.Database.OpenConnection();
                 using var transaction = connection.BeginTransaction();
-                // Blocks every character write (each store operation updates its character row) until commit;
+                // Blocks character writes and statistics' key-share lock until commit;
                 // readers, including the comparison below, continue.
                 using (var exclusive = new NpgsqlCommand("LOCK TABLE mag.characters IN EXCLUSIVE MODE", connection, transaction)
                     { CommandTimeout = PostgresCharacterDatabase.MaintenanceCommandTimeoutSeconds })
@@ -643,6 +663,7 @@ namespace Server.Medius
                 {
                     if (document.SchemaVersion == 3) { character.Experience ??= 0; character.Level ??= 1; }
                     WriteCharacter(connection, transaction, character, insert: true);
+                    if (character.Career != null) WriteCareer(connection, transaction, character.Id, character.Career, null, null);
                 }
                 var receipts = document.RewardReceipts ?? new Dictionary<string, RewardReceipt>();
                 foreach (var row in (document.MatchRewardProgress ?? new Dictionary<string, MatchRewardProgress>()).Values)
@@ -655,6 +676,7 @@ namespace Server.Medius
                         "@finalized, @result, @rewarded, @rewarded)", connection, transaction);
                     AddProgress(insert, row, resultKind, rewarded);
                     insert.ExecuteNonQuery();
+                    if (row.CareerSheet != null) WriteCareer(connection, transaction, row.CharacterId, null, row.MatchKey, row.CareerSheet);
                 }
                 foreach (var (id, receipt) in receipts)
                     if (!InsertReceipt(connection, transaction, id, receipt, now))
@@ -708,12 +730,13 @@ namespace Server.Medius
             var differences = CompareCanonical(Canonical(target), Canonical(source), "postgres", "json");
             if (differences.Count == 0)
                 return new CharacterImportPlan(sourceSummary, targetSummary, CharacterImportAction.Unchanged, importedAt, false, 0, null);
-            // Rows the server wrote after the last import: every store operation updates (revision) or creates its
-            // character row, retention writes history, and operator changes are audited.
+            // Statistics have their own timestamp. XP updates the character revision,
+            // retention writes history, and operator changes are audited.
             bool changed = importedAt == null;
             if (!changed)
                 using (var since = new NpgsqlCommand(
                     "SELECT (SELECT count(*) FROM mag.characters WHERE revision > 1 OR created_at > @at OR updated_at > @at) + " +
+                    "(SELECT count(*) FROM mag.career_totals WHERE updated_at > @at) + " +
                     "(SELECT count(*) FROM mag.match_history) + (SELECT count(*) FROM mag.admin_changes WHERE id > @marker)", connection, transaction)
                     { CommandTimeout = PostgresCharacterDatabase.MaintenanceCommandTimeoutSeconds })
                 {
@@ -849,14 +872,9 @@ namespace Server.Medius
             var result = new SortedDictionary<string, JsonObject>(StringComparer.Ordinal);
             foreach (var character in document.Characters)
             {
-                var node = JsonSerializer.SerializeToNode(character, JsonOptions).AsObject();
-                // jsonb reorders object keys. Use the same order on both
-                // backends when checking the digest after export or import.
-                if (character.CareerMatches != null)
-                    node["careerMatches"] = JsonSerializer.SerializeToNode(
-                        new SortedDictionary<string, GameplayStatistics>(character.CareerMatches, StringComparer.Ordinal), JsonOptions);
-                node["experience"] ??= 0;
-                node["level"] ??= 1;
+                // Insert omitted defaults in declaration order before hashing.
+                // Appending them after the other fields changes a JSON export's digest.
+                var node = JsonSerializer.SerializeToNode(character.WithProgressionDefaults(), JsonOptions).AsObject();
                 // A live slot-0 character keeps the key it had when accounts had one character, so a
                 // store's digest does not change with the slot migration.
                 result["character " + character.Account + (character.Slot == 0 && !character.Deleted ? "" :
@@ -868,6 +886,7 @@ namespace Server.Medius
             {
                 var node = JsonSerializer.SerializeToNode(row, JsonOptions).AsObject();
                 node.Remove("lastRewardAt");
+                node.Remove("careerAdmission"); // Local JSON compaction clock.
                 result["match " + key] = node;
             }
             foreach (var sanction in document.VoiceSanctions ?? new List<StoredVoiceSanction>())

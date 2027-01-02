@@ -1,6 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
+using System.Security.Cryptography;
 using System.Xml.Linq;
 using Server.Medius;
 using RT.Models.MAG;
@@ -20,7 +20,9 @@ internal static class CareerStatisticsChecks
                 reply.Rewards.Single().Statistics?.Values[14] == 3;
         }
         const string good = """{"mode":1,"values":{"14":3,"137":2}}""";
-        if (!Parse("career_statistics", good) || Parse("enemy_killed", good) ||
+        const string weapon = """{"mode":1,"values":{"14":3},"weapons":{"42":[3,9,5]}}""";
+        if (!Parse("career_statistics", weapon) || Parse("career_statistics", weapon.Replace("3,9,5","3,-1,5")) ||
+            !Parse("career_statistics", good) || Parse("enemy_killed", good) ||
             Parse("career_statistics", good.Replace("137", "14")) || Parse("career_statistics", good.Replace("137", "138")) ||
             Parse("career_statistics", good.Replace(":3", ":-1"))) throw new Exception("career envelope");
     }
@@ -92,6 +94,37 @@ internal static class CareerStatisticsChecks
         }
     }
 
+    public static void JsonBound()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"synthetic-career-bound-{Guid.NewGuid()}.json");
+        try
+        {
+            long time = 1000;
+            var store = new LocalCharacterStore(path, new Character212Checks.SyntheticCommitter()) {
+                CareerStatisticsEnabled = true, Clock = () => DateTimeOffset.FromUnixTimeSeconds(time)
+            };
+            store.CreateForAccount(new MagCreateCharacterRequest {
+                AccountName = "Example", Faction = 0, UniverseId = 26, NpId = new byte[36]
+            }, "synthetic");
+            var weapons = new SortedDictionary<ushort, int[]>();
+            for (ushort i = 0; i < 100; i++) weapons.Add(i, new[] { 1, 20, 4 });
+            var sheet = new GameplayStatistics(2, new() { [14] = 100, [19] = 4, [89] = 1 }, weapons);
+            for (int i = 0; i < 160; i++)
+            {
+                if (store.ApplyStatistics("synthetic", 1, $"match-{i}", sheet, ++time).Result != MagNetResult.Success)
+                    throw new Exception("Stats-only match refused");
+            }
+            if (store.ApplyStatistics("synthetic", 1, "match-0", sheet, 1001).Reason != "statistics-match-pruned" ||
+                !store.ApplyStatistics("synthetic", 1, "match-159", sheet, time).Duplicate)
+                throw new Exception("Statistics compaction lost replay protection");
+            var c = store.ReadCharacter("synthetic", 1);
+            if (c.CareerStatistics[14] != 16000 || c.CareerStatistics[19] != 4 || c.Career.Weapons[2][1] != 3200 ||
+                new FileInfo(path).Length >= LocalCharacterStore.MaximumStoreBytes)
+                throw new Exception("Statistics compaction lost totals");
+        }
+        finally { File.Delete(path); }
+    }
+
     public static void Run()
     {
         string path = Path.Combine(Path.GetTempPath(), $"synthetic-stats-{Guid.NewGuid()}.json");
@@ -114,12 +147,13 @@ internal static class CareerStatisticsChecks
             Apply("round-one", Sheet(2, 1), true);
             Apply("round-one", Sheet(5, 3));
             Apply("round-two", Sheet(2, 1));
+            if (File.ReadAllText(path).Contains("careerMatches")) throw new Exception("unbounded per-character history");
             var c = Open().ReadCharacter("synthetic", 1);
             if (c.CareerStatistics[14] != 7 || c.CareerStatistics[19] != 3 || c.CareerStatistics[89] != 2 ||
                 c.CareerByMode["0/0"][94] != 2) throw new Exception("career totals");
             var xml = MagCareerEndpoint.Render(c, new Dictionary<byte, string> { [14] = "A & B", [19] = "MAX", [16] = "ABSENT" });
             var stats = System.Xml.Linq.XElement.Parse(xml).Elements().Single().Elements("stat").ToArray();
-            if (stats.Length != 2 || stats[0].Value != "7" || stats[0].Attribute("name")?.Value != "A & B" ||
+            if (stats.Length != 3 || stats[2].Value != "0" || stats[0].Value != "7" || stats[0].Attribute("name")?.Value != "A & B" ||
                 stats[1].Value != "3" || xml.Contains("synthetic")) throw new Exception("SVO XML");
             if (store.ApplyStatistics("other", 1, "test", Sheet(1,1)).Result == MagNetResult.Success ||
                 store.ApplyStatistics("synthetic", 1, "test", Sheet(-1,1)).Result == MagNetResult.Success ||
@@ -140,10 +174,10 @@ internal static partial class LeadershipProgressionChecks
         uint previous = settings.MagProtocolVersion;
         try
         {
-            foreach (uint protocol in new uint[] { 1793, 1740 })
+            foreach (var (protocol, supports) in new[] { (1793u,false), (1793u,true), (1740u,true) })
             {
                 settings.MagProtocolVersion = protocol;
-                var store = new LocalCharacterStore(Path.Combine(directory, $"stats-{protocol}.json"), new PlainFileCommitter())
+                var store = new LocalCharacterStore(Path.Combine(directory, $"stats-{protocol}-{supports}.json"), new PlainFileCommitter())
                     { ProgressionCatalog = Load(directory, Catalog()), CareerStatisticsEnabled = true };
                 Create(store, "alpha", "Alpha");
                 WithAdmission(store, async (host, bridge, session) =>
@@ -151,7 +185,7 @@ internal static partial class LeadershipProgressionChecks
                     Check((await BeginJoin(host, session).WaitAsync(AdmissionTimeout)).Result == 0, "Synthetic statistics admission");
                     var admitted = bridge.Latest("reserve");
                     Check(admitted["character"]!["career_statistics"]?.GetValue<bool>() ==
-                        (protocol == 1793 ? true : (bool?)null), "Wrong statistics opt-in");
+                        (protocol == 1793 && supports ? true : (bool?)null), "Wrong statistics opt-in");
                     await Release(host, admitted).WaitAsync(AdmissionTimeout);
                     var response = RewardReply("career_statistics", ""","statistics":{"mode":2,"values":{"14":4,"71":3}}""");
                     var reward = response["rewards"]![0]!;
@@ -159,18 +193,21 @@ internal static partial class LeadershipProgressionChecks
                         reward[key] = admitted[key]!.DeepClone();
                     Check(Parse(response, out var receipt), "Synthetic statistics receipt");
                     for (int attempt = 0; attempt < 2; attempt++)
-                        await InvokeHost(host, "SettleRewardsAsync", receipt).WaitAsync(AdmissionTimeout);
-                    var stored = store.ReadCharacter("alpha", 1);
-                    if (protocol == 1793)
                     {
-                        Check(stored.CareerStatistics?[14] == 4 && stored.CareerMatches.Count == 1 &&
+                        await InvokeHost(host, "SettleRewardsAsync", receipt).WaitAsync(AdmissionTimeout);
+                        await ((Task)typeof(LocalDmeHost).GetField("_careerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
+                    }
+                    var stored = store.ReadCharacter("alpha", 1);
+                    if (protocol == 1793 && supports)
+                    {
+                        Check(stored.CareerStatistics?[14] == 4 && stored.CareerByMode.Count == 1 &&
                             (stored.Experience ?? 0) == 0, "Lost or repeated late receipt");
                         Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "test-reward",
                             "No career acknowledgement");
                     }
                     else Check(stored.CareerStatistics == null && !bridge.Requests.Any(r =>
                         r["op"]!.GetValue<string>() == "progression_committed"), "Legacy statistics receipt committed");
-                }).GetAwaiter().GetResult();
+                }, supports ? new[] { "career_statistics_v1" } : Array.Empty<string>()).GetAwaiter().GetResult();
             }
         }
         finally { settings.MagProtocolVersion = previous; }
