@@ -409,7 +409,13 @@ impl<W: Write> Engine<W> {
                 .filter(|a| a.entered_game && a.claimed.is_some())
             {
                 if let Some(recipient) = progression::RewardRecipient::from_active(actor) {
-                    results.push(self.match_result_reward(actor, &recipient, &end));
+                    results.push(self.match_result_reward(
+                        actor,
+                        &recipient,
+                        &end,
+                        &ordinary,
+                        std::iter::empty(),
+                    ));
                 }
             }
             next.outcome = Some(end);

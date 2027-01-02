@@ -509,7 +509,7 @@ internal static partial class LeadershipProgressionChecks
         catch (PostgresException) { refused = true; }
         Check(refused, "Schema 2 allows one character per account");
 
-        Check(database.Migrate() == database.LatestSchemaVersion - 2 && database.SchemaVersion() == database.LatestSchemaVersion, "Migration 0003 and later apply");
+        Check(database.Migrate() == database.MigrationCount - 2 && database.SchemaVersion() == database.LatestSchemaVersion, "Migration 0003 and later apply");
         var pg = LocalCharacterStore.ForPostgres(database);
         pg.ProgressionCatalog = Load(directory, Catalog()); pg.Clock = () => SlotNow;
         var alpha = pg.ReadForAccount("alpha").Single();

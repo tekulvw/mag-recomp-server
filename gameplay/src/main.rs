@@ -2483,6 +2483,7 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 );
             }
         }
+        engine.configure_awards().map_err(io::Error::other)?;
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.
             let options =

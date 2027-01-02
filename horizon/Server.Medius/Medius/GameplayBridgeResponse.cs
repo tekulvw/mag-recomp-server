@@ -27,6 +27,7 @@ namespace Server.Medius {
   public uint Units {get;}
   public GameplayLeadershipResult Leadership {get;}
   public bool? Frago {get;}
+  public GameplayAwards212 Awards {get;init;}
   internal GameplayReward(string id,string reservation,string match,uint world,ushort player,string account,uint character,string kind,uint units,GameplayLeadershipResult leadership,bool? frago) {
    RewardId=id;ReservationId=reservation;MatchId=match;WorldId=world;PlayerId=player;AccountId=account;CharacterId=character;Kind=kind;Units=units;
    Leadership=leadership;Frago=frago;
@@ -221,6 +222,8 @@ namespace Server.Medius {
       var rewardFields=new List<string>{"reward_id","reservation_id","match_id","world_id","player_id","account_id","character_id","kind","units"};
       if(hasLeadership)rewardFields.Add("leadership");
       if(hasFrago)rewardFields.Add("frago");
+      bool hasAwards=reward.TryGetProperty("awards",out var awardContext);
+      if(hasAwards)rewardFields.Add("awards");
       if(!ExactFields(reward,rewardFields.ToArray()))return false;
       string id=reward.GetProperty("reward_id").GetString(),reservation=reward.GetProperty("reservation_id").GetString(),match=reward.GetProperty("match_id").GetString(),account=reward.GetProperty("account_id").GetString(),kind=reward.GetProperty("kind").GetString();
       if(id==null||id.Length<1||id.Length>128||!id.All(c=>char.IsAsciiLetterOrDigit(c)||c=='-'||c=='_')||!rewardIds.Add(id)||!Identifier(reservation)||!Identifier(match)||!MagDevelopmentAccountPolicy.ValidAccount(account)||
@@ -229,7 +232,9 @@ namespace Server.Medius {
       GameplayLeadershipResult leadership=null;
       if(hasLeadership&&(!MagProgressionCatalog.IsFinalRewardKind(kind)||!TryParseLeadership(leadershipContext,out leadership)))return false;
       if(hasFrago&&(fragoContext.ValueKind!=JsonValueKind.True||!MagProgressionCatalog.ValidFragoContext(kind,(int)units,true)))return false;
-      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null));
+      var awards=hasAwards?GameplayAwards212.Parse(awardContext):null;
+      if(hasAwards&&(!MagProgressionCatalog.IsFinalRewardKind(kind)||awards==null))return false;
+      parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null){Awards=awards});
      }
     }
     var parsedCapabilities=new List<string>();var capabilityNames=new HashSet<string>(StringComparer.Ordinal);

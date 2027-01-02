@@ -22,7 +22,7 @@ namespace Server.Medius
     {
         sealed class Reservation
         {
-            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
+            public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public uint WireProtocol; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled; public bool Awards212Enabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
@@ -114,7 +114,7 @@ namespace Server.Medius
         // process may answer; an admission copies them once, under _gate, and uses only its copy.
         AdmissionCapabilities _admissionCapabilities;
         readonly record struct AdmissionCapabilities(bool LoadoutLayoutChanges, bool FragoKillBonus, bool FragoActionBonus,
-            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards);
+            bool FragoObjectiveBonus, bool ExtendedObjectiveRewards, bool RepairRewards, bool AssistRewards, bool Awards212);
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         // Started by MagLocalGameplayWorlds on a DME it owns (StartSharedAsync); ticked like a registry world.
@@ -331,9 +331,12 @@ namespace Server.Medius
         void ReadWorkerCapabilities(GameplayBridgeResponse hello)
         {
             bool Lists(string capability) => hello.Capabilities.Contains(capability, StringComparer.Ordinal);
+            if (Lists("v212_awards_v1") && Program.Settings.MagProtocolVersion == 1793 &&
+                _store.ProgressionCatalog?.SupportsAwards212 != true)
+                throw new InvalidDataException("1793 awards require MAG_PROGRESSION_CATALOG with retail RibbonEarned and MedalEarned rates.");
             _admissionCapabilities = new AdmissionCapabilities(hello.SupportsLoadoutLayoutChanges, Lists("frago_kill_bonus_v1"),
                 Lists("frago_action_bonus_v1"), Lists("frago_objective_bonus_v1"), Lists("extended_objective_rewards_v1"),
-                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"));
+                Lists("repair_rewards_v1"), Lists("assist_rewards_v1"), Lists("v212_awards_v1"));
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
             _supportsVoiceGroups = hello.SupportsVoiceGroups;
@@ -730,6 +733,7 @@ namespace Server.Medius
             ExtendedObjectiveRewardsEnabled = capabilities.ExtendedObjectiveRewards && _applicationId == 20231 &&
                 progressionCatalog?.ExtendedObjectiveRewardsEnabled == true,
             RepairRewardsEnabled = capabilities.RepairRewards && _applicationId == 20231 && progressionCatalog?.RepairRewardsEnabled == true,
+            Awards212Enabled = capabilities.Awards212 && session.WireProtocolVersion == 1793 && _applicationId == 20231 && progressionCatalog != null,
             AssistRewardsEnabled = assistRewardsEnabled,
             AssistFragoBonusEnabled = assistRewardsEnabled && capabilities.FragoKillBonus && progressionCatalog?.FragoBonusEnabled == true
         };
@@ -754,6 +758,8 @@ namespace Server.Medius
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
         if (capabilities.RepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
+        if (reservation.Awards212Enabled)
+            admissionCharacter["award_career"] = StoredAwards212.Admission(character);
         if (capabilities.AssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);
@@ -1296,7 +1302,7 @@ namespace Server.Medius
                         try
                         {
                             result = _store.ApplyRewardForAccount(owner.Account, owner.CharacterId, reward.RewardId,
-                                $"world-{reward.WorldId}-{reward.MatchId}", reward.Kind, checked((int)reward.Units), reward.Leadership, reward.Frago);
+                                $"world-{reward.WorldId}-{reward.MatchId}", reward.Kind, checked((int)reward.Units), reward.Leadership, reward.Frago, awards: reward.Awards);
                             if (result.Result == MagNetResult.Success)
                                 DurableProgressionCommitted?.Invoke(owner.Account, owner.CharacterId);
                         }
@@ -1337,6 +1343,8 @@ namespace Server.Medius
                         settled.Add(reward.RewardId);
                         moved = ackRouted && ack.Rewards.All(next => !settled.Contains(next.RewardId));
                         if (ackRouted) await ObserveLoadoutSelectionsAsync(ack);
+                        if (reward.Awards is { } earned)
+                            Logger.Info($"1793 awards committed player={owner.Client.DmeId} ribbons=[{string.Join(",", earned.Ribbons)}] medals=[{string.Join(",", earned.Medals)}] xp={earned.Xp} cash={earned.Cash} duplicate={result.Duplicate}");
                         Logger.Info($"Gameplay reward committed: player={owner.Client.DmeId} kind={reward.Kind} units={reward.Units} xp={result.Experience} level={result.Level} skill_points={result.SkillPoints} match_xp={result.MatchExperience} duplicate={result.Duplicate}");
                     }
                     // The database works, but it can't read or change this character.

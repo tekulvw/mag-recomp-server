@@ -204,6 +204,7 @@ mod objective_rewards;
 mod repair_rewards;
 mod resources;
 mod reward_outbox;
+pub mod ribbons;
 mod v212_surplus;
 mod vehicle_hit_areas;
 mod vehicle_routes;
@@ -379,6 +380,8 @@ pub struct Character {
     pub loadout_account_id: Option<String>,
     #[serde(default)]
     pub progression: Option<progression::ProgressionSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub award_career: Option<ribbons::Career>,
     #[serde(default)]
     pub leadership: Option<leadership_runtime::LeadershipRecord>,
     /// Horizon advertises complete authored leadership settlement data.
@@ -1586,6 +1589,8 @@ pub struct Engine<W: Write> {
     /// Whose player sits in which ground vehicle, and the follow interval its
     /// client has for it, per 1793 recipient.
     v212_followers: std::collections::BTreeMap<String, protocol_v212::follow::Follower>,
+    award_catalog: Option<ribbons::Catalog>,
+    settled_awards: std::collections::BTreeMap<String, ribbons::Awards>,
     /// Each 1793 recipient's last own StatUpdate (v1.0 bytes), sent again as
     /// its full end-of-game sheet at the next CharacterStatsComplete.
     v212_final_rows: std::collections::BTreeMap<String, Vec<u8>>,
@@ -2319,6 +2324,7 @@ impl<W: Write> Engine<W> {
             if let Some(reservation_id) = reset_reservation {
                 self.v212_sequences.remove(&reservation_id);
                 self.v212_game_state.remove(&reservation_id);
+                self.settled_awards.remove(&reservation_id);
                 self.v212_final_rows.remove(&reservation_id);
                 self.v212_followers.remove(&reservation_id);
                 self.v212_surplus.forget(&reservation_id);
@@ -2506,8 +2512,15 @@ impl<W: Write> Engine<W> {
                 && let Some(row) = self.v212_final_rows.remove(&message.reservation_id)
             {
                 // Its own row already noted any stat without a 2.12 ID.
-                out.messages
-                    .splice(0..0, dialect.final_sheet(&row).messages);
+                let mut sheets = dialect.final_sheet(&row).messages;
+                if let Some((opt, _)) = self.v212_enabled
+                    && let Some(sheet) = sheets.first_mut()
+                    && let Some(awards) = self.settled_awards.remove(&message.reservation_id)
+                {
+                    let masks = awards.publish(opt, sheet);
+                    sheets.extend(masks);
+                }
+                out.messages.splice(0..0, sheets);
             }
             // For the recipient whose own player got into or out of a ground
             // vehicle, behind this update and with a number of its own.
@@ -3065,6 +3078,9 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
+        if self.award_catalog.is_some() {
+            capabilities.push("v212_awards_v1".into());
+        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }

@@ -842,7 +842,14 @@ impl<W: Write> Engine<W> {
                 .filter(|a| a.entered_game && a.claimed.is_some())
             {
                 if let Some(recipient) = progression::RewardRecipient::from_active(actor) {
-                    rewards.push(self.match_result_reward(actor, &recipient, &end));
+                    // Credits for the winning step install after the round commits.
+                    rewards.push(self.match_result_reward(
+                        actor,
+                        &recipient,
+                        &end,
+                        &objective_rewards,
+                        step.stats.iter().chain(&results).copied(),
+                    ));
                 }
             }
             next.outcome = Some(end);

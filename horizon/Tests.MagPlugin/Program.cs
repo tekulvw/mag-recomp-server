@@ -287,6 +287,9 @@ Test("repair reward catalog and bridge schema", LeadershipProgressionChecks.Repa
 Test("repair reward admission compatibility", LeadershipProgressionChecks.RepairRewardAdmissionCompatibility);
 Test("repair reward durable XP and match points settlement", LeadershipProgressionChecks.RepairRewardDurableSettlement);
 Test("assist reward admission compatibility", LeadershipProgressionChecks.AssistRewardAdmission);
+Test("1793 ribbon admission and 1740 isolation", LeadershipProgressionChecks.AwardAdmission);
+Test("1793 ribbon PostgreSQL persistence", LeadershipProgressionChecks.AwardPostgres);
+Test("1793 ribbon cash, medals, blob and receipt replay", LeadershipProgressionChecks.RibbonSettlement);
 Test("assist reward durable XP and match points settlement", LeadershipProgressionChecks.AssistRewardDurableSettlement);
 Test("objective FRAGO bridge receipt schema", LeadershipProgressionChecks.ObjectiveFragoBridgeSchema);
 Test("objective FRAGO admission compatibility", LeadershipProgressionChecks.ObjectiveFragoAdmissionCapability);

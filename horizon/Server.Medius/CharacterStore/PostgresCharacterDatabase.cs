@@ -169,12 +169,17 @@ namespace Server.Medius
                 list.Add(new Migration(version, name, Encoding.UTF8.GetString(bytes), Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant()));
             }
             list.Sort((a, b) => a.Version.CompareTo(b.Version));
+            // Migration 0006 has no dependency on the parallel statistics migration.
+            // Permit only that reserved gap in builds without 0005. A later build
+            // still applies 0005 by number and checks both recorded hashes.
+            bool pendingStats = list.Count == 5 && list[^1].Name == "0006_awards_212.sql";
             for (int i = 0; i < list.Count; i++)
-                if (list[i].Version != i + 1) throw new InvalidDataException("Character-store migrations must be numbered 0001 upward without gaps.");
+                if (list[i].Version != (pendingStats && i == 4 ? 6 : i + 1)) throw new InvalidDataException("Character-store migrations must be numbered 0001 upward without gaps.");
             return list;
         }
 
-        public int LatestSchemaVersion => KnownMigrations.Count;
+        public int LatestSchemaVersion => KnownMigrations[^1].Version;
+        public int MigrationCount => KnownMigrations.Count;
 
         private static Dictionary<int, (string Name, string Sha)> ReadApplied(NpgsqlConnection connection)
         {
@@ -191,10 +196,11 @@ namespace Server.Medius
         {
             foreach (var (version, row) in applied.OrderBy(e => e.Key))
             {
-                if (version > KnownMigrations.Count)
-                    throw new InvalidDataException($"Character database schema version {version} is newer than this build ({KnownMigrations.Count}); " +
+                if (version > KnownMigrations[^1].Version)
+                    throw new InvalidDataException($"Character database schema version {version} is newer than this build ({KnownMigrations[^1].Version}); " +
                         "switch MAG_CHARACTER_STORE back to json (after an export) instead of running an older build.");
-                var known = KnownMigrations[version - 1];
+                var known = KnownMigrations.SingleOrDefault(m => m.Version == version)
+                    ?? throw new InvalidDataException($"Character database migration {version} is absent from this build.");
                 if (row.Sha != known.Sha256)
                     throw new InvalidDataException($"Character database migration {version} ({row.Name}) differs from this build's copy.");
             }
@@ -259,7 +265,7 @@ namespace Server.Medius
                 using var connection = OpenConnection();
                 var applied = ReadApplied(connection);
                 CheckApplied(applied);
-                return applied.Count == 0 ? 0 : applied.Keys.Max();
+                return KnownMigrations.TakeWhile(m => applied.ContainsKey(m.Version)).LastOrDefault()?.Version ?? 0;
             }
             catch (Exception e) { throw Translate(e); }
         }
@@ -268,8 +274,8 @@ namespace Server.Medius
         public void RequireCurrentSchema()
         {
             int version = SchemaVersion();
-            if (version != KnownMigrations.Count)
-                throw new InvalidDataException($"Character database schema is at version {version}; this build needs {KnownMigrations.Count}. " +
+            if (version != LatestSchemaVersion)
+                throw new InvalidDataException($"Character database schema is at version {version}; this build needs {KnownMigrations[^1].Version}. " +
                     "Run 'mag-admin character-store migrate' or start main Medius.");
         }
 

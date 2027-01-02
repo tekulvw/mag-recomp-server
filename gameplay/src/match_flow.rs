@@ -301,7 +301,13 @@ impl<W: Write> Engine<W> {
                     continue;
                 };
                 rewards.extend(self.end_objective_rewards(actor)?);
-                rewards.push(self.match_result_reward(actor, &recipient, end));
+                rewards.push(self.match_result_reward(
+                    actor,
+                    &recipient,
+                    end,
+                    &rewards,
+                    std::iter::empty(),
+                ));
             }
         }
         let objective_effect = !effects.is_empty();
@@ -315,6 +321,8 @@ impl<W: Write> Engine<W> {
         actor: &Active,
         recipient: &progression::RewardRecipient,
         end: &Outcome,
+        preceding: &[progression::RewardEvent],
+        credits: impl Iterator<Item = escalation_match_flow::StatCredit>,
     ) -> progression::RewardEvent {
         let kind = match (actor.team() == end.winner, end.major) {
             (true, true) => progression::RewardKind::MatchMajorVictory,
@@ -331,6 +339,7 @@ impl<W: Write> Engine<W> {
             1,
         );
         reward.leadership = self.leadership_reward_context(actor);
+        reward.awards = self.match_awards(actor, end, preceding, credits);
         reward
     }
 

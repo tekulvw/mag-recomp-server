@@ -24,6 +24,7 @@ namespace Server.Medius
         public uint RespecPoints { get; init; }
         /// <summary>The respec point balance as stored, before the floor.</summary>
         public uint StoredRespecPoints { get; init; }
+        public StoredAwards212 Awards212 { get; init; }
         /// <summary>Skill respecs the character has taken (the stored count, whatever the client is sent).</summary>
         public byte RespecCount { get; init; }
         /// <summary>What the next respec costs, after MAG_RESPEC_FEE_CAP; null without a skill catalog that has respec fees.</summary>
@@ -173,6 +174,7 @@ namespace Server.Medius
                 Account = c.Account, CharacterId = c.Id, Name = c.Name, Faction = c.Faction, Slot = c.Slot,
                 DeletedAt = c.DeletedAt is long deleted ? DateTimeOffset.FromUnixTimeSeconds(deleted) : null,
                 Level = r.Level, Experience = r.Experience, SkillPoints = r.SkillPoints,
+                Awards212 = c.Awards212,
                 RespecPoints = r.RespecPoints, StoredRespecPoints = c.RespecPoints ?? 0, RespecCount = c.RespecCount ?? 0,
                 NextRespecFee = store.SkillCatalog != null && store.SkillCatalog.TryRespecFee(c.RespecCount ?? 0, store.RespecFeeCap, out uint fee) ? fee : null,
                 AuthoredRespecFee = store.SkillCatalog != null && store.SkillCatalog.TryRespecFee(c.RespecCount ?? 0, out uint authored) ? authored : null,

@@ -60,7 +60,13 @@ impl<W: Write> Engine<W> {
                         continue;
                     };
                     rewards.extend(self.end_objective_rewards(actor)?);
-                    rewards.push(self.match_result_reward(actor, &recipient, &outcome));
+                    rewards.push(self.match_result_reward(
+                        actor,
+                        &recipient,
+                        &outcome,
+                        &rewards,
+                        std::iter::empty(),
+                    ));
                 }
                 next.outcome = Some(outcome);
             }

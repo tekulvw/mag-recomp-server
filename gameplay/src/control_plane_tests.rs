@@ -36,6 +36,7 @@ fn pending_reward(engine: &mut Engine<Vec<u8>>, reservation: &str, world: u32) {
         units: 1,
         leadership: None,
         frago: None,
+        awards: None,
     };
     engine.commit_rewards(vec![reward]);
 }

@@ -354,6 +354,12 @@ is online, and without --apply they are dry runs too.";
             output.WriteLine($"experience:   {c.Experience}");
             output.WriteLine($"skill points: {c.SkillPoints}");
             output.WriteLine($"respec:       {RespecSummary(c)}");
+            if (c.Awards212 is { } awards)
+            {
+                output.WriteLine($"ribbon cash   {awards.Cash}");
+                output.WriteLine("ribbons       " + string.Join(", ", awards.Ribbons.OrderBy(p => p.Key).Select(p => $"#{p.Key} x{p.Value}")));
+                output.WriteLine("medals        " + string.Join(", ", awards.Medals.Select(id => $"#{id}")));
+            }
             if (c.HasProgressionCatalog)
                 output.WriteLine(c.NextLevel != null
                     ? $"next level:   {c.NextLevel} at {c.NextLevelExperience} XP"
