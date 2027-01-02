@@ -43,6 +43,20 @@ impl ReportKind {
             Self::Catastrophic => "catastrophic",
         }
     }
+
+    /// Bot contact filtering and impact damage must use the same speed.
+    pub(crate) fn closing_speed(
+        self,
+        v212: bool,
+        vehicle: Option<[f32; 3]>,
+        character: Option<[f32; 3]>,
+    ) -> f32 {
+        if v212 && self == Self::CharacterCollision {
+            v212_closing_speed(vehicle, character)
+        } else {
+            closing_speed(vehicle, character)
+        }
+    }
 }
 
 /// Client message `0x020d`: one byte kind, then the attacker and defender IDs.
@@ -202,13 +216,13 @@ pub struct MotionSample {
     pub at_ms: u64,
 }
 
-fn length(v: [f32; 3]) -> f32 {
+pub(crate) fn length(v: [f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
 /// 2.12 ordinary impacts require vehicle motion. Only a quarter of the
 /// character's velocity contributes to the projection (0x69ace4–0x69af08).
-pub(crate) fn v212_closing_speed(vehicle: Option<[f32; 3]>, character: Option<[f32; 3]>) -> f32 {
+fn v212_closing_speed(vehicle: Option<[f32; 3]>, character: Option<[f32; 3]>) -> f32 {
     if vehicle.is_none_or(|v| length(v) <= 0.) {
         return 0.;
     }

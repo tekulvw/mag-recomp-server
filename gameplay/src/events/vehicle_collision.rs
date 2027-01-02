@@ -10,7 +10,7 @@
 //! The damage itself is [`plan_impact`], which a bot's vehicle uses too
 //! (`crate::vehicle_contacts`).
 use super::*;
-use crate::vehicle_collision::{ReportKind, VehicleReport, closing_speed};
+use crate::vehicle_collision::{ReportKind, VehicleReport};
 
 /// A character on foot that the vehicle can hit: a human in this world or a
 /// registered bot.
@@ -328,11 +328,11 @@ pub(crate) fn plan_impact<W: Write>(
         // Bot motion has no sampled history here; it counts as standing still.
         Victim::Bot(_) => None,
     };
-    let speed = if engine.v212.is_some() && source.kind == ReportKind::CharacterCollision {
-        crate::vehicle_collision::v212_closing_speed(source.vehicle_velocity, victim_velocity)
-    } else {
-        closing_speed(source.vehicle_velocity, victim_velocity)
-    };
+    let speed = source.kind.closing_speed(
+        engine.v212.is_some(),
+        source.vehicle_velocity,
+        victim_velocity,
+    );
     let friendly_fire = (victim.team() == source.vehicle_team).then(|| {
         engine
             .character_damage_rules

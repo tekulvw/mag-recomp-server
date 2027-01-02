@@ -9,7 +9,8 @@ visible in the event log.
 ## Who reports a hit
 
 For a vehicle a player drives, the server does not simulate contact with
-characters. That player's retail client detects it and sends message `0x020d`:
+characters. That player's retail client detects it and sends VehicleReport
+(`0x021f` on 2.12, `0x020d` on 1.0).
 
 | Bytes | Field |
 | --- | --- |
@@ -33,7 +34,8 @@ squad leaving an APC is not run over when the driver pulls away.
 
 ## Vehicles driven by bots
 
-No bot drives yet; this is what a vehicle does to people once one does.
+In 2.12, [bot crews](bot-crews.md) can drive captured Escorts in Acquisition
+and squad APCs in Domination and Interdiction.
 
 A bot has no client to report for it, so the server finds the contacts of its
 vehicle (`gameplay/src/vehicle_contacts.rs`). `people_in_the_way` takes the
@@ -55,9 +57,10 @@ meets the area between, with how far the vehicle goes before it touches them.
 - The list is made once a world tick, from a grid of everyone on foot, and only
   when a vehicle asks.
 
-`run_over` then does one of them the damage below, as an ordinary collision
-with the bot as the driver. It is the same calculation a player's report uses.
-The differences are:
+`run_over` checks the minimum speed before looking up everyone in the world.
+This check and the ordinary damage calculation use the same closing speed
+as a player driver's report, including the quarter speed for a runner on
+2.12. The following rules apply to bot drivers.
 
 - **A teammate is never hurt**, whatever the friendly-fire setting:
   `run_over_teammate`.
@@ -76,11 +79,12 @@ a player's vehicle kill, nobody gets an assist.
 ## Damage
 
 An ordinary collision uses the closing speed. The server estimates each
-velocity from the two latest accepted positions: the driver's vehicle reports
-for the vehicle and the owner reports for a human victim. It divides by at
+velocity from the two latest accepted positions in the driver's vehicle reports
+and the human victim's own reports. It divides by at
 least `minimum_motion_interval_ms` and treats a position older than
-`motion_freshness_ms` as standing still. Bots have no sampled motion here and
-count as standing still.
+`motion_freshness_ms` as standing still. For a bot driver the server uses
+the speed it drove and the direction of its last move. A bot victim counts
+as standing still.
 
 For ordinary 1793 impacts a parked vehicle has zero closing speed, even if
 someone runs into it. With a moving vehicle the server subtracts one quarter
@@ -99,6 +103,20 @@ raw = damage_per_mps * (closing_speed - minimum_velocity_mps)   when closing_spe
 ```
 
 Slower collisions do nothing (outcome `below_minimum_speed`).
+
+The 2.12 server settings (`settings/server.zpr`) give a minimum of 7 m/s
+and 35 HP per m/s above it. With no modifiers or armor reduction, an ordinary
+hit takes all 100 HP at about 9.86 m/s closing speed. For a player running
+at 5 m/s, only 1.25 m/s counts. The vehicle speed needed for a lethal hit
+changes as follows, holding the 2.12 settings fixed.
+
+| Runner's direction | 2.12 quarter speed | Previous full speed calculation |
+| --- | ---: | ---: |
+| Towards the vehicle | 8.6 m/s | 4.9 m/s |
+| Away from the vehicle | 11.1 m/s | 14.9 m/s |
+
+For example, a fleeing runner takes 26.25 HP at a vehicle speed of 9 m/s
+and 96.25 HP at 11 m/s, whether a bot or an untrained player drives.
 
 In a 1793 world the current human driver’s Cow Catcher skills affect ordinary
 impacts on the opposing side only. Before comparing speeds, scale the minimum
