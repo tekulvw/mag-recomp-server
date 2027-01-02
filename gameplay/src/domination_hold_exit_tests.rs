@@ -301,3 +301,31 @@ fn a_capturer_downed_mid_hold_gets_its_own_release_acknowledged() {
     assert_eq!(state(&e), Some(ObjectiveState::Deactivated));
     assert!(exits(&ended).is_empty(), "{ended:?}");
 }
+
+#[test]
+fn interaction_reach_domination_player_event_keeps_the_hold_at_the_edge() {
+    for (index, edge, deadline) in [(0, 2., 110), (CAPTURE, 5., 137)] {
+        let mut e = fixture();
+        crate::objective_control::trigger_box_tests::enable_v212(&mut e);
+        let position = |e: &mut Engine<Vec<u8>>, outside: f32| {
+            e.active
+                .as_mut()
+                .unwrap()
+                .tracking
+                .sample
+                .as_mut()
+                .unwrap()
+                .position
+                .x = edge + outside;
+        };
+        position(&mut e, 0.41);
+        let started = interact(&mut e, index, Kind::Activate, 100).unwrap();
+        assert_eq!(interactions(&started)[0].1.kind, Kind::Ack);
+        position(&mut e, 0.49);
+        tick(&mut e, deadline).unwrap();
+        assert_eq!(
+            e.objective_world.as_ref().unwrap().state(index),
+            Some(ObjectiveState::Activated)
+        );
+    }
+}

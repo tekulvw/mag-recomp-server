@@ -102,6 +102,45 @@ impl<W: Write> Engine<W> {
         Ok((authority, leadership))
     }
 
+    /// A repair kit can hit a part of a structure away from its charge boxes.
+    /// The client sweeps a sphere along its aim. The server has the target and
+    /// tracked feet, so bound the possible hit by tool distance plus radius.
+    fn structural_repair_contact(
+        &self,
+        index: u16,
+        range: crate::objective_range::ObjectiveRange<'_>,
+        tool: RepairParameters,
+    ) -> Result<bool, &'static str> {
+        let Some(sample) = self
+            .active
+            .as_ref()
+            .and_then(|a| a.tracking.sample.as_ref())
+        else {
+            return Ok(false);
+        };
+        let p = sample.position;
+        if range.contains_with_reach(p, self.player_trigger_reach_m()) {
+            return Ok(true);
+        }
+        let Some(scene) = self
+            .acquisition_gameplay
+            .as_ref()
+            .and_then(|r| r.blast_collision())
+            .or_else(|| {
+                self.domination_gameplay
+                    .as_ref()
+                    .map(|w| w.frag_blast_collision())
+            })
+        else {
+            return Ok(false);
+        };
+        scene.sequences.within_repair_reach(
+            index,
+            [p.x, p.y, p.z].map(f64::from),
+            f64::from(tool.distance) + f64::from(tool.radius),
+        )
+    }
+
     /// Admit one client repair packet for a Structural objective. A race
     /// denial from the actor gate or from the objective's own repair state is
     /// returned as `Denied` before any candidate is built, so the caller can
@@ -128,7 +167,23 @@ impl<W: Write> Engine<W> {
                 Ok(StructuralRepairAdmission::Denied(code))
             }
             Err(code) => Err(code),
-            Ok(_) => Ok(StructuralRepairAdmission::Admitted(authority, leadership)),
+            Ok(_) => {
+                // Each tool packet is a fresh contribution, including during Repairing.
+                // Some structures have no authored demolition boxes.
+                if self.v212.is_some()
+                    && let Some(range) = probe.structural_repair_range(target_object_id as u16)
+                    && !self.structural_repair_contact(
+                        target_object_id as u16,
+                        range,
+                        tool.ok_or("structural_repair_tool_source_required")?,
+                    )?
+                {
+                    return Ok(StructuralRepairAdmission::Denied(
+                        "structural_repair_out_of_range",
+                    ));
+                }
+                Ok(StructuralRepairAdmission::Admitted(authority, leadership))
+            }
         }
     }
 

@@ -2905,3 +2905,47 @@ fn actor_mut(engine: &mut Engine<Vec<u8>>, player: u16) -> &mut crate::Active {
         .find(|a| a.reservation.player == player)
         .unwrap()
 }
+
+#[test]
+fn interaction_reach_dlc_holds_follow_the_player_to_the_edge() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate, Nak};
+    let world = World::new();
+    let volumes = vec![crate::objective_range::TriggerBox {
+        centre: [100., 0., 0.],
+        axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+        half_extents: [1., 1., 2.],
+    }];
+    let mut esc = started_world(&world);
+    let a = &mut std::sync::Arc::make_mut(esc.escalation_config.as_mut().unwrap())
+        .objectives
+        .a;
+    a.distance_policy = "authored_trigger_box".into();
+    a.trigger_volumes = volumes.clone();
+    let mut inter = interdiction_world(&world);
+    let post =
+        &mut std::sync::Arc::make_mut(inter.interdiction_config.as_mut().unwrap()).objectives[0];
+    post.distance_policy = "authored_trigger_box".into();
+    post.trigger_volumes = volumes;
+    let token = post.token;
+    for engine in [&mut esc, &mut inter] {
+        engine.tick_match_clock(at(0), 1).unwrap();
+        stand(engine, 0, 101.52);
+        assert_eq!(request(engine, 0, A, Activate, at(900)), Nak);
+        stand(engine, 0, 101.41);
+        assert_eq!(request(engine, 0, A, Activate, at(1000)), Ack);
+        stand(engine, 0, 101.49);
+        engine.tick_match_clock(at(4000), 1).unwrap();
+    }
+    assert_eq!(native_a(&esc, 4000).1, ObjectiveState::Activated as u8);
+    assert_eq!(
+        inter
+            .interdiction
+            .as_ref()
+            .unwrap()
+            .point(token)
+            .unwrap()
+            .published()
+            .state,
+        ObjectiveState::Activated
+    );
+}

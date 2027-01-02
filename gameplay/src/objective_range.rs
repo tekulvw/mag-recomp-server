@@ -2,12 +2,9 @@
 //!
 //! Authored boxes follow the original engine's trigger construction: `axes` are
 //! the box's unit axes as rows and `half_extents` are half of each authored
-//! scale, so a point is inside when its offset from `centre` projects within the
-//! half-extent on every axis. The original client registers characters by a
-//! physics overlap whose reference point and padding are not established, so the
-//! server applies its own body policy: the actor's vertical body column, from the
-//! feet position to the body height, must overlap the box padded by the body
-//! radius.
+//! scale. The server approximates the physics overlap by testing the vertical
+//! body column against the padded box. Human client interactions can pass the
+//! wider protocol 1793 padding without changing body physics or bot planning.
 use crate::{bot_physics::Body, replication::CharacterPosition};
 use serde::Deserialize;
 
@@ -283,6 +280,15 @@ mod tests {
     }
     fn at(x: f32, y: f32, z: f32) -> CharacterPosition {
         CharacterPosition { x, y, z }
+    }
+
+    #[test]
+    fn interaction_reach_does_not_widen_point_spheres_or_bot_planning() {
+        assert!(!range(&[]).contains_with_reach(at(15.1, 5., -3.), 0.15));
+        let volumes = [yaw_box(0.)];
+        let r = range(&volumes);
+        assert!(r.contains_with_reach(at(10., 5., -1.5), 0.15));
+        assert!(!r.contains_planned([10., 5., -1.5]));
     }
 
     #[test]

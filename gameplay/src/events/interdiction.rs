@@ -94,11 +94,10 @@ impl<W: Write> Engine<W> {
         step.objective_entries.extend(requested.objective_entries);
         // Living bots hold posts as humans do (`escalation_actors` lists both).
         let actors = self.escalation_actors();
-        let reach = self.v212_capture_reach_m();
         let next = game.tick_with_contact(now_ms, |token, holder| {
             actors
                 .get(&holder.character)
-                .is_some_and(|&(generation, team, position)| {
+                .is_some_and(|&(generation, team, position, reach)| {
                     generation == holder.generation
                         && team == holder.team
                         && config
@@ -146,7 +145,6 @@ impl<W: Write> Engine<W> {
         if !enabled || !self.match_started || self.match_terminal.is_some() {
             return (step, records);
         }
-        let reach = self.v212_capture_reach_m();
         for point in config.captures() {
             let Some(holder) = game.point(point.token).and_then(|p| p.holder()) else {
                 continue;
@@ -159,7 +157,7 @@ impl<W: Write> Engine<W> {
             else {
                 continue;
             };
-            if point.range().contains_with_reach(runtime.position, reach) {
+            if point.range().contains(runtime.position) {
                 continue;
             }
             if let Ok(released) = game.request(point.token, Action::Release, holder, true, now_ms) {
@@ -187,7 +185,7 @@ impl<W: Write> Engine<W> {
                 let Some(kind) = board.interaction(point.object_index, team) else {
                     continue;
                 };
-                if !point.range().contains_with_reach(runtime.position, reach)
+                if !point.range().contains(runtime.position)
                     || game.point(point.token).and_then(|p| p.holder()).is_some()
                 {
                     continue;
@@ -288,7 +286,7 @@ impl<W: Write> Engine<W> {
                 volumes: std::slice::from_ref(trigger),
             }
         };
-        let in_range = range.contains_with_reach(actor.position, self.v212_capture_reach_m());
+        let in_range = range.contains_with_reach(actor.position, self.player_trigger_reach_m());
         let step = match game.request(point.token, action, by, in_range, now.as_millis() as u32) {
             Ok(step) => step,
             Err("interdiction_not_holding") if action == Action::Release => Step::default(),

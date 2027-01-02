@@ -1075,3 +1075,29 @@ fn packets_in_flight_across_a_match_restart_keep_the_session() {
         "acquisition_gameplay_not_started"
     );
 }
+
+#[test]
+fn interaction_reach_acquisition_player_event_uses_the_requested_box() {
+    let mut engine = fixture();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .tracking
+        .sample
+        .as_mut()
+        .unwrap()
+        .position
+        .x = 22.49;
+    assert_eq!(
+        ack(&interact(&mut engine, Kind::Activate, 0, 99).unwrap()),
+        Kind::Nak
+    );
+    assert_eq!(
+        ack(&interact(&mut engine, Kind::Activate, 1, 100).unwrap()),
+        Kind::Ack
+    );
+    tick(&mut engine, 110);
+    assert_eq!(row(&engine).state_actor.state, ObjectiveState::Activated);
+}

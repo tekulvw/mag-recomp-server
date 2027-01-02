@@ -2013,6 +2013,41 @@ impl SequenceCollisionState {
         out
     }
 
+    /// Conservative reach from any point on the actor's vertical column to
+    /// this objective's current surfaces. Transform the segment into each
+    /// mesh's frame so the sphere sweep also works on tilted placements.
+    pub(crate) fn within_repair_reach(
+        &self,
+        index: u16,
+        feet: [f64; 3],
+        reach: f64,
+    ) -> Result<bool, &'static str> {
+        let head = geometry::add(feet, [0., crate::bot_physics::Body::default().height, 0.]);
+        let sphere = crate::capsule_sweep::VerticalCapsule {
+            radius: reach,
+            half_height: 0.,
+        };
+        let mut budget = crate::bot_structure_collision::STRUCTURE_WORK_LIMIT;
+        for (_, surfaces) in self.active.range((index, 0)..=(index, u8::MAX)) {
+            for surface in surfaces {
+                if surface
+                    .mesh
+                    .sweep_capsule(
+                        surface.local(feet),
+                        surface.local(head),
+                        sphere,
+                        &mut budget,
+                    )
+                    .map_err(|_| "structural_repair_surface_query_failed")?
+                    .is_some()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     pub(crate) fn bot_regional_bounds(
         &self,
         budget: &mut usize,

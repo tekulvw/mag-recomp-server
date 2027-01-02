@@ -370,8 +370,8 @@ impl<W: Write> Engine<W> {
     /// Living on-foot holders and their latest position, keyed by character index.
     pub(super) fn escalation_actors(
         &self,
-    ) -> BTreeMap<u16, (u64, u8, replication::CharacterPosition)> {
-        let mut actors: BTreeMap<u16, (u64, u8, replication::CharacterPosition)> = self
+    ) -> BTreeMap<u16, (u64, u8, replication::CharacterPosition, f64)> {
+        let mut actors: BTreeMap<u16, (u64, u8, replication::CharacterPosition, f64)> = self
             .peers
             .values()
             .chain(self.active.iter())
@@ -379,7 +379,12 @@ impl<W: Write> Engine<W> {
             .map(|actor| {
                 (
                     actor.player,
-                    (u64::from(actor.generation), actor.team, actor.position),
+                    (
+                        u64::from(actor.generation),
+                        actor.team,
+                        actor.position,
+                        self.player_trigger_reach_m(),
+                    ),
                 )
             })
             .collect();
@@ -392,6 +397,7 @@ impl<W: Write> Engine<W> {
                     u64::from(runtime.generation),
                     bot.target.squad.team(),
                     runtime.position,
+                    0.0,
                 ));
             }
         }
@@ -429,13 +435,12 @@ impl<W: Write> Engine<W> {
             .escalation_config
             .as_ref()
             .ok_or("escalation_config_required")?;
-        let reach = self.v212_capture_reach_m();
         merge(
             &mut step,
             game.tick_with_contact(now_ms, |token, holder: Actor| {
                 actors
                     .get(&holder.character)
-                    .is_some_and(|&(generation, team, position)| {
+                    .is_some_and(|&(generation, team, position, reach)| {
                         generation == holder.generation
                             && team == holder.team
                             && config
@@ -474,7 +479,6 @@ impl<W: Write> Engine<W> {
         if !enabled || !self.match_started || self.match_terminal.is_some() {
             return step;
         }
-        let reach = self.v212_capture_reach_m();
         // A bot holding a point lets go when it leaves the trigger, as a
         // client releases its hold (a lost life ends it in the rules' tick).
         for point in config.captures() {
@@ -489,7 +493,7 @@ impl<W: Write> Engine<W> {
             else {
                 continue;
             };
-            if point.range().contains_with_reach(runtime.position, reach) {
+            if point.range().contains(runtime.position) {
                 continue;
             }
             if let Ok(mut released) =
@@ -519,7 +523,7 @@ impl<W: Write> Engine<W> {
                 let Some(kind) = board.interaction(point.object_index, team) else {
                     continue;
                 };
-                if !point.range().contains_with_reach(runtime.position, reach)
+                if !point.range().contains(runtime.position)
                     || game
                         .game()
                         .point(point.token)
@@ -618,10 +622,10 @@ impl<W: Write> Engine<W> {
             team: actor.team,
         };
         // The 2.12 client prompts from its own capsule, a little wider than
-        // the server body (see `v212_capture_reach_m`).
+        // the server body (see `player_trigger_reach_m`).
         let in_range = point
             .range()
-            .contains_with_reach(actor.position, self.v212_capture_reach_m());
+            .contains_with_reach(actor.position, self.player_trigger_reach_m());
         let holding = game
             .game()
             .point(point.token)

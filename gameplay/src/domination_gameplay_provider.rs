@@ -2081,6 +2081,7 @@ impl<W: Write> Engine<W> {
                     request,
                     actor,
                     ActionTimingModifiers::default(),
+                    0.0,
                     provider,
                 )?;
                 outcome = Some((
@@ -2168,6 +2169,7 @@ impl<W: Write> Engine<W> {
             |engine, native, runtime, frame| {
                 let bunkers = engine.bunker_world.clone();
                 let ground = engine.ground_runtime.clone();
+                let reach_m = engine.player_trigger_reach_m();
                 let provider = Provider {
                     engine,
                     native,
@@ -2180,8 +2182,9 @@ impl<W: Write> Engine<W> {
                     messages: Vec::new(),
                     packets: Vec::new(),
                 };
-                let outcome = runtime
-                    .stage_interaction_with_timing(frame, request, actor, timings, provider)?;
+                let outcome = runtime.stage_interaction_with_timing(
+                    frame, request, actor, timings, reach_m, provider,
+                )?;
                 let (candidate, provider) = outcome.candidate.detach_effects();
                 let Provider {
                     state: next_state,

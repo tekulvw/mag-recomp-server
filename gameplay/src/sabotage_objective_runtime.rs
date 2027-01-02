@@ -25,6 +25,7 @@ impl Capture {
         actor: ObjectiveActor,
         now: Duration,
         timings: ActionTimingModifiers,
+        reach_m: f64,
     ) -> InteractionOutcome {
         use ObjectiveInteractionKind::{Activate, Deactivate, Release};
         let action = match request.kind {
@@ -35,11 +36,12 @@ impl Capture {
         };
         let rule = object.rule.as_ref().expect("Sabotage capture rule");
         let state = object.state.state_actor.state;
+        let in_contact = contact(actor, rule, request.trigger_index, reach_m);
         if request.kind != Release {
             if request.trigger_index >= rule.trigger_count {
                 return InteractionOutcome::denied("objective_invalid_trigger");
             }
-            if !contact(actor, rule, request.trigger_index) {
+            if !in_contact {
                 return InteractionOutcome::denied("objective_out_of_range");
             }
         }
@@ -54,7 +56,7 @@ impl Capture {
                     && op.trigger_index == request.trigger_index
             }) && actor.team <= 1
                 && (actor.team == rule.owner_team) == (request.kind == Deactivate)
-                && contact(actor, rule, request.trigger_index)
+                && in_contact
             {
                 InteractionOutcome::accepted(
                     "objective_hold_duplicate",
@@ -79,7 +81,7 @@ impl Capture {
                 generation: actor.generation.into(),
             },
             request.trigger_index,
-            contact(actor, rule, request.trigger_index),
+            in_contact,
         ) {
             Ok(t) => t,
             Err(reason) => return InteractionOutcome::denied(reason),
@@ -104,6 +106,7 @@ impl Capture {
         ) {
             self.resting = object.operation.clone();
             object.operation = Some(Operation {
+                reach_m,
                 started_at: now,
                 contact_arming: false,
                 recipient: None,
@@ -205,7 +208,7 @@ impl Capture {
                             && a.team <= 1
                             && (a.team == rule.owner_team)
                                 == matches!(previous, Deactivating | Retaking)
-                            && contact(*a, rule, op.trigger_index)
+                            && contact(*a, rule, op.trigger_index, op.reach_m)
                     })
                 });
             // Keep legacy Duration deadlines even when their wire u32 wraps.
@@ -261,11 +264,16 @@ impl Capture {
 
 // Retain the catalog's explicit legacy point-distance admission when no authored
 // per-trigger volumes exist; do not silently require Domination trigger geometry.
-fn contact(actor: ObjectiveActor, rule: &ObjectiveInteractionRule, trigger: u8) -> bool {
+fn contact(
+    actor: ObjectiveActor,
+    rule: &ObjectiveInteractionRule,
+    trigger: u8,
+    reach_m: f64,
+) -> bool {
     trigger < rule.trigger_count
         && if rule.range().volumes.is_empty() {
-            in_range(actor, rule, 0.0)
+            in_range(actor, rule, reach_m)
         } else {
-            at_native_trigger(actor.position, rule.range(), trigger)
+            at_trigger_with_reach(actor.position, rule.range(), trigger, reach_m)
         }
 }

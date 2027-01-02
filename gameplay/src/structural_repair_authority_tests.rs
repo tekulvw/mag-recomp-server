@@ -435,3 +435,53 @@ fn only_timing_races_become_repair_denials() {
         assert!(!super::is_structural_repair_race_denial(code), "{code}");
     }
 }
+
+#[test]
+fn interaction_reach_structural_repair_checks_each_packet() {
+    use super::StructuralRepairAdmission::{Admitted, Denied};
+    use crate::objective_control::{ObjectiveWorld, trigger_box_tests::*};
+    let (mut engine, tool) = started(test_engine());
+    let mut data = rotated_catalog();
+    data["objects"][1]["repair"]["owner_team"] = json!(0);
+    data["objects"][1]["demolition"]["owner_team"] = json!(0);
+    let catalog = crate::objective_catalog::ObjectiveCatalog::from_json(&data.to_string()).unwrap();
+    engine.objective_world = Some(ObjectiveWorld::new(&catalog));
+    let target = 0x0c80_000b;
+    for v212 in [false, true] {
+        if v212 {
+            enable_v212(&mut engine);
+        }
+        for distance in [-0.1, 0.41, 0.49, 0.52] {
+            engine
+                .active
+                .as_mut()
+                .unwrap()
+                .tracking
+                .sample
+                .as_mut()
+                .unwrap()
+                .position = edge_position(distance);
+            match engine
+                .admit_structural_repair(target, Some(tool), NOW)
+                .unwrap()
+            {
+                Admitted(authority, _) => {
+                    assert!(!v212 || distance <= 0.50);
+                    if v212 && distance < 0. {
+                        let world = engine.objective_world.as_mut().unwrap();
+                        world.stage_repair(target, authority).unwrap();
+                        world.tick_native_object(11, NOW, &Default::default());
+                        assert_eq!(
+                            world.state(11),
+                            Some(replication::ObjectiveState::Repairing)
+                        );
+                    }
+                }
+                Denied(code) => {
+                    assert!(v212 && distance > 0.50, "{code}");
+                    assert_eq!(code, "structural_repair_out_of_range");
+                }
+            }
+        }
+    }
+}

@@ -590,7 +590,16 @@ impl<W: Write> Engine<W> {
                         reply_trigger_index: u8::MAX,
                     }
                 } else {
-                    world.interact_with_demolition_modifier(request, actor, now, modifier)
+                    world.interact_with_reach(
+                        request,
+                        actor,
+                        now,
+                        crate::objective_control::ActionTimingModifiers {
+                            demolition: modifier,
+                            ..Default::default()
+                        },
+                        self.player_trigger_reach_m(),
+                    )
                 };
                 if outcome.accepted {
                     if let Some(active) = &self.active {
@@ -794,7 +803,6 @@ impl<W: Write> Engine<W> {
             .objective_world
             .clone()
             .ok_or("objective_world_unavailable")?;
-        world.set_capture_reach(self.v212_capture_reach_m());
         let mut round = self
             .acquisition_round
             .clone()

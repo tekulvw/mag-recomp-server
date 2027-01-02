@@ -489,3 +489,31 @@ fn packets_in_flight_across_a_match_restart_keep_the_session() {
     assert_eq!(record["op"], "objective_interaction");
     assert_eq!(record["gameplay_denial"], "domination_gameplay_not_started");
 }
+
+#[test]
+fn interaction_reach_repairs_the_target_surface_away_from_the_charge_box() {
+    let mut engine = repair_fixture();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    // Spawned at (100, 3, 100), far from the charge box. The synthetic tool
+    // travels four metres with a two-metre radius.
+    let place = |engine: &mut Engine<Vec<u8>>, index, x| {
+        engine
+            .domination_gameplay
+            .as_mut()
+            .unwrap()
+            .state
+            .collisions
+            .synthetic_structure_roof(index, [x, 3., 100.], 1., None);
+    };
+    place(&mut engine, 1, 100.);
+    place(&mut engine, 0, 107.1);
+    repair(&mut engine, 200).unwrap();
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("structural_repair_out_of_range")
+    );
+    assert!(engine.pending_reward_batch().is_empty());
+    place(&mut engine, 0, 106.9);
+    repair(&mut engine, 1500).unwrap();
+    assert_eq!(engine.pending_reward_batch().len(), 1);
+}
