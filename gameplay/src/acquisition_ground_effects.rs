@@ -126,24 +126,34 @@ impl<W: Write> Engine<W> {
                 Vec::new()
             };
             events.extend(ground.update_wave(key, dt, next_spawn, timed)?);
+            if !events.is_empty() {
+                *ground = self.stage_ground_events(
+                    &mut frame,
+                    ground,
+                    &events,
+                    &mut output,
+                    &mut forced_fsp,
+                )?;
+            } else if timer_running && dt > 0. {
+                output.audit.push(
+                    json!({"op":"acquisition_ground_timer","vehicle":key.object_id(),"dt":dt}),
+                );
+            }
             if timed && self.round.outcome.is_none() {
                 let now_ms = now.as_millis() as u32;
-                // Domination runs this update immediately before the wave.
-                if frame.domination_blast.is_some() && frame.waves.due_for(team, key, now_ms) {
-                    events.extend(ground.clear_queued_wreck(key)?);
+                // Check after QueueRespawn. A stalled Domination tick can both
+                // admit and drain this key before another ground update runs.
+                let due =
+                    frame.domination_blast.is_some() && frame.waves.due_for(team, key, now_ms);
+                let events = if due {
+                    ground.clear_queued_wreck(key)?
                 } else {
-                    events.extend(ground.expire_wreck(key, now_ms, next_spawn as u32)?);
+                    ground.expire_wreck(key, now_ms, next_spawn as u32)?
+                };
+                if !events.is_empty() {
+                    self.stage_wreck(&mut frame, ground, &events, &mut output)?;
                 }
             }
-            if events.is_empty() {
-                if timer_running && dt > 0. {
-                    output.audit.push(
-                        json!({"op":"acquisition_ground_timer","vehicle":key.object_id(),"dt":dt}),
-                    );
-                }
-                continue;
-            }
-            self.stage_ground_events(&mut frame, ground, &events, &mut output, &mut forced_fsp)?;
         }
         Ok(GroundUpdate {
             audit: output.audit,
@@ -156,27 +166,81 @@ impl<W: Write> Engine<W> {
     fn stage_ground_events(
         &mut self,
         frame: &mut GroundFrame<'_>,
-        ground: &mut ground::Runtime,
+        ground: &ground::Runtime,
         events: &[ground::LifecycleEvent],
         output: &mut Effects<'_>,
         forced_fsp: &mut Vec<(u32, u32, u8)>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<ground::Runtime, &'static str> {
         let previous = self
             .ground_runtime
             .take()
             .ok_or("ground_vehicle_runtime_required")?;
         self.ground_runtime = Some(ground.clone());
         let result = self.consume_acquisition_ground_events(frame, events, output, forced_fsp);
-        *ground = self
+        let after = self
             .ground_runtime
             .replace(previous)
             .ok_or("ground_vehicle_runtime_required")?;
-        result
+        result.map(|()| after)
+    }
+
+    /// The hulk has already been removed. On blast failure discard only its
+    /// damage, so the wave can commit and never retry the same broken blast.
+    fn stage_wreck(
+        &mut self,
+        frame: &mut GroundFrame<'_>,
+        ground: &mut ground::Runtime,
+        events: &[ground::LifecycleEvent],
+        output: &mut Effects<'_>,
+    ) -> Result<(), &'static str> {
+        let Some(event) = events.first() else {
+            return Ok(());
+        };
+        let key = event.vehicle;
+        let retired = ground.get(key.index).is_some_and(|v| v.attacker_retired);
+        let savepoint = self.character_effect_savepoint();
+        let mut native = output.native.clone();
+        let mut changes = output.changes.clone();
+        let mut blast = Effects {
+            now: frame.now,
+            native: &mut native,
+            changes: &mut changes,
+            audit: vec![],
+            messages: vec![],
+            helo_doses: vec![],
+        };
+        let mut after =
+            match self.stage_ground_events(frame, ground, events, &mut blast, &mut Vec::new()) {
+                Ok(after) => after,
+                Err(error) => {
+                    self.restore_character_effect_savepoint(savepoint)?;
+                    output
+                        .audit
+                        .push(json!({"op":"acquisition_vehicle_wave_wreck_blast_skipped",
+                    "level":"warning","vehicle":key.object_id(),"error":error}));
+                    return Ok(());
+                }
+            };
+        if retired {
+            after.preserve_attackers(ground);
+        }
+        for dose in &mut blast.helo_doses {
+            dose.wreck = Some(crate::domination_helo_damage::WreckSource {
+                vehicle: key.object_id(),
+                attacker_retired: retired,
+            });
+        }
+        output.audit.extend(blast.audit);
+        output.messages.extend(blast.messages);
+        output.helo_doses.extend(blast.helo_doses);
+        *output.native = native;
+        *output.changes = changes;
+        *ground = after;
+        Ok(())
     }
 
     /// Acquisition and Interdiction drain the wave before their ground update.
-    /// A stall can cross the entire fade window. Consume that hulk at its old
-    /// position before the manager resets health, pose and attacker.
+    /// Consume a missed hulk before respawn resets its health, pose and attacker.
     pub(crate) fn stage_missed_wreck(
         &mut self,
         mut frame: GroundFrame<'_>,
@@ -194,7 +258,7 @@ impl<W: Write> Engine<W> {
             messages: vec![],
             helo_doses: vec![],
         };
-        self.stage_ground_events(&mut frame, ground, &events, &mut output, &mut Vec::new())?;
+        self.stage_wreck(&mut frame, ground, &events, &mut output)?;
         Ok((output.audit, output.messages))
     }
 
@@ -463,7 +527,7 @@ impl<W: Write> Engine<W> {
             BlastSource::Ground {
                 body_id: key.object_id(),
             },
-            source.last_attacker,
+            source.blast_attacker(),
             InstantaneousBlast {
                 origins: vec![origin],
                 inner_radius: blast.half_radius,
@@ -530,7 +594,7 @@ impl<W: Write> Engine<W> {
             .and_then(|ground| ground.get(key.index))
             .filter(|vehicle| vehicle.key == key)
             .ok_or("stale_acquisition_ground_candidate")?;
-        let attacker = source.last_attacker;
+        let attacker = source.blast_attacker();
         let bot_plant = source.bot_plant_source;
         let source_id = u64::from(key.object_id());
         let snapshot = self.dynamic_collision_snapshot(frame.filter_row)?;

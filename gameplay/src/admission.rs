@@ -223,6 +223,7 @@ impl<W: Write> Engine<W> {
             shared_spawn,
             round_number,
         } = prepared;
+        self.retire_vehicle_attacker(candidate.player);
         self.round_number = round_number;
         let reward_match_id = self
             .reward_match_id

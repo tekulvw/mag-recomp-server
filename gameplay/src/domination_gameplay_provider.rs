@@ -470,7 +470,25 @@ impl<W: Write> Provider<'_, W> {
         {
             self.packets.push(packet);
         }
-        self.stage_helo_radial(&update.helo_doses)?;
+        // Helicopter damage is deferred until after the ground callback.
+        // Keep a failed wreck dose from rolling back the wave here as well.
+        for doses in update
+            .helo_doses
+            .chunk_by(|a, b| a.wreck.map(|w| w.vehicle) == b.wreck.map(|w| w.vehicle))
+        {
+            if let Some(wreck) = doses[0].wreck {
+                let before = self.state.helo.clone();
+                if let Err(error) = self.stage_helo_radial(doses) {
+                    self.state.helo = before;
+                    self.audit.push(
+                        serde_json::json!({"op":"domination_wreck_helo_damage_skipped",
+                        "level":"warning","vehicle":wreck.vehicle,"error":error}),
+                    );
+                }
+            } else {
+                self.stage_helo_radial(doses)?;
+            }
+        }
         self.state.last_ground_update = Some(self.now);
         Ok(())
     }
@@ -2472,6 +2490,35 @@ impl<W: Write> Engine<W> {
 
 #[cfg(test)]
 impl<W: Write> Engine<W> {
+    /// Run both ground stages while the synthetic helicopter holds its pose.
+    pub(crate) fn run_ground_wave(&mut self, now: Duration) -> Result<Vec<Value>, &'static str> {
+        let spawns = self.spawn_catalog.clone().unwrap();
+        let mut native = self.owned_acquisition_characters();
+        let mut provider = Provider {
+            ground: self.ground_runtime.clone(),
+            bunkers: self.bunker_world.clone(),
+            state: self.domination_gameplay.as_ref().unwrap().state.clone(),
+            engine: self,
+            native: &mut native,
+            phase: MatchPhase::Playing,
+            now,
+            audit: Vec::new(),
+            messages: Vec::new(),
+            packets: Vec::new(),
+        };
+        provider.prepare_ground_sim(&spawns)?;
+        provider.prepare_ground_waves(&spawns)?;
+        let Provider {
+            ground,
+            state,
+            audit,
+            ..
+        } = provider;
+        self.ground_runtime = ground;
+        self.domination_gameplay.as_mut().unwrap().state = state;
+        Ok(audit)
+    }
+
     /// A helicopter's destruction, as its hull's last damage runs it. Installs
     /// the vehicles and character effects it leaves.
     pub(crate) fn run_helo_destruction(

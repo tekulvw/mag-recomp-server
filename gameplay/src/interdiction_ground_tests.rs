@@ -1096,3 +1096,123 @@ fn wreck_cleanup_at_respawn_if_the_whole_fade_window_was_skipped() {
     assert_eq!(log.matches("WreckExplosion").count(), 1);
     assert_eq!(log.matches("DeactivateHulk").count(), 1);
 }
+
+fn queued_wreck() -> Engine<Vec<u8>> {
+    let world = World::new();
+    let mut engine = started_with_wrecks(&world);
+    run(&mut engine, 100, 1000);
+    let key = apc(&engine, 1).key;
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .apply_lethal(key, 0x0380_0001, false)
+        .unwrap();
+    for now in [1100, 20000] {
+        engine.tick_interdiction_ground(at(now), 1).unwrap();
+    }
+    assert_eq!(apc(&engine, 1).state, 6);
+    stand(&mut engine, 0, SIDES[1].1 + 4.);
+    engine
+}
+
+fn release_destroyer(engine: &mut Engine<Vec<u8>>) {
+    ok(engine.handle(
+        Request::Release {
+            v: BRIDGE_VERSION,
+            request_id: "wreck-destroyer-leaves".into(),
+            reservation_id: reservation(1),
+        },
+        at(21000),
+        1,
+    ));
+}
+
+#[test]
+fn wreck_credit_stops_at_departure_even_when_either_team_reuses_the_slot() {
+    for replacement in [Some(0), Some(1), None] {
+        let mut engine = queued_wreck();
+        release_destroyer(&mut engine);
+        if let Some(faction) = replacement {
+            ok(engine.handle(
+                Request::Reserve {
+                    v: BRIDGE_VERSION,
+                    request_id: "wreck-replacement-joins".into(),
+                    reservation_id: "synthetic-replacement-0001".into(),
+                    world_id: 1,
+                    player_id: 1,
+                    account_id: 3,
+                    session_key: format!("{:016x}", 3),
+                    access_key: format!("{:016x}", 19),
+                    character: serde_json::from_value(
+                        json!({"name":"Replacement","faction":faction,
+                    "head":0,"voice":0,"universe_id":26}),
+                    )
+                    .unwrap(),
+                },
+                at(22000),
+                1,
+            ));
+            assert_eq!(
+                engine
+                    .reservation_actor("synthetic-replacement-0001")
+                    .unwrap()
+                    .team(),
+                faction
+            );
+        }
+        engine.tick_interdiction_ground(at(35000), 1).unwrap();
+        assert_ne!(health(&engine, 0), Some(400));
+        let target = engine.reservation_actor(&reservation(0)).unwrap();
+        assert_eq!(
+            target.last_damage.last_attacker,
+            u32::MAX,
+            "{replacement:?}"
+        );
+        let records = records(&engine, "interdiction_ground_update");
+        let wreck = records
+            .iter()
+            .flat_map(|row| row["effects"].as_array().unwrap())
+            .filter_map(|effect| effect["effect"].as_str())
+            .find(|effect| effect.starts_with("WreckExplosion"))
+            .unwrap();
+        assert!(wreck.contains("attacker: 4294967295"), "{wreck}");
+    }
+}
+
+#[test]
+fn retired_wreck_hurts_an_intact_apc_without_replacing_its_attacker() {
+    for prior in [u32::MAX, 0x0380_0000, 0x0380_0001] {
+        let mut engine = queued_wreck();
+        let mut other = apc(&engine, 0);
+        other.pose.position.x = SIDES[1].1 - 7.;
+        let ground = engine.ground_runtime.as_mut().unwrap();
+        ground.force_pose(other.key, other.pose).unwrap();
+        if prior != u32::MAX {
+            ground.apply_explosion_damage(other.key, 1., prior).unwrap();
+        }
+        release_destroyer(&mut engine);
+        engine.tick_interdiction_ground(at(35000), 1).unwrap();
+        let damaged = apc(&engine, 0);
+        assert!(damaged.health_quarter_points < 796);
+        assert_eq!(damaged.last_attacker, prior);
+        assert_eq!(damaged.attacker_retired, prior == 0x0380_0001);
+    }
+}
+
+#[test]
+fn failed_wreck_fallback_warns_once_and_the_wave_still_respawns() {
+    let mut engine = queued_wreck();
+    // Fault injection after startup, only the blast needs these rules.
+    engine.character_damage_rules = None;
+    for now in [40100, 40200] {
+        engine.tick_interdiction_ground(at(now), 1).unwrap();
+    }
+    assert_eq!(apc(&engine, 1).state, 2);
+    let log = format!("{:?}", records(&engine, "interdiction_ground_update"));
+    assert_eq!(
+        log.matches("acquisition_vehicle_wave_wreck_blast_skipped")
+            .count(),
+        1
+    );
+}

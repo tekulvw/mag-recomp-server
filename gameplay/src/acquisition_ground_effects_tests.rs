@@ -931,7 +931,7 @@ fn acquisition_wreck_uses_the_destroyers_credit_and_respects_cover() {
         OptIn,
         live::{Dialect, LiveConfig},
     };
-    for wall in [false, true] {
+    for (wall, retired) in [(false, false), (true, false), (false, true)] {
         let mut engine = destruction_fixture(wall);
         engine.v212 = Some(Dialect::new(
             OptIn::from_value(Some("1")).unwrap(),
@@ -978,13 +978,19 @@ fn acquisition_wreck_uses_the_destroyers_credit_and_respects_cover() {
         runtime.update(key, 0., 0).unwrap();
         runtime.update(key, 0., wave.into()).unwrap();
         runtime.admit_queued_respawn(key).unwrap();
+        if retired {
+            engine.retire_vehicle_attacker(0);
+        }
         engine
             .tick_acquisition_objectives(Duration::from_millis(u64::from(wave - 100)), 4)
             .unwrap();
         let target = engine.active.as_ref().unwrap();
         assert_eq!(target.life.damage_health().unwrap().1 < 400, !wall);
         if !wall {
-            assert_eq!(target.last_damage.last_attacker, 0x0380_0000);
+            assert_eq!(
+                target.last_damage.last_attacker,
+                if retired { u32::MAX } else { 0x0380_0000 }
+            );
         }
         assert!(
             engine

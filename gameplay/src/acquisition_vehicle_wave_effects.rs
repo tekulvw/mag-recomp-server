@@ -149,7 +149,10 @@ impl<W: Write> Engine<W> {
                         rotation: creation.rotation,
                     },
                 };
-                if wrapping
+                // Domination uses staged spawns and has already processed due
+                // hulks with its helicopter scene in prepare_ground_sim.
+                if staged_spawns.is_none()
+                    && wrapping
                     && current.timed_wreck()
                     && matches!(current.body, ground::Body::Hulk { .. })
                     && self.round.outcome.is_none()

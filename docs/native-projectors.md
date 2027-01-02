@@ -881,8 +881,18 @@ within one second plus the longer fade. The separate effect duration does not
 set this deadline. The simulation checks this at 0x69d9d8–0x69dae0 in the 2.12
 engine. The active-hulk cleanup at 0x69beac calls the same destruction helper
 (0x6d7288) one metre higher. Both calls read the same damage owner's character
-field, so the worker keeps the destroyer for ordinary damage attribution. A tick
-that misses the window can still reach cleanup on respawn (0x69c148).
+field, so the worker keeps the destroyer for ordinary damage attribution. As
+a server rule, once that player leaves, the delayed explosion has no attacker
+(`4294967295`), even if another player takes the slot. It can still hurt a
+vehicle without changing who last hit it.
+
+A tick that misses the window can still reach cleanup on respawn (0x69c148).
+Domination checks the due queue after admitting new wrecks, while the helicopter
+collision scene is available. Acquisition and Interdiction check for missed
+wrecks when draining the wave. A failed wreck blast leaves the hulk cleared
+and logs `acquisition_vehicle_wave_wreck_blast_skipped`. A failure applying
+deferred helicopter damage logs `domination_wreck_helo_damage_skipped`.
+In either case the wave can advance without retrying that damage.
 A vaporized vehicle and an Escort leave no such hulk.
 
 The worker records `WreckExplosion` then `DeactivateHulk` under
