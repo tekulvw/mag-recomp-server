@@ -19,7 +19,8 @@
 //! | 11 | 19 | team |
 //! | 12 | 20 | spawn point |
 //! | 13 | 21 | overheat |
-//! | 14, 15 | 22, 23 | scramble info, rocket lock (the engine writes neither) |
+//! | 14 | 24 | rocket lock state (u8) |
+//! | 15 | none | timed Boolean |
 //!
 //! The index of a ground vehicle, helo or emplacement is the server's choice:
 //! the 2.12 client takes any free one of its pool (32, 8 and 16) and binds the
@@ -864,7 +865,10 @@ fn vehicle(
             6..=9 => turret_refs[position - 6]
                 .map(|slot| value(slot.into(), 16))
                 .transpose()?,
-            10..=15 => v1[position + 8].take(),
+            10..=13 => v1[position + 8].take(),
+            // 2.12 VehicleBase +892. The client accepts 0, 1 and 2 here.
+            14 => v1[24].take(),
+            15 => None,
             _ => v1[kind.tail[position - BASE_FIELDS]].take(),
         });
     }

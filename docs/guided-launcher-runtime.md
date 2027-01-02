@@ -89,6 +89,15 @@ owner route requires current living on-foot readiness and an existing Character.
 Aim contributions and live guided-flight state 2 contributions remain separate;
 aggregate priority is2, then1, then0. Repeated reports do not duplicate counts.
 
+The protocol 1793 bridge sends internal Vehicle field 24 as the shared
+2.12 field 14 byte. The 2.12 engine's Vehicle registration (0x3cab98)
+places this field at offset 892. The RocketLockState handler (0x689ae4)
+updates the vehicle counters (0x6d73cc and 0x6d74a4) whose setter
+(0x3bc31c) writes this field. The client read at 0x5fa864 accepts states
+0 through 2. The adjacent field 15 is Boolean and stays separate.
+For Interdiction use `MAG_GAMEPLAY_V212_VEHICLES=ground,turret` to show
+the APCs and their turrets.
+
 Warning candidates combine changed fields into one ordinary native ObjectUpdate
 with canonical family 1/2/13 lists and shared Vehicle field 24 u8. Ground/Helo/
 Hospital lists retain 30/27/25 fields. An observer receives only families whose
