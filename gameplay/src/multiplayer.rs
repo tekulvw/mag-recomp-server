@@ -770,9 +770,8 @@ impl<W: Write> Engine<W> {
             .active
             .as_ref()
             .filter(|actor| is_release && self.is_ground_gunner(actor))
-            .and_then(|actor| actor.ground_seat)
-            .map(|seat| {
-                let index = seat.vehicle_index;
+            .and_then(|actor| actor.ground_seat?.gun_key())
+            .map(|index| {
                 self.ground_turret_revocation_packet(index, now)
                     .map(|packets| (index, packets))
             })
@@ -1230,7 +1229,10 @@ impl<W: Write> Engine<W> {
                 .ground_seat
                 .filter(|_| self.is_ground_gunner(&removed))
             {
-                self.queue_ground_gunner_revocation(seat.vehicle_index, now)?;
+                self.queue_ground_gunner_revocation(
+                    seat.gun_key().ok_or("ground_turret_seat_required")?,
+                    now,
+                )?;
             }
             if self
                 .alpha_turret_reporter

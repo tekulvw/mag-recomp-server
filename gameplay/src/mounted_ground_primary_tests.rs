@@ -1080,3 +1080,77 @@ fn ground_primary_denies_an_unassociated_or_friendly_driver_assist() {
         );
     }
 }
+
+#[test]
+fn acquisition_gunport_can_damage_an_escort() {
+    use crate::ground_turrets::tests::{equip_gun, port_policies};
+    use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::ground_firearm_fixture_with_reinforcement;
+    let mut engine = ground_firearm_fixture_with_reinforcement(100., true, true);
+    engine.item_catalog = Arc::new(
+        Arc::try_unwrap(combat_items_for_ground_test(50.))
+            .unwrap()
+            .with_retail_combat(combat_catalog()),
+    );
+    let mut guns = port_policies(0);
+    guns.get_mut(&32).unwrap().primary = 5;
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    catalog.set_turret_policies(guns);
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .configure_turrets(catalog);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = catalog.batch_count();
+    equip_gun(&mut engine, 0, 2);
+    let before = target(&engine, ESCORT).health_quarter_points;
+    dispatch_hit(&mut engine, &native_hit(ESCORT, 185), Transport::Udp, 3300).unwrap();
+    let record = last_record(&engine);
+    assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+    assert_eq!(record["decoded"]["weapon_item"], 5);
+    assert!(target(&engine, ESCORT).health_quarter_points < before);
+}
+
+#[test]
+fn gunport_kill_uses_the_port_weapon_and_credits_its_occupant_once() {
+    use crate::ground_turrets::tests::{equip_gun, port_policies};
+    for seat in 2..=4 {
+        let mut engine = mounted_notice_fixture(5);
+        let mut guns = port_policies(0);
+        // The only synthetic APC bullet is 5. No usable roof bullet.
+        for (key, gun) in &mut guns {
+            gun.primary = if *key == 0 { 7 } else { 5 };
+        }
+        let catalog = engine.ground_vehicles.as_mut().unwrap();
+        catalog.use_v212_apc_seats();
+        catalog.set_turret_policies(guns);
+        engine
+            .ground_runtime
+            .as_mut()
+            .unwrap()
+            .configure_turrets(catalog);
+        engine.active.as_mut().unwrap().ground_vehicle_batch = catalog.batch_count();
+        equip_gun(&mut engine, 0, seat);
+        let hit = native_hit(0x0380_0002, 190);
+        dispatch_hit(&mut engine, &hit, Transport::Udp, 3300).unwrap();
+        let record = last_record(&engine);
+        assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
+        assert_eq!(record["decoded"]["weapon_item"], 5);
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(
+            death_notice_bytes(actor),
+            death_notice_bytes(&engine.peers[NOTICE_VICTIM])
+        );
+        assert_eq!(death_notice_bytes(actor)[0][10], 5);
+        let attacker = actor.reservation.player;
+        dispatch_hit(&mut engine, &hit, Transport::Tcp, 3301).unwrap();
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|event| event.kind == progression::RewardKind::EnemyKilled
+                    && event.player_id == attacker)
+                .count(),
+            1
+        );
+    }
+}

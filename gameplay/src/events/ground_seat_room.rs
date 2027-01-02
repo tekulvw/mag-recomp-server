@@ -60,8 +60,9 @@ impl<W: Write> Engine<W> {
                 break;
             };
             if step == 0
-                && request.seat_id == 1
-                && let Err(code) = self.room_for_ground_gun_updates(vehicle)
+                && let Some(key) = ground_turrets::gun_key(vehicle, request.seat_id)
+                && self.ground_turret_policy(key).is_some()
+                && let Err(code) = self.room_for_ground_gun_updates(key)
             {
                 return self.note_ground_refusal(bot, vehicle, code, now, wall);
             }

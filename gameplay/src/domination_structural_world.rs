@@ -1161,7 +1161,9 @@ impl<W: Write> Engine<W> {
             || catalog
                 .driver_seat(seat.vehicle_index)
                 .is_some_and(|driver| driver.seat == seat.seat)
-            || (seat.seat == 1 && catalog.turret_policy(seat.vehicle_index).is_some());
+            || catalog
+                .seat_gun(seat.vehicle_index, seat.seat.into())
+                .is_some();
         if !supported {
             return Err("structural_area_ground_seat_unbound");
         }

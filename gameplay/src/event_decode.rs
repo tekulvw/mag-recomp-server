@@ -45,7 +45,7 @@ impl<'a> DecodedEvent<'a> {
         profile: crate::wire_profile::WireProfile,
         allow_ground_owner: bool,
         allow_hospital_owner: bool,
-        allow_ground_turret_owner: bool,
+        allow_ground_turret_owner: impl Into<crate::owner_update::GroundReports>,
     ) -> Self {
         let message = protocol::GameMessage::decode_with_profile(bytes, profile);
         let owner_fields = match &message {

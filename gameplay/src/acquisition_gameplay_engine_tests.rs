@@ -995,7 +995,7 @@ pub(crate) fn ground_firearm_fixture(amount_hp: f32, friendly: bool) -> Engine<V
     ground_firearm_fixture_with_reinforcement(amount_hp, friendly, false)
 }
 
-fn ground_firearm_fixture_with_reinforcement(
+pub(crate) fn ground_firearm_fixture_with_reinforcement(
     amount_hp: f32,
     friendly: bool,
     reinforcements: bool,

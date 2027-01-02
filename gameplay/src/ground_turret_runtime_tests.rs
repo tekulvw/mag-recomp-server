@@ -49,11 +49,16 @@ pub(crate) fn opt_in_at<W: Write>(
 }
 
 pub(crate) fn equip_synthetic_ground_turret<W: Write>(engine: &mut Engine<W>, index: u16) {
+    equip_gun(engine, index, 1);
+}
+
+pub(crate) fn equip_gun<W: Write>(engine: &mut Engine<W>, vehicle_index: u16, seat: u8) {
     let actor = engine.active.as_mut().unwrap();
     actor.ground_seat = Some(crate::ground_seats::PassengerSeat {
-        vehicle_index: index,
-        seat: 1,
+        vehicle_index,
+        seat,
     });
+    let index = gun_key(vehicle_index, seat.into()).unwrap();
     let (turret, definition) = engine
         .ground_turret_seat_change(engine.active.as_ref().unwrap(), index, true)
         .unwrap();
@@ -187,7 +192,15 @@ pub(crate) fn report(
         engine.wire_profile,
         true,
         false,
-        true,
+        if engine
+            .ground_vehicles
+            .as_ref()
+            .is_some_and(|g| g.gunport_mask() != 0)
+        {
+            crate::owner_update::GroundReports::WithPorts
+        } else {
+            crate::owner_update::GroundReports::Roof
+        },
     );
     engine.handle_event(event, &decoded, Duration::from_millis(now), 1)
 }
@@ -1127,5 +1140,319 @@ fn a_v212_gunport_request_with_no_free_passenger_seat_keeps_the_gun() {
     assert_eq!(
         logged_mount(&engine),
         (json!(2), json!(null), json!("ground_gunport_not_served"))
+    );
+}
+
+pub(crate) fn port_policies(index: u16) -> BTreeMap<u16, Policy> {
+    (0..4)
+        .map(|block| {
+            (
+                index + block * 32,
+                Policy {
+                    local_position_xyz: [f32::from(block) + 1., 2., 3.],
+                    ..synthetic_policy(PolicyKind::Apc, if block == 0 { 5 } else { 7 })
+                },
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn port_engine() -> Engine<Vec<u8>> {
+    let mut engine = v212_apc();
+    let grounds = engine.ground_vehicles.as_mut().unwrap();
+    grounds.set_turret_policies(port_policies(8));
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .configure_turrets(grounds);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = grounds.batch_count();
+    engine
+}
+
+#[test]
+fn gunport_cycle_grants_only_the_requested_mounted_gun() {
+    let mut engine = port_engine();
+    for (step, seat) in [0, 1, 2, 3, 4, 5, 2, 0, 4, 1].into_iter().enumerate() {
+        assert!(
+            !mount(&mut engine, 8, seat, 30 + step as u64 * 50)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(own_seat(&engine), Some(seat));
+        assert_eq!(engine.ground_driver_owner(8), (seat == 0).then_some(0));
+        for block in 0..4 {
+            let snapshot = engine.ground_turret_snapshot(8 + 32 * block).unwrap();
+            assert_eq!(
+                snapshot.turret_owner,
+                Some(if u16::from(seat) == block + 1 {
+                    0
+                } else {
+                    u16::MAX
+                })
+            );
+            if u16::from(seat) == block + 1 {
+                assert_eq!(
+                    snapshot.definition.unwrap().items[0],
+                    Some(if seat == 1 { 5 } else { 7 })
+                );
+                assert_eq!(
+                    engine
+                        .active
+                        .as_ref()
+                        .unwrap()
+                        .tracking
+                        .sample
+                        .unwrap()
+                        .position
+                        .x,
+                    100. + f32::from(seat)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gunport_redeploy_clears_only_the_dying_gunners_grant() {
+    let mut engine = port_engine();
+    mount(&mut engine, 8, 2, 20).unwrap();
+    assert!(engine.ground_turret(40).unwrap().has_grant());
+    let mut wire = 0x0215u16.to_be_bytes().to_vec();
+    wire.extend(0x0380_0000u32.to_be_bytes());
+    dispatch(&mut engine, &wire, 1100).unwrap();
+    assert!(!engine.active.as_ref().unwrap().life.is_alive());
+    assert_eq!(own_seat(&engine), None);
+    assert!(!engine.ground_turret(40).unwrap().has_grant());
+}
+
+#[test]
+fn gunport_reports_stay_with_their_grant_and_leave_together() {
+    use crate::hospital_turret_wire::{Fields, Pitch, Yaw};
+    let mut engine = port_engine();
+    for player in 0..4u16 {
+        if player != 0 {
+            ready_on_foot(&mut engine, player, 30 + 100 * u64::from(player));
+            engine.active.as_mut().unwrap().ground_vehicle_batch = 2;
+        }
+        let now = 50 + 100 * u64::from(player);
+        let seat = player as u8 + 1;
+        let key = 8 + 32 * player;
+        assert!(!mount(&mut engine, 8, seat, now).unwrap().is_empty());
+        let row = TurretUpdate {
+            index: key,
+            fields: Fields {
+                primary: Some(primary(3)),
+                yaw: Some(Yaw::new(20 + player).unwrap()),
+                pitch: Some(Pitch::new(7).unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        report(&mut engine, 20, row, None, now + 10).unwrap();
+        assert_eq!(
+            engine.ground_turret_snapshot(key).unwrap().fields,
+            row.fields
+        );
+        assert_eq!(
+            engine
+                .ground_vehicles
+                .as_ref()
+                .unwrap()
+                .seat_occupant_visible(8, seat),
+            Some(false)
+        );
+    }
+    assert_eq!(engine.active_ground_gunners().len(), 4);
+    // Even with the same equipment version, this port cannot report for any other.
+    for (i, key) in [8, 40, 72].into_iter().enumerate() {
+        let row = TurretUpdate {
+            index: key,
+            fields: Fields {
+                primary: Some(primary(3)),
+                yaw: Some(Yaw::new(80).unwrap()),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        report(&mut engine, 21 + i as u32, row, None, 400 + i as u64).unwrap();
+        assert_ne!(
+            engine.ground_turret_snapshot(key).unwrap().fields.yaw,
+            row.fields.yaw
+        );
+    }
+    assert!(mount(&mut engine, 8, 3, 450).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), Some(4));
+    let mut bytes = 0x0217u16.to_be_bytes().to_vec();
+    for word in [0x0100_0008u32, 4, 0x0380_0003, 90] {
+        bytes.extend(word.to_be_bytes());
+    }
+    assert!(!dispatch(&mut engine, &bytes, 480).unwrap().is_empty());
+    assert_eq!(own_seat(&engine), None);
+    assert_eq!(engine.active_ground_gunners().len(), 3);
+    assert!(!engine.ground_turret(104).unwrap().has_grant());
+    assert_eq!(
+        engine.ground_turret_snapshot(8).unwrap().turret_owner,
+        Some(0)
+    );
+}
+
+/// Synthetic saturation, independent of a map's admission or squad limits.
+/// Construct seats directly so there is no matchmaking cost in the measurement.
+#[test]
+fn gunport_full_fleet_snapshots_and_world_ticks() {
+    use crate::{
+        ground_seats::PassengerSeat,
+        hospital_turret_wire::{Fields, Pitch, Yaw},
+        protocol_v212::{
+            OptIn,
+            live::{Dialect, LiveConfig},
+            live_objects::{BitIn, to_v212},
+        },
+    };
+    let mut engine = driver_engine(0);
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    catalog.use_v212_apc_seats();
+    let source = catalog.vehicle(0).unwrap().clone();
+    for v in catalog.creations_mut() {
+        *v = crate::ground_vehicles::Creation {
+            index: v.index,
+            spawn_point_index: v.index,
+            spawn_point_token: v.spawn_point_token,
+            ..source.clone()
+        };
+    }
+    for i in 0..16 {
+        catalog.set_spawn_type(i, 3);
+    }
+    catalog.set_turret_policies((0..16).flat_map(port_policies).collect());
+    engine.ground_runtime =
+        Some(crate::acquisition_ground_runtime::Runtime::from_catalog(catalog).unwrap());
+    assert_eq!(catalog.batch_count(), 2);
+    let mut config = LiveConfig::default()
+        .with_vehicles(Some("ground,turret"), Some("3"), None)
+        .unwrap();
+    config.indices = config.indices.with_vehicles(
+        config
+            .indices
+            .vehicles()
+            .with_gunports(catalog.gunport_mask())
+            .unwrap(),
+    );
+    for player in 0..256u16 {
+        let mut fixture = driver_engine(0);
+        ready_on_foot(&mut fixture, 0, 10);
+        let mut actor = fixture.active.take().unwrap();
+        actor.reservation.id = format!("synthetic-reservation-{player:04}");
+        actor.reservation.player = player;
+        actor.ground_vehicle_batch = 2;
+        let seat = PassengerSeat {
+            vehicle_index: player / 16,
+            seat: (player % 16) as u8,
+        };
+        actor.ground_seat = Some(seat);
+        actor.owner_fields.state = Some(seat.character_state());
+        if let Some(key) = seat.gun_key() {
+            let (gun, _) = engine.ground_turret_seat_change(&actor, key, true).unwrap();
+            let (gun, _) = gun
+                .report(Fields {
+                    primary: Some(primary(3)),
+                    secondary: Some(InventoryItem {
+                        gear_slot: 1,
+                        ammo_count: 0,
+                        ..primary(3)
+                    }),
+                    yaw: Some(Yaw::new(18).unwrap()),
+                    pitch: Some(Pitch::new(7).unwrap()),
+                    overheat_info: Some(2),
+                })
+                .unwrap();
+            engine
+                .ground_runtime
+                .as_mut()
+                .unwrap()
+                .install_turret(key, gun);
+        }
+        engine.peers.insert(actor.reservation.id.clone(), actor);
+    }
+    engine.active = engine.peers.remove("synthetic-reservation-0000");
+    assert_eq!(engine.active_ground_gunners().len(), 64);
+    let mut slots = BTreeSet::new();
+    let start = std::time::Instant::now();
+    for batch in 0..2 {
+        let packet = engine
+            .current_ground_batch(batch, 10 + batch as u32, 12)
+            .unwrap();
+        let converted = to_v212(&packet, 1, u32::MAX, &config.indices);
+        assert_eq!(converted.notes, ["v212_turret_created_first"]);
+        let ahead = converted.ahead.unwrap();
+        eprintln!(
+            "gunport fleet batch {batch} engine={} turrets={} parents={}",
+            packet.len(),
+            ahead.len(),
+            converted.bytes.len()
+        );
+        assert!(ahead.len() <= 1397 && converted.bytes.len() <= 1397);
+        let mut guns = BitIn::new(&ahead);
+        let mut vehicles = BitIn::new(&converted.bytes);
+        for bits in [&mut guns, &mut vehicles] {
+            for width in [64, 64, 23] {
+                bits.read(width).unwrap();
+            }
+        }
+        for vehicle in (batch * 8) as u64..(batch * 8 + 8) as u64 {
+            assert_eq!(vehicles.read(17), Ok(65536 + vehicle));
+            for (field, width) in [
+                1, 16, 16, 32, 8, 8, 16, 16, 16, 16, 120, 8, 16, 8, 8, 1, 49, 44, 1, 10, 1,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let present = vehicles.read(1).unwrap() == 1;
+                if (6..=9).contains(&field) {
+                    assert!(present);
+                    let slot = vehicles.read(16).unwrap();
+                    assert!(slot < 72 && slots.insert(slot));
+                    assert_eq!(guns.read(17), Ok(65536 + slot));
+                    assert_eq!(guns.read(2), Ok(3));
+                    assert_eq!(guns.read(17), Ok(65536 + 0x105));
+                    assert_eq!(guns.read(17), Ok(65536 + vehicle * 16 + field as u64 - 5));
+                    assert_eq!(guns.read(12), Ok(2048 + 18));
+                    assert_eq!(guns.read(11), Ok(1024 + 7));
+                    assert_eq!(guns.read(9), Ok(256 + 3));
+                    assert_eq!(guns.read(13), Ok(4096 + if field == 6 { 5 } else { 7 }));
+                    assert_eq!(guns.read(2), Ok(0));
+                    for w in [24, 24, 8] {
+                        assert_eq!(guns.read(1), Ok(1));
+                        guns.read(w).unwrap();
+                    }
+                } else if present {
+                    if width > 64 {
+                        vehicles.read(width - 64).unwrap();
+                    }
+                    vehicles.read(width.min(64)).unwrap();
+                }
+            }
+        }
+        assert_eq!(vehicles.read(1), Ok(0));
+        assert_eq!(guns.read(1), Ok(0));
+    }
+    eprintln!("gunport fleet checked snapshot {:?}", start.elapsed());
+    assert_eq!(slots.len(), 64);
+    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
+    engine.enable_world_ticks();
+    let mut micros = Vec::new();
+    for tick in 1..=100 {
+        let start = std::time::Instant::now();
+        let result = engine.tick_world(Duration::from_millis(tick * 50), 1, format!("tick-{tick}"));
+        assert!(result.ok, "{:?}", result.error);
+        micros.push(start.elapsed().as_micros());
+    }
+    assert_eq!(engine.peers.len(), 255);
+    assert_eq!(engine.active_ground_gunners().len(), 64);
+    micros.sort_unstable();
+    eprintln!(
+        "gunport fleet 100 idle ticks us median={} p95={} max={}",
+        micros[49], micros[94], micros[99]
     );
 }

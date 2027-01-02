@@ -1444,25 +1444,21 @@ impl Dialect {
                 // A repair aimed at a Turret (type 21) repairs its parent: v1.0
                 // has no Turret objects. A ground vehicle goes to the engine in
                 // the flagless form its repair check matches.
-                handles_at(
-                    &mut out,
-                    &[2],
-                    |target| match super::live_vehicles::turret_parent_id(target) {
+                handles_at(&mut out, &[2], |target| {
+                    match self.config.indices.vehicles().parent_id(target) {
                         Some(parent) => Ok(parent),
                         None => back(target).map(flagless_ground),
-                    },
-                )?;
+                    }
+                })?;
             }
             Message::Hit => {
                 // A hit on a Turret hits its parent vehicle.
-                handles_at(
-                    &mut out,
-                    &[9],
-                    |target| match super::live_vehicles::turret_parent_id(target) {
+                handles_at(&mut out, &[9], |target| {
+                    match self.config.indices.vehicles().parent_id(target) {
                         Some(parent) => Ok(parent),
                         None => back(target),
-                    },
-                )?;
+                    }
+                })?;
             }
             Message::VehicleReport | Message::MountSeat | Message::DismountSeat => {
                 // The vehicle (the collision's attacker, the seat's vehicle)

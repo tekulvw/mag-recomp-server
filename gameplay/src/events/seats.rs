@@ -279,7 +279,7 @@ impl GroundMountRequest {
     }
 }
 
-/// Which of a vehicle's two working places a seat is.
+/// The control roles of one physical seat.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GroundRoles {
     pub driver: bool,
@@ -292,7 +292,10 @@ impl<W: Write> Engine<W> {
             driver: self
                 .ground_driver_seat(vehicle)
                 .is_some_and(|driver| u32::from(driver.seat) == seat),
-            gunner: seat == 1 && self.ground_turret_policy(vehicle).is_some(),
+            gunner: self
+                .ground_vehicles
+                .as_ref()
+                .is_some_and(|catalog| catalog.seat_gun(vehicle, seat).is_some()),
         }
     }
 
@@ -471,7 +474,15 @@ fn ground_mount<W: Write>(
             seat: request.seat_id as u8,
         };
         let turret = if taken.gunner || left.gunner {
-            match stage_ground_turret_seat(ctx, plan, seat.vehicle_index, taken.gunner) {
+            let gun = if taken.gunner {
+                Some(seat)
+            } else {
+                active.ground_seat
+            };
+            let key = gun
+                .and_then(|s| s.gun_key())
+                .ok_or("ground_turret_seat_required")?;
+            match stage_ground_turret_seat(ctx, plan, key, taken.gunner) {
                 Ok(update) => Some(update),
                 Err(reason) => {
                     plan.gameplay_denial = Some(reason);
@@ -499,13 +510,18 @@ fn ground_mount<W: Write>(
         } else {
             None
         };
-        let packet = ground_seats::transition_with_turret(
+        // Both grants change in the same recorded transition. A refused move
+        // never takes the old gun away.
+        if left.gunner && taken.gunner {
+            plan.ground_gun_left = active.ground_seat.and_then(|s| s.gun_key());
+        }
+        let packet = ground_seats::transition_guns(
             ctx.next_sequence,
             ctx.now.as_millis() as u32,
             active.reservation.player,
             seat.character_state(),
             None,
-            (authority, turret),
+            (authority, turret, plan.ground_gun_left),
             ctx.engine.wire_profile,
         )?;
         plan.outgoing = Some(packet.clone());
@@ -579,13 +595,7 @@ fn ground_dismount<W: Write>(
             .ground_driver_seat(seat.vehicle_index)
             .filter(|d| d.seat == seat.seat)
     });
-    let gunner = owned.is_some_and(|seat| {
-        seat.seat == 1
-            && ctx
-                .engine
-                .ground_turret_policy(seat.vehicle_index)
-                .is_some()
-    });
+    let gunner = owned.is_some() && ctx.engine.is_ground_gunner(active);
     let mut exit_audit = None;
     if (driver.is_some() || gunner) && !ctx.accepted_client_route {
         plan.gameplay_denial = Some("ground_driver_dismount_not_allowed");
@@ -619,7 +629,14 @@ fn ground_dismount<W: Write>(
             exit_audit = Some(qualified.audit());
             let mut exit = qualified.exit;
             let turret = if gunner {
-                match stage_ground_turret_seat(ctx, plan, request.vehicle_id as u16, false) {
+                match stage_ground_turret_seat(
+                    ctx,
+                    plan,
+                    owned
+                        .and_then(|s| s.gun_key())
+                        .ok_or("ground_turret_seat_required")?,
+                    false,
+                ) {
                     Ok(update) => Some(update),
                     Err(reason) => {
                         plan.gameplay_denial = Some(reason);

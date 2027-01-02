@@ -48,7 +48,9 @@ impl<W: Write> Engine<W> {
             || catalog
                 .driver_seat(seat.vehicle_index)
                 .is_some_and(|driver| driver.seat == seat.seat)
-            || (seat.seat == 1 && catalog.turret_policy(seat.vehicle_index).is_some());
+            || catalog
+                .seat_gun(seat.vehicle_index, seat.seat.into())
+                .is_some();
         if !supported
             || !self.ground_vehicle_creation_complete(actor.ground_vehicle_batch)
             || self.current_ground_vehicle(seat.vehicle_index).is_none()
@@ -97,8 +99,9 @@ impl<W: Write> Engine<W> {
         let vehicle = self
             .current_ground_vehicle_in(seat.vehicle_index, runtime)
             .ok_or("dynamic_body_mount_vehicle_unavailable")?;
-        if seat.seat == 1
-            && let Some(turret) = self.ground_turret_policy(seat.vehicle_index)
+        if let Some(turret) = seat
+            .gun_key()
+            .and_then(|key| self.ground_turret_policy(key))
         {
             return turret.position(&vehicle);
         }
@@ -246,6 +249,21 @@ impl<W: Write> Engine<W> {
         Err(EXIT_BLOCKED)
     }
 
+    // Ground's original cap is bounded by passenger slots. With all physical
+    // seats qualified, use the APC occupancy validated by the turret rules.
+    fn seating_capacity(&self, vehicle: &ground_vehicles::Creation) -> Option<u8> {
+        if self
+            .ground_vehicles
+            .as_ref()?
+            .seat_gun(vehicle.index, 2)
+            .is_some()
+        {
+            Some(16)
+        } else {
+            vehicle.maximum_occupancy
+        }
+    }
+
     pub(crate) fn ground_occupancy_full(
         &self,
         vehicle: &ground_vehicles::Creation,
@@ -255,7 +273,7 @@ impl<W: Write> Engine<W> {
             .ground_occupants(vehicle.index, count)
             .filter(|holder| !holder.unseen)
             .count();
-        occupants >= usize::from(vehicle.maximum_occupancy.unwrap_or(1))
+        occupants >= usize::from(self.seating_capacity(vehicle).unwrap_or(1))
     }
 
     /// The squads whose spawn points include `vehicle`.
@@ -284,7 +302,7 @@ impl<W: Write> Engine<W> {
         count: Count,
     ) -> bool {
         const SEATS_PER_SQUAD: usize = 8;
-        let Some(cap) = vehicle.maximum_occupancy else {
+        let Some(cap) = self.seating_capacity(vehicle) else {
             return false;
         };
         let squads = self.ground_vehicle_squads(vehicle);
@@ -304,12 +322,13 @@ impl<W: Write> Engine<W> {
         free <= held
     }
 
-    /// The seat to give `actor` for a request naming a 2.12 APC gunport, which
-    /// this server does not serve: the lowest free passenger seat. Refusing it
+    /// Without port rules a 2.12 APC substitutes the lowest free passenger
+    /// seat for a gunport request. Refusing it
     /// would hold a gunner or driver there: the client is not told, and its next
     /// change-seat request names the same seat.
     ///
-    /// `None` leaves the request to be refused: no passenger seat is free, or
+    /// Configured ports pass through. For an unserved port, `None` leaves
+    /// the request to be refused when no passenger seat is free or
     /// the actor is already a passenger. The client asks from a passenger seat
     /// only when no wheel or gun is open to it, and another passenger seat
     /// would be a pointless move.
@@ -393,7 +412,33 @@ pub(crate) fn transition_with_turret(
     player: u16,
     state: replication::CharacterState,
     exit: Option<vehicle_exit::BunkerExit>,
-    (authority, turret): (Option<(u16, u16)>, Option<ground_vehicles::TurretUpdate>),
+    owners: (Option<(u16, u16)>, Option<ground_vehicles::TurretUpdate>),
+    profile: wire_profile::WireProfile,
+) -> Result<Vec<u8>, &'static str> {
+    transition_guns(
+        sequence,
+        timestamp_ms,
+        player,
+        state,
+        exit,
+        (owners.0, owners.1, None),
+        profile,
+    )
+}
+
+type GunChanges = (
+    Option<(u16, u16)>,
+    Option<ground_vehicles::TurretUpdate>,
+    Option<u16>,
+);
+
+pub(crate) fn transition_guns(
+    sequence: u32,
+    timestamp_ms: u32,
+    player: u16,
+    state: replication::CharacterState,
+    exit: Option<vehicle_exit::BunkerExit>,
+    (authority, turret, release): GunChanges,
     profile: wire_profile::WireProfile,
 ) -> Result<Vec<u8>, &'static str> {
     if sequence <= 1 || player >= 256 {
@@ -409,11 +454,28 @@ pub(crate) fn transition_with_turret(
     }
     .encode(&mut bits)?;
     if let Some(mut turret) = turret {
+        if let Some(old) = release {
+            ground_vehicles::TurretUpdate {
+                index: old,
+                turret_owner: Some(u16::MAX),
+                ..Default::default()
+            }
+            .write_row(&mut bits)?;
+        }
         if let Some((index, owner)) = authority {
-            if index != turret.index {
+            if index != ground_turrets::vehicle_of(turret.index) {
                 return Err("ground_seat_authority_index_mismatch");
             }
-            turret.driver_owner = Some(owner);
+            if index == turret.index {
+                turret.driver_owner = Some(owner);
+            } else {
+                ground_vehicles::TurretUpdate {
+                    index,
+                    driver_owner: Some(owner),
+                    ..Default::default()
+                }
+                .write_row(&mut bits)?;
+            }
         }
         turret.write_row(&mut bits)?;
         bits.write(0, 1)?;

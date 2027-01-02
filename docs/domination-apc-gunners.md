@@ -2,7 +2,7 @@
 
 APC gunner support is an optional source-bound Domination increment. It admits
 physical seat1 on the eight existing source-type3 APCs per profile. A driver in
-seat0 and a gunner in seat1 have independent control. Reinforcement passengers
+seat0 and a gunner in seat1 have independent control. In v1.0, reinforcement passengers
 continue using seats2–9, and all occupants count toward the existing cap8.
 
 ## Owned-data projection and configuration
@@ -25,7 +25,8 @@ six profiles need a census-bound 2.12 ground source. The proof lists each
 variant's authored facts: 2.12 APCs author 16 physical seats (driver, the
 `turret_01` gunner, three gunport seats and 11 passenger
 seats, `MaxOccupancy` 16), so the worker's seat2–9/cap8 APC rules do not fit
-them; gunports are reported, not admitted.
+them. The base projection records the ports. The
+[2.12 gunport projection](ground-vehicles.md#212-apc-gunports) enables them.
 
 The gunports' `turret_index` in the ground sources and the proof is the authored
 `TurretIndex`: which turret definition a seat uses. All three share definition 1
@@ -33,7 +34,8 @@ The gunports' `turret_index` in the ground sources and the proof is the authored
 The 2.12 client makes one turret per gunner seat, numbered in seat order: the
 main gun (seat 1) is 0 and the gunports (seats 2, 3 and 4) are 1, 2 and 3. That
 number picks the parent's `turret_0..3`, which names the turret's network slot.
-The server sends `turret_0` only.
+The base rules send only `turret_0`. With port rules the creation names all
+four slots, and each subsequent aim and equipment update goes to its own slot.
 
 The input Ground catalogs must already provide the qualified APC driver route,
 current seat visibility and source bindings. Rules bind the exact loaded Ground

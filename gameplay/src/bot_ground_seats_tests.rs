@@ -2577,3 +2577,34 @@ impl Sight {
         )
     }
 }
+
+#[test]
+fn bots_leave_gunports_to_players_and_still_give_up_the_roof() {
+    let (mut engine, vehicle, bot) = fixture(Apc);
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    catalog.use_v212_apc_seats();
+    catalog.set_turret_policies(crate::ground_turrets::tests::port_policies(vehicle));
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .configure_turrets(catalog);
+    engine.active.as_mut().unwrap().ground_vehicle_batch = catalog.batch_count();
+    for port in 2..=4 {
+        assert_eq!(
+            engine
+                .seat_bot_in_vehicle(bot, in_seat(vehicle, port), None, "test", at(900), 1)
+                .err(),
+            Some("bot_seat_invalid")
+        );
+    }
+    seat_bot(&mut engine, bot, vehicle, GUN, None);
+    walk_to(&mut engine, [104., FLOOR, 96.], 1500);
+    let mut seen = Clients::default();
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, 2, 1600), None);
+    assert_eq!(own_seat(&engine), Some(2));
+    assert_eq!(bot_seat(&engine, bot), Some((GUN, GUN)));
+    assert_eq!(ask(&mut engine, &mut seen, vehicle, GUN, 1700), None);
+    assert_eq!(own_seat(&engine), Some(GUN));
+    assert!(bot_seat(&engine, bot).is_none_or(|(seat, _)| !(1..=4).contains(&seat)));
+}

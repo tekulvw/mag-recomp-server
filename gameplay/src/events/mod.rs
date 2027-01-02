@@ -94,6 +94,7 @@ struct EventPlan {
     ground_dynamics_relay: Option<(u16, Vec<u8>)>,
     /// The throttle a driver reported with something that was refused.
     refused_ground_throttle: Option<(u16, f32)>,
+    ground_gun_left: Option<u16>,
     ground_turret: Option<(u16, crate::hospital_turrets::Runtime)>,
     ground_turret_packets: Vec<Vec<u8>>,
     ground_gunner_revocations: Vec<(u16, u16, Vec<Vec<u8>>)>,
@@ -995,7 +996,7 @@ impl<W: Write> Engine<W> {
                     .map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
                 "ground_turret_packets": plan.ground_turret_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
                 "ground_gunner_revocations": plan.ground_gunner_revocations.iter().map(|(index, owner, packets)| json!({
-                    "vehicle_index": index, "owner": owner,
+                    "vehicle_index": ground_turrets::vehicle_of(*index), "owner": owner,
                     "packets": packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>()
                 })).collect::<Vec<_>>(),
                 "hospital_aim_packets": plan.hospital_aim_packets.iter().map(|packet| protocol::encode_hex(packet)).collect::<Vec<_>>(),
@@ -1046,6 +1047,14 @@ impl<W: Write> Engine<W> {
         plan: &mut EventPlan,
         now: Duration,
     ) -> Result<(), &'static str> {
+        // An aim or inventory report alone cannot invalidate another grant.
+        if plan.ground_runtime.is_none()
+            && plan.combat.new_life.is_none()
+            && plan.combat.peer_lives.is_empty()
+            && plan.combat.peer_damage.is_empty()
+        {
+            return Ok(());
+        }
         for (index, owner) in self.active_ground_gunners() {
             let loses_life = self.active.as_ref().is_some_and(|actor| {
                 actor.reservation.player == owner
@@ -1064,11 +1073,13 @@ impl<W: Write> Engine<W> {
                         .is_some_and(|actor| actor.reservation.player == owner)
             });
             let loses_vehicle = plan.ground_runtime.as_ref().is_some_and(|runtime| {
-                runtime.get(index).is_none_or(|vehicle| {
-                    vehicle.state != 2
-                        || vehicle.is_dead()
-                        || vehicle.body != acquisition_ground_runtime::Body::Operational
-                })
+                runtime
+                    .get(ground_turrets::vehicle_of(index))
+                    .is_none_or(|vehicle| {
+                        vehicle.state != 2
+                            || vehicle.is_dead()
+                            || vehicle.body != acquisition_ground_runtime::Body::Operational
+                    })
             });
             if loses_life || loses_vehicle {
                 plan.ground_gunner_revocations.push((
@@ -1860,14 +1871,18 @@ impl<W: Write> Engine<W> {
         }
         // The relay of this event's update to the peers follows the commit.
         self.split_update = plan.replication.split_update;
+        if let Some(key) = plan.ground_gun_left {
+            self.revoke_ground_gunner(key);
+        }
         if let Some((index, turret)) = plan.ground_turret {
+            let vehicle = ground_turrets::vehicle_of(index);
             let accepts = !turret.has_grant()
-                || (self.ground_vehicle_is_operational(index)
+                || (self.ground_vehicle_is_operational(vehicle)
                     && self.active.as_ref().is_some_and(|actor| {
                         self.is_ground_gunner(actor)
                             && actor
                                 .ground_seat
-                                .is_some_and(|seat| seat.vehicle_index == index)
+                                .is_some_and(|seat| seat.gun_key() == Some(index))
                             && turret.grant_matches(actor)
                     }));
             if accepts {
@@ -1876,7 +1891,7 @@ impl<W: Write> Engine<W> {
                     && let Some(gunner) = &self.active
                 {
                     let player = gunner.reservation.player;
-                    self.note_player_fired(index, player, now);
+                    self.note_player_fired(vehicle, player, now);
                 }
                 self.ground_runtime
                     .as_mut()

@@ -148,7 +148,9 @@ impl<W: Write> Engine<W> {
             return Err("bot_seat_vehicle_without_exit");
         }
         let role = self.ground_roles(index, seat.seat.into());
-        if !role.driver && !role.gunner && !vehicle.passenger_seats.contains(&seat.seat) {
+        if (role.gunner && seat.seat != 1)
+            || (!role.driver && !role.gunner && !vehicle.passenger_seats.contains(&seat.seat))
+        {
             return Err("bot_seat_invalid");
         }
         if shown_at.is_some_and(|shown| !role.driver || !vehicle.passenger_seats.contains(&shown)) {

@@ -154,14 +154,51 @@ driver seat. The server honours the requested seat, with one exception.
 
 ### 2.12 APC gunports
 
-A 2.12 APC has gunports at seats2–4, before its passenger seats5–15, and this
-server does not serve them. The 2.12 client steps through driver, gun, the three
+A 2.12 APC has gunports at seats 2–4, before passenger seats 5–15.
+The 2.12 client steps through driver, roof gun, the three
 gunports and then the passenger seats as one step. It offers the driver's seat
 only to the squads whose spawn points include the vehicle's (to anyone if none
-do), so other players go round from the gun. The next seat after the gun is a
-gunport, the client is not told of a refusal, and it would ask for the same seat
-again. In Domination, Acquisition and Interdiction the server therefore answers a
-request for a 2.12 APC gunport like this:
+do), so other players go round from the gun.
+
+With the optional `gunports` table in the APC rules, the server admits the
+requested port and counts all 16 places. Each gun gets a separate owner,
+aim and inventory version. Changing guns releases the old one in the same
+update. A late join gets all four guns before the APC. Bots still crew only
+the wheel and roof and yield their places to players.
+
+The 2.12 APC property files select a mounted primary from turret definition
+1 for all three ports. The server rotates each authored seat offset with
+the hull for tracking. This approximates the shooter's position. It treats
+the hidden occupants like the roof gunner for hits and blast visibility.
+Aim, firing and credited damage follow the mounted primary path. The client
+controls traverse, fire rate and cooling. The server checks the grant,
+equipment version and hit route, without simulating those timers. View,
+weapon effects and protection still need a retail client check.
+
+To enable the ports, run `tools/extraction/project-retail-v212-gunports.py`
+outside public data paths with matching 2.12 `--game-archive`, `--item-catalog`,
+`--armory`, existing `--apc-turrets` and `--combat`. Supply new paths for
+`--output` and `--combat-output`. Repeat with `--check` to check both outputs.
+Use the new combat file for `--retail-combat-metadata`. Replace the APC rules
+reference in each selected profile and refresh any content hashes.
+
+| Mode | APC rules reference | `MAG_GAMEPLAY_V212_VEHICLES` | Turrets created out of 72 |
+|---|---|---|---|
+| Interdiction | `ground_turrets` | `ground,turret` | 16 × 4 = 64 |
+| Acquisition | `apc_turrets` | `ground,emplacement,turret` | 4 × 4 + 8 trucks + 4 Escorts + 8 emplacements = 36 |
+| Domination | `core.ground_turrets` | `ground,emplacement,turret` | 8 × 4 + 8 trucks + 16 emplacements = 56 |
+
+Use application 20231 with `MAG_GAMEPLAY_PROTOCOL_1793=1`,
+`MAG_GAMEPLAY_V212_TURRET_INVENTORY_SLOTS=3` and
+`MAG_GAMEPLAY_V212_TURRET_CREATE_FIRST=1`. Append `,helo` for Domination
+profiles with helicopters. Leave Ground filtering and fills for fields 6–9
+unset. Check `gunport_profiles` in `--validate-catalogs` output against the
+number of profiles enabled. A partial faction table, mismatched weapon or
+incompatible wire settings fail validation.
+
+Without the table, refusing every port would leave the client asking for
+the same seat again. Domination, Acquisition and Interdiction keep the
+following fallback.
 
 - From the driver's seat, the gun or on foot, the player gets the lowest free
   passenger seat. The client's next request is then the driver's seat or the gun.
@@ -175,7 +212,7 @@ places are free. Only in Interdiction and Domination with bot crews for APCs
 the client offers and refuse them with `ground_wheel_of_another_squad`.
 
 Every other check applies to the seat given. The event's `decoded` record has
-the seat asked for in `seat_id` and the one given in `seat_given`. v1.0 APCs and
+the seat asked for in `seat_id` and any substitute in `seat_given`. v1.0 APCs and
 Escorts are unaffected: their seats2–4 are passenger seats.
 
 ### Effects of a change

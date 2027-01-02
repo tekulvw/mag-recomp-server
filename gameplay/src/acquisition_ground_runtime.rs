@@ -176,6 +176,7 @@ pub struct Vehicle {
     /// How far players and bots have driven it since it appeared.
     driven_m: f64,
     pub(crate) turret: Option<crate::hospital_turrets::Runtime>,
+    ports: Vec<crate::hospital_turrets::Runtime>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct DriverControls {
@@ -232,6 +233,24 @@ impl Drive {
 }
 
 impl Vehicle {
+    pub(crate) fn gun(&self, key: u16) -> Option<&crate::hospital_turrets::Runtime> {
+        match key / 32 {
+            0 => self.turret.as_ref(),
+            block => self.ports.get(usize::from(block - 1)),
+        }
+    }
+    fn gun_mut(&mut self, key: u16) -> Option<&mut crate::hospital_turrets::Runtime> {
+        match key / 32 {
+            0 => self.turret.as_mut(),
+            block => self.ports.get_mut(usize::from(block - 1)),
+        }
+    }
+    fn revoke_guns(&mut self) {
+        for gun in self.turret.iter_mut().chain(&mut self.ports) {
+            gun.revoke();
+        }
+    }
+
     /// Since when the last player at the wheel has had it.
     pub(crate) fn wheel_taken_ms(&self) -> Option<u64> {
         self.drive.map(|drive| drive.since_ms)
@@ -449,6 +468,7 @@ impl Runtime {
             drive: None,
             driven_m: 0.,
             turret: None,
+            ports: Vec::new(),
         };
         self.initial.insert(creation.index, vehicle.clone());
         self.vehicles.insert(creation.index, vehicle);
@@ -460,6 +480,10 @@ impl Runtime {
                 vehicle.turret = catalog
                     .turret_policy(index)
                     .map(crate::ground_turrets::Policy::initial_turret);
+                vehicle.ports = (2..=4)
+                    .filter_map(|seat| catalog.seat_gun(index, seat))
+                    .map(crate::ground_turrets::Policy::initial_turret)
+                    .collect();
             }
         }
     }
@@ -467,8 +491,8 @@ impl Runtime {
     pub(crate) fn install_turret(&mut self, index: u16, turret: crate::hospital_turrets::Runtime) {
         if let Some(current) = self
             .vehicles
-            .get_mut(&index)
-            .and_then(|vehicle| vehicle.turret.as_mut())
+            .get_mut(&crate::ground_turrets::vehicle_of(index))
+            .and_then(|vehicle| vehicle.gun_mut(index))
         {
             *current = turret;
         }
@@ -477,8 +501,8 @@ impl Runtime {
     pub(crate) fn revoke_turret(&mut self, index: u16) {
         if let Some(turret) = self
             .vehicles
-            .get_mut(&index)
-            .and_then(|vehicle| vehicle.turret.as_mut())
+            .get_mut(&crate::ground_turrets::vehicle_of(index))
+            .and_then(|vehicle| vehicle.gun_mut(index))
         {
             turret.revoke();
         }
@@ -742,9 +766,7 @@ impl Runtime {
             }
             let direct = matches!(v.state, 0 | 1 | 4 | 5 | 6);
             if direct || (!initial && v.is_dead()) {
-                if let Some(turret) = &mut v.turret {
-                    turret.revoke();
-                }
+                v.revoke_guns();
                 v.pose = source.pose;
                 v.driver_position_at_ms = None;
                 v.driver_previous_position = None;
@@ -1015,9 +1037,7 @@ impl Runtime {
                 .delivered_inert_seconds
                 .ok_or("ground_delivery_timer_unavailable")?;
             v.state = 8;
-            if let Some(turret) = &mut v.turret {
-                turret.revoke();
-            }
+            v.revoke_guns();
             v.state_age_seconds = 0.;
             v.inert_seconds = seconds;
             Ok(vec![v.event(Effect::StateChanged(8))])
@@ -1084,9 +1104,7 @@ impl Runtime {
                 v.state = if v.vaporize_on_death { 5 } else { 4 };
                 v.state_age_seconds = 0.;
                 v.pending_death = false;
-                if let Some(turret) = &mut v.turret {
-                    turret.revoke();
-                }
+                v.revoke_guns();
                 events.push(v.event(Effect::StateChanged(v.state)));
                 events.push(v.event(Effect::VehicleDestroyed {
                     attacker: v.last_attacker,
@@ -1099,9 +1117,7 @@ impl Runtime {
             }
             if v.state == 2 && v.body == Body::Operational && v.is_dying() {
                 v.state = 3;
-                if let Some(turret) = &mut v.turret {
-                    turret.revoke();
-                }
+                v.revoke_guns();
                 v.state_age_seconds = 0.;
                 events.push(v.event(Effect::StateChanged(3)));
             }
