@@ -549,7 +549,7 @@ fn flash_three_due_native_terminals_with_43_humans_fit_atomic_reply_budget() {
     );
 }
 
-fn crowd_fixture(players: u16) -> Engine<Vec<u8>> {
+pub(crate) fn crowd_fixture(players: u16) -> Engine<Vec<u8>> {
     let mut engine = fixture();
     engine.maximum_players = 64;
     let source = engine.active.take().unwrap();
@@ -716,4 +716,49 @@ fn flash_event_local_max_keeps_strongest_not_last_duration_and_all_terminal_audi
             .count(),
         3
     );
+}
+
+#[test]
+fn v212_flash_dynamic_worlds_deliver_despite_tangent_bystander() {
+    for acq in [false, true] {
+        let mut e = fixture();
+        let variants = std::array::from_fn(|i| flash_grenades::Variant {
+            material_penetration: 0.,
+            ..*e.flash_grenades
+                .as_ref()
+                .unwrap()
+                .variant(i as u8, 451)
+                .unwrap()
+        });
+        e.flash_grenades = Some(Arc::new(flash_grenades::Catalog::depot(
+            variants, 10., 0., 1.4,
+        )));
+        if acq {
+            e = smoke_runtime_tests::acquisition(e);
+        }
+        e.active.as_mut().unwrap().tracking.server_position(
+            replication::CharacterPosition { x: 41.75, ..POS },
+            player_tracking::PositionOrigin::ServerSpawn,
+            1,
+        );
+        let peer = e.peers.get_mut(PEER).unwrap();
+        peer.flash_yaw = Some(flash_grenades::YawWitness {
+            allocation: peer.allocation_sequence,
+            generation: 4,
+            yaw: 768,
+        });
+        launch(&mut e, 3, 1000);
+        let wire = terminal(&e, 1100);
+        let result = dispatch(&mut e, &wire, 1100).unwrap();
+        assert!(
+            blind(&result).iter().any(|m| m.reservation_id == PEER),
+            "acq={acq} {}",
+            String::from_utf8_lossy(&e.writer).lines().last().unwrap()
+        );
+        if !acq {
+            assert!(
+                String::from_utf8_lossy(&e.writer).contains("dynamic_collision_boundary_uncertain")
+            );
+        }
+    }
 }

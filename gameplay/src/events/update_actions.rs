@@ -137,55 +137,111 @@ pub(super) fn plan_pending_damage<W: Write>(
         None
     };
     if let Some((generation, health_quarter_points, position)) = victim {
-        let mut resolved = if pending.source == PendingDamageSource::Falling {
-            pending.damage.apply_falling(health_quarter_points)?
-        } else {
-            pending.damage.apply(health_quarter_points)?
-        };
-        let mut human_life = None;
-        let mut bot_downed = None;
-        if let Some(bot) = registry_target {
-            let (model, downed) = ctx.engine.plan_bot_damage(
-                bot.object_index,
-                pending.damage.amount_hp,
+        // Resolve fallible work before staging any credit or publication.
+        // A rejected grenade dose can then be retired without partial effects.
+        let prepare = || {
+            let mut resolved = if pending.source == PendingDamageSource::Falling {
+                pending.damage.apply_falling(health_quarter_points)?
+            } else {
+                pending.damage.apply(health_quarter_points)?
+            };
+            let mut human_life = None;
+            let mut bot_downed = None;
+            if let Some(bot) = registry_target {
+                let (model, downed) = ctx.engine.plan_bot_damage(
+                    bot.object_index,
+                    pending.damage.amount_hp,
+                    resolved,
+                    now,
+                )?;
+                resolved = model;
+                bot_downed = downed;
+            }
+            if let Some(victim) = human_target {
+                let (model, life) = ctx.engine.plan_human_damage(
+                    victim,
+                    pending.damage.amount_hp,
+                    resolved,
+                    now,
+                )?;
+                resolved = model;
+                human_life = Some(life);
+            }
+            let lethal = resolved.health_quarter_points == 0;
+            let update = ctx.engine.character_damage_update(
+                next_sequence,
+                now.as_millis() as u32,
+                pending.target_character_id as u16,
                 resolved,
-                now,
-            )?;
-            resolved = model;
-            bot_downed = downed;
-            if downed_bot.is_some_and(|d| !d.state.is_expired(now))
-                && downed.is_none()
-                && let Some(killer) = ctx
-                    .engine
-                    .active
-                    .iter()
-                    .chain(ctx.engine.peers.values())
-                    .find(|a| {
-                        pending.damage.attacker_id
-                            == (0x0380_0000 | u32::from(a.reservation.player))
-                    })
+                lethal,
+            );
+            let packets = ctx.engine.character_packets(update)?;
+            let mut bot_kd = None;
+            if let Some(bot) = registry_target
+                && qualified_frag
+                && lethal
+                && health_quarter_points > 0
+                && ctx.engine.match_terminal.is_none()
             {
-                statistics::finished(plan, killer, bot.team);
-                if killer.team() != bot.team
-                    && let Some(recipient) = progression::RewardRecipient::from_active(killer)
-                {
-                    plan.combat.new_rewards.push(recipient.event(
-                        format!(
-                            "finish-{}-bot-{:04x}-{:08x}-{}",
-                            killer.reservation.id, bot.object_index, bot.generation, pending.id
-                        ),
-                        progression::RewardKind::EnemyFinished,
-                        1,
-                    ));
+                bot_kd = Some(bot_firearm_kd::Plan::prepare(
+                    ctx.engine,
+                    active.reservation.world,
+                    None,
+                    Some(bot_firearm_kd::Life {
+                        index: bot.object_index,
+                        generation: bot.generation,
+                        team: bot.team,
+                        health: health_quarter_points,
+                    }),
+                )?);
+            }
+            Ok((resolved, human_life, bot_downed, packets, bot_kd))
+        };
+        let (resolved, human_life, bot_downed, packets, bot_kd) = match prepare() {
+            Ok(prepared) => prepared,
+            Err(reason) if qualified_frag && ctx.engine.depot_grenades_enabled() => {
+                plan.gameplay_denial = Some(reason);
+                plan.audit.native_grenade_character_misses.push(json!({
+                    "character_id": pending.target_character_id, "damage_id": pending.id,
+                    "amount_hp": pending.damage.amount_hp, "reason": reason,
+                }));
+                if active.pending_damage.is_some() {
+                    plan.combat.clear_pending_damage = true;
+                } else {
+                    grenade_queue.pop_front();
+                    plan.combat.new_grenade_damage = Some(grenade_queue);
                 }
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(bot) = registry_target
+            && downed_bot.is_some_and(|d| !d.state.is_expired(now))
+            && bot_downed.is_none()
+            && let Some(killer) = ctx
+                .engine
+                .active
+                .iter()
+                .chain(ctx.engine.peers.values())
+                .find(|a| {
+                    pending.damage.attacker_id == (0x0380_0000 | u32::from(a.reservation.player))
+                })
+        {
+            statistics::finished(plan, killer, bot.team);
+            if killer.team() != bot.team
+                && let Some(recipient) = progression::RewardRecipient::from_active(killer)
+            {
+                plan.combat.new_rewards.push(recipient.event(
+                    format!(
+                        "finish-{}-bot-{:04x}-{:08x}-{}",
+                        killer.reservation.id, bot.object_index, bot.generation, pending.id
+                    ),
+                    progression::RewardKind::EnemyFinished,
+                    1,
+                ));
             }
         }
-        if let Some(victim) = human_target {
-            let (model, life) =
-                ctx.engine
-                    .plan_human_damage(victim, pending.damage.amount_hp, resolved, now)?;
-            resolved = model;
-            human_life = Some(life);
+        if let (Some(victim), Some(life)) = (human_target, human_life) {
             if ctx.accepted_owner_route
                 && let PendingDamageSource::OrdinaryRetailFrag { owner, .. } = pending.source
                 && let Some(assists) = firearm_assists::Plan::prepare_ordinary_frag(
@@ -252,17 +308,9 @@ pub(super) fn plan_pending_damage<W: Write>(
                 1,
             ));
         }
-        let update = ctx.engine.character_damage_update(
-            next_sequence,
-            now.as_millis() as u32,
-            pending.target_character_id as u16,
-            resolved,
-            lethal,
-        );
-        let packet = plan.replication.character_packet(
-            ctx.engine.character_packets(update)?,
-            active.reservation.player,
-        );
+        let packet = plan
+            .replication
+            .character_packet(packets, active.reservation.player);
         if pending.target_character_id == (0x03800000 | u32::from(active.reservation.player)) {
             plan.combat.new_damage_model = Some(resolved);
             plan.combat.new_life = Some(human_life.unwrap_or(if lethal {
@@ -285,18 +333,8 @@ pub(super) fn plan_pending_damage<W: Write>(
         } else if let Some(bot) = registry_target {
             // The initial collapse owns the kill; finishing adds none.
             let lethal = lethal && health_quarter_points > 0;
-            if qualified_frag && lethal && ctx.engine.match_terminal.is_none() {
-                plan.combat.bot_firearm_kd = Some(bot_firearm_kd::Plan::prepare(
-                    ctx.engine,
-                    active.reservation.world,
-                    None,
-                    Some(bot_firearm_kd::Life {
-                        index: bot.object_index,
-                        generation: bot.generation,
-                        team: bot.team,
-                        health: health_quarter_points,
-                    }),
-                )?);
+            if let Some(kd) = bot_kd {
+                plan.combat.bot_firearm_kd = Some(kd);
             }
             plan.combat
                 .bot_damage

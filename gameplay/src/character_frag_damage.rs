@@ -101,7 +101,7 @@ impl<W: Write> Engine<W> {
                         *collision,
                         snapshot,
                         frame.pose,
-                        &mut misses,
+                        Some(&mut misses),
                     )?
                 }
                 Scene::Static(scene) => self.collect_static_frag_blast(
@@ -127,109 +127,125 @@ impl<W: Write> Engine<W> {
             let source_object_id = ((16 + u32::from(terminal.slot)) << 24) | 0x0080_0000 | player;
             for sample in observations {
                 let target = sample.target;
-                let actor = self.active.iter().chain(self.peers.values()).find(|actor| {
-                    actor.reservation.world == target.world
-                        && (0x0380_0000 | u32::from(actor.reservation.player))
-                            == target.character_id
-                });
-                let (reservation, target_allocation, armor) = if let Some(actor) = actor {
-                    if !actor.ready_for_updates
-                        || !actor.entered_game
-                        || actor.initial_objects.is_none()
-                    {
-                        continue;
-                    }
-                    let kit = actor.equipped_loadout().ok_or("missing_target_loadout")?;
-                    let armor = armor::ArmorProfile::from_retail_loadout(&kit, catalog)?
-                        .with_modifiers(&frame.leadership.modifiers(actor));
-                    let armor = if matches!(actor.life, CharacterLife::Incapacitated { .. }) {
-                        armor.for_incapacitated(catalog)?
-                    } else {
-                        armor
-                    };
-                    (
-                        Some(actor.reservation.id.clone()),
-                        FragTargetAllocation::Human(actor.allocation_sequence),
-                        armor,
-                    )
-                } else {
-                    let bot = self
-                        .bot_registry
-                        .bots
-                        .get(&(target.character_id as u16))
-                        .filter(|bot| {
-                            bot.target.runtime.is_some_and(|runtime| {
-                                runtime.generation == target.generation
-                                    && (bot.health > 0 || bot.downed.is_some())
-                            })
-                        })
-                        .ok_or("missing_target_loadout")?;
-                    let armor =
-                        armor::ArmorProfile::from_retail_loadout(&bot.target.loadout, catalog)?;
-                    (
-                        None,
-                        FragTargetAllocation::Bot(bot.allocation_generation),
-                        if bot.downed.is_some() {
+                let result = (|| {
+                    let actor = self.active.iter().chain(self.peers.values()).find(|actor| {
+                        actor.reservation.world == target.world
+                            && (0x0380_0000 | u32::from(actor.reservation.player))
+                                == target.character_id
+                    });
+                    let (reservation, target_allocation, armor) = if let Some(actor) = actor {
+                        if !actor.ready_for_updates
+                            || !actor.entered_game
+                            || actor.initial_objects.is_none()
+                        {
+                            return Ok(());
+                        }
+                        let kit = actor.equipped_loadout().ok_or("missing_target_loadout")?;
+                        let armor = armor::ArmorProfile::from_retail_loadout(&kit, catalog)?
+                            .with_modifiers(&frame.leadership.modifiers(actor));
+                        let armor = if matches!(actor.life, CharacterLife::Incapacitated { .. }) {
                             armor.for_incapacitated(catalog)?
                         } else {
                             armor
-                        },
-                    )
-                };
-                let raw = armor::native_character_blast_damage(
-                    frag.damage.character as f32 * sample.scale,
-                    rules,
-                );
-                let armor = armor.with_incoming_base(self.character_incoming_base(
-                    attacker,
-                    target.character_id,
-                    world,
-                ))?;
-                let kind = damage::DamageKind::Explosive;
-                let amount_hp = armor.adjust_for_kind(raw, kind)?;
-                if amount_hp == 0. {
-                    plan.misses.push(json!({
-                        "slot": terminal.slot, "generation": terminal.generation,
-                        "character_id": target.character_id, "origin": origin,
-                        "distance": sample.distance, "scale": sample.scale,
-                        "visibility": "visible_no_damage_after_armor", "damaged": false,
-                    }));
-                    continue;
-                }
-                let user_data =
-                    acquisition_character_effects::explosion_direction_user_data(sample.direction)?;
-                plan.doses.push(PendingDamage {
-                    target_character_id: target.character_id,
-                    target_reservation_id: reservation,
-                    id: format!(
-                        "grenade-{}-{}-{:08x}",
-                        terminal.slot, terminal.generation, target.character_id
-                    ),
-                    generation: target.generation,
-                    damage: damage::ResolvedDamage {
-                        amount_hp,
-                        kind,
-                        kinetic_response: rules.damage_type & 8 != 0,
-                        location: raw.hit_location,
-                        attacker_id: attacker,
-                        source_object_id,
-                        user_data,
-                    },
-                    source: PendingDamageSource::OrdinaryRetailFrag {
-                        owner: crate::firearm_assists::FragOwner::capture(source),
+                        };
+                        (
+                            Some(actor.reservation.id.clone()),
+                            FragTargetAllocation::Human(actor.allocation_sequence),
+                            armor,
+                        )
+                    } else {
+                        let bot = self
+                            .bot_registry
+                            .bots
+                            .get(&(target.character_id as u16))
+                            .filter(|bot| {
+                                bot.target.runtime.is_some_and(|runtime| {
+                                    runtime.generation == target.generation
+                                        && (bot.health > 0 || bot.downed.is_some())
+                                })
+                            })
+                            .ok_or("missing_target_loadout")?;
+                        let armor =
+                            armor::ArmorProfile::from_retail_loadout(&bot.target.loadout, catalog)?;
+                        (
+                            None,
+                            FragTargetAllocation::Bot(bot.allocation_generation),
+                            if bot.downed.is_some() {
+                                armor.for_incapacitated(catalog)?
+                            } else {
+                                armor
+                            },
+                        )
+                    };
+                    let raw = armor::native_character_blast_damage(
+                        frag.damage.character as f32 * sample.scale,
+                        rules,
+                    );
+                    let armor = armor.with_incoming_base(self.character_incoming_base(
+                        attacker,
+                        target.character_id,
                         world,
-                        round: self.round_number,
-                        target_allocation,
-                    },
-                });
-                plan.audit.push(json!({
-                    "slot": terminal.slot, "generation": terminal.generation,
-                    "character_id": target.character_id, "life_generation": target.generation,
-                    "origin": origin, "distance": sample.distance, "amount_hp": amount_hp,
-                    "hit_location": raw.hit_location, "damage_type": rules.damage_type,
-                    "user_data": user_data, "source_object": source_object_id,
-                    "damage_calculation": armor.calculation(raw, kind)?,
-                }));
+                    ))?;
+                    let kind = damage::DamageKind::Explosive;
+                    let amount_hp = armor.adjust_for_kind(raw, kind)?;
+                    if amount_hp == 0. {
+                        plan.misses.push(json!({
+                            "slot": terminal.slot, "generation": terminal.generation,
+                            "character_id": target.character_id, "origin": origin,
+                            "distance": sample.distance, "scale": sample.scale,
+                            "visibility": "visible_no_damage_after_armor", "damaged": false,
+                        }));
+                        return Ok(());
+                    }
+                    let user_data = acquisition_character_effects::explosion_direction_user_data(
+                        sample.direction,
+                    )?;
+                    let calculation = armor.calculation(raw, kind)?;
+                    plan.doses.push(PendingDamage {
+                        target_character_id: target.character_id,
+                        target_reservation_id: reservation,
+                        id: format!(
+                            "grenade-{}-{}-{:08x}",
+                            terminal.slot, terminal.generation, target.character_id
+                        ),
+                        generation: target.generation,
+                        damage: damage::ResolvedDamage {
+                            amount_hp,
+                            kind,
+                            kinetic_response: rules.damage_type & 8 != 0,
+                            location: raw.hit_location,
+                            attacker_id: attacker,
+                            source_object_id,
+                            user_data,
+                        },
+                        source: PendingDamageSource::OrdinaryRetailFrag {
+                            owner: crate::firearm_assists::FragOwner::capture(source),
+                            world,
+                            round: self.round_number,
+                            target_allocation,
+                        },
+                    });
+                    plan.audit.push(json!({
+                        "slot": terminal.slot, "generation": terminal.generation,
+                        "character_id": target.character_id, "life_generation": target.generation,
+                        "origin": origin, "distance": sample.distance, "amount_hp": amount_hp,
+                        "hit_location": raw.hit_location, "damage_type": rules.damage_type,
+                        "user_data": user_data, "source_object": source_object_id,
+                        "damage_calculation": calculation,
+                    }));
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    if !self.depot_grenades_enabled() {
+                        return Err(error);
+                    }
+                    if plan.misses.len() < MAX_BLAST_TARGETS {
+                        plan.misses.push(
+                            json!({"slot":terminal.slot,"generation":terminal.generation,
+                            "character_id":target.character_id,"damaged":false,"reason":error}),
+                        );
+                    }
+                }
             }
         }
         Ok(plan)
@@ -574,6 +590,49 @@ mod tests {
     }
 
     #[test]
+    fn v212_frag_tangent_body_does_not_cancel_the_other_dose() {
+        let mut e = fixture();
+        e.gas_grenades = crate::smoke_runtime_tests::gas_engine(true).gas_grenades;
+        e.active.as_mut().unwrap().tracking.server_position(
+            CharacterPosition {
+                x: ORIGIN.x + 8.25,
+                y: 0.5,
+                ..ORIGIN
+            },
+            player_tracking::PositionOrigin::ServerSpawn,
+            1,
+        );
+        let terminal = update(&e, 1100, false, true);
+        dispatch(&mut e, &terminal, 1100).unwrap();
+        assert!(health(&e.peers["synthetic-rocket-target"]) < 400);
+        assert!(
+            last_event(&e)
+                .to_string()
+                .contains("dynamic_collision_boundary_uncertain")
+        );
+    }
+
+    #[test]
+    fn v212_frag_bad_armor_does_not_cancel_the_other_dose() {
+        let mut e = fixture();
+        e.gas_grenades = crate::smoke_runtime_tests::gas_engine(true).gas_grenades;
+        e.active
+            .as_mut()
+            .unwrap()
+            .spawned_loadout
+            .as_mut()
+            .unwrap()
+            .inventories[0]
+            .slots[12] = None;
+        let terminal = update(&e, 1100, true, true);
+        dispatch(&mut e, &terminal, 1100).unwrap();
+        let owner = e.active.as_ref().unwrap();
+        assert_eq!(health(owner), 400);
+        assert!(health(&e.peers["synthetic-rocket-target"]) < 400);
+        assert!(last_event(&e).to_string().contains("missing_armor_item"));
+    }
+
+    #[test]
     fn retail_frag_uses_fuse_and_same_event_accepted_self_pose_and_stance() {
         let mut engine = fixture();
         let early = update(&engine, 1099, false, true);
@@ -712,6 +771,31 @@ mod tests {
         assert!(actor.grenade_damage.is_empty());
         assert_eq!(health(actor), 400);
         assert_eq!(health(&engine.peers["synthetic-rocket-target"]), 400);
+    }
+
+    #[test]
+    fn v212_frag_bad_queued_dose_is_consumed_without_ending_owner_updates() {
+        let mut engine = fixture();
+        engine.gas_grenades = crate::smoke_runtime_tests::gas_engine(true).gas_grenades;
+        let terminal = update(&engine, 1100, true, true);
+        dispatch(&mut engine, &terminal, 1100).unwrap();
+        let queue = &mut engine.active.as_mut().unwrap().grenade_damage;
+        let good = queue[0].clone();
+        queue[0].damage.amount_hp = 1001.;
+        queue.push_back(good.clone());
+        let drain = update(&engine, 1101, false, false);
+        dispatch(&mut engine, &drain, 1101).unwrap();
+        let event = last_event(&engine);
+        assert_eq!(event["gameplay_denial"], "invalid_damage_amount");
+        let miss = &event["decoded"]["native_grenade_character_misses"][0];
+        assert_eq!(miss["character_id"], good.target_character_id);
+        assert_eq!(miss["damage_id"], good.id);
+        assert_eq!(miss["amount_hp"], 1001.);
+        assert_eq!(miss["reason"], "invalid_damage_amount");
+        assert_eq!(health(&engine.peers["synthetic-rocket-target"]), 400);
+        let next = update(&engine, 1102, false, false);
+        dispatch(&mut engine, &next, 1102).unwrap();
+        assert!(health(&engine.peers["synthetic-rocket-target"]) < 400);
     }
 
     #[test]

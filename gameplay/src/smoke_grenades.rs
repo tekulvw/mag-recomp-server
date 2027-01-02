@@ -16,6 +16,7 @@ const ARCHIVE: &str = "b49c9435be729832029ad7019874d478080dc9764ebde1809b2851d35
 
 #[derive(Clone, Debug)]
 pub struct Catalog {
+    pub(crate) sight_radius: Option<f64>,
     variants: [Variant; 3],
 }
 
@@ -52,9 +53,19 @@ pub struct Variant {
 }
 
 impl Catalog {
+    pub(crate) fn depot(variants: [Variant; 3], radius: f64) -> Self {
+        Self {
+            variants,
+            sight_radius: Some(radius),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
-        Self { variants }
+        Self {
+            variants,
+            sight_radius: None,
+        }
     }
 
     pub fn from_bytes(
@@ -103,6 +114,7 @@ impl Catalog {
         }
         Ok(Self {
             variants: doc.variants,
+            sight_radius: None,
         })
     }
 

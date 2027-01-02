@@ -1136,6 +1136,23 @@ fn health(engine: &Engine<Vec<u8>>, player: u16) -> u16 {
 }
 
 #[test]
+fn heavy_smoke_at_zero_survives_a_primary_swap_with_a_human_body() {
+    use crate::bot_ground_seats::tests::focus;
+    use crate::smoke_runtime_tests::heavy::{spend_both_heavy_smokes, throw_over_budget};
+    let mut engine = world(SWAP);
+    focus(&mut engine, LOOTER);
+    spend_both_heavy_smokes(&mut engine);
+    kill_enemy(&mut engine, 3000);
+    ask(&mut engine, LOOTER, 0, 3500);
+    assert_eq!(swapped(&engine)[0]["corpse_kind"], "human");
+    assert_eq!(carried(&kit_of(&engine, LOOTER)), (5, 2, Some(FOREIGN)));
+    assert_eq!(carried(&kit_of(&engine, 0)), (5, 2, Some(RIFLE)));
+    assert_eq!(actor(&engine, LOOTER).grenade_count(3), 0);
+    focus(&mut engine, LOOTER);
+    throw_over_budget(&mut engine, 2, 3600);
+}
+
+#[test]
 fn a_shot_right_after_the_swap_uses_the_new_weapon() {
     let mut engine = world(SWAP);
     actor_mut(&mut engine, 2).life = CharacterLife::Alive {

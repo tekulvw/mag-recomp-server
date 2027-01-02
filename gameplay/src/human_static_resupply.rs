@@ -402,20 +402,24 @@ fn interval(base: f32, modifier: f32) -> Result<f32, &'static str> {
 }
 
 /// The resupplied item and its inventory cap in each equipment gear.
-fn equipped_grenades<W: Write>(actor: &Active, engine: &Engine<W>) -> [Option<(u16, u8)>; 2] {
-    crate::GRENADE_GEARS.map(|gear| equipped_grenade(actor, engine, gear))
+fn equipped_grenades<W: Write>(
+    actor: &Active,
+    engine: &Engine<W>,
+) -> [Option<(u16, u8)>; crate::GRENADE_GEARS.len()] {
+    let kit = actor.equipped_loadout();
+    crate::GRENADE_GEARS.map(|gear| {
+        let item = resources::grenade_item(kit.as_ref(), gear, engine.uses_depot_gear())?;
+        resupply_cap(actor, engine, item)
+    })
 }
 
-fn equipped_grenade<W: Write>(actor: &Active, engine: &Engine<W>, gear: u8) -> Option<(u16, u8)> {
-    let kit = actor.equipped_loadout()?;
-    let item = kit.current_inventory()?.slots[usize::from(gear)]?;
-    if engine
-        .gas_grenades
-        .as_deref()
-        .and_then(|catalog| catalog.variant(actor.reservation.character.faction, item))
-        .is_some()
-        && !crate::gas_grenades::owns_poison_skill(actor)
-    {
+fn resupply_cap<W: Write>(actor: &Active, engine: &Engine<W>, item: u16) -> Option<(u16, u8)> {
+    if engine.gas_grenades.as_deref().is_some_and(|catalog| {
+        catalog
+            .variant(actor.reservation.character.faction, item)
+            .is_some()
+            && !catalog.allowed(actor)
+    }) {
         return None;
     }
     // Exactly the same configured item/faction capability authorizes launch.
@@ -623,7 +627,7 @@ impl<W: Write> Engine<W> {
                 if let Some(model) = heal {
                     health_update = Some(model);
                 }
-                let after: [u8; 2] =
+                let after: [u8; crate::GRENADE_GEARS.len()] =
                     std::array::from_fn(|gear| frags[gear].map_or(remaining[gear], |(_, cap)| cap));
                 if launcher_state.is_none()
                     && let Some(catalog) = launcher
@@ -644,14 +648,20 @@ impl<W: Write> Engine<W> {
                         launcher_state,
                     )?;
                 }
-                audit.push(json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"pulse",
+                let mut pulse = json!({"reservation":actor.reservation.id,"provider":session.target,"operation":"pulse",
                     "world":actor.reservation.world,"round":session.round,"generation":session.generation,
                     "item":frags[0].map(|(item, _)| item),"before":remaining[0],"after":after[0],
                     "gear5_item":frags[1].map(|(item, _)| item),"gear5_before":remaining[1],"gear5_after":after[1],
                     "interval_seconds":next.interval,
                     "health_before":before.health_quarter_points,
                     "health_after":heal.map(|model| model.health_quarter_points),
-                    "launcher_refilled":launcher_state.is_some()}));
+                    "launcher_refilled":launcher_state.is_some()});
+                if let Some((item, _)) = frags[2] {
+                    pulse["gear3_item"] = json!(item);
+                    pulse["gear3_before"] = json!(remaining[2]);
+                    pulse["gear3_after"] = json!(after[2]);
+                }
+                audit.push(pulse);
                 remaining = after;
                 sessions.push(next);
                 changed = true;
@@ -885,6 +895,81 @@ pub(crate) mod tests {
         assert_eq!(ammo(&engine), 0);
         assert!(engine.active.as_ref().unwrap().projectiles.get(2).is_some());
         assert!(engine.active.as_ref().unwrap().projectiles.get(3).is_some());
+    }
+
+    #[test]
+    fn heavy_only_supply_pulse_refills_the_current_single_inventory() {
+        let mut e = fixture();
+        e.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        ));
+        e.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(
+            std::array::from_fn(|f| smoke_grenades::Variant {
+                faction: f as u8,
+                item_id: 451 + f as u16,
+                ammo_token: 800 + f as u32,
+                initial_count: 2,
+                fuse_ms: 100,
+                projectile_lifetime_ms: 2000,
+                volume_duration_ms: 750,
+            }),
+            8.,
+        )));
+        let actor = e.active.as_mut().unwrap();
+        let kit = actor.spawned_loadout.as_mut().unwrap();
+        let mut single = kit.inventories[0].clone();
+        single.slots[4] = None;
+        single.slots[3] = Some(451 + u16::from(actor.reservation.character.faction));
+        kit.single = Some(single);
+        actor
+            .current_inventory_handle
+            .as_mut()
+            .unwrap()
+            .inventory_index = replication::SINGLE_INVENTORY_INDEX;
+        actor.set_grenade_count(3, 0);
+        dispatch(&mut e, &request(0, FAMILY_PREFIX), 200).unwrap();
+        tick(&mut e, 1199).unwrap();
+        assert_eq!(e.active.as_ref().unwrap().grenade_count(3), 0);
+        tick(&mut e, 1200).unwrap();
+        assert_eq!(e.active.as_ref().unwrap().grenade_count(3), 2);
+        let wire = hospital_rocket_runtime::tests::launch_wire(&e, 0, 3);
+        dispatch(&mut e, &wire, 1201).unwrap();
+        assert_eq!(e.active.as_ref().unwrap().grenade_count(3), 1);
+        assert_eq!(ammo(&e), 1);
+    }
+
+    #[test]
+    fn v212_depot_gas_refills_and_throws_from_gear_five_without_skills() {
+        let mut engine = fixture();
+        let variants = std::array::from_fn(|f| crate::gas_grenades::Variant {
+            faction: f as u8,
+            item_id: 451 + f as u16,
+            ammo_token: 800 + f as u32,
+            initial_count: 2,
+            fuse_ms: 100,
+            projectile_lifetime_ms: 2000,
+            volume_duration_ms: 5000,
+            warmup_ms: 1000,
+            interval_ms: 500,
+            inner_radius_m: 2.,
+            outer_radius_m: 4.,
+            inner_scale: 0.5,
+            outer_scale: 0.,
+            character_hp_per_pulse: 5.,
+        });
+        engine.gas_grenades = Some(Arc::new(crate::gas_grenades::Catalog::depot(variants)));
+        let actor = engine.active.as_mut().unwrap();
+        actor.reservation.character.skills = None;
+        actor.spawned_loadout.as_mut().unwrap().inventories[0].slots[5] =
+            Some(451 + u16::from(actor.reservation.character.faction));
+        actor.gear5_grenade_remaining = 0;
+        dispatch(&mut engine, &request(0, FAMILY_PREFIX), 200).unwrap();
+        tick(&mut engine, 1200).unwrap();
+        assert_eq!(engine.active.as_ref().unwrap().gear5_grenade_remaining, 2);
+        let wire = hospital_rocket_runtime::tests::launch_wire(&engine, 3, 5);
+        dispatch(&mut engine, &wire, 1201).unwrap();
+        assert_eq!(engine.active.as_ref().unwrap().gear5_grenade_remaining, 1);
     }
 
     #[test]

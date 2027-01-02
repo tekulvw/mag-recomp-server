@@ -93,14 +93,7 @@ impl<W: Write> Engine<W> {
         snapshot: &dynamic_collision::Snapshot,
         accepted: OnFootBlastPose,
     ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
-        self.collect_character_blast_audited(
-            world,
-            shape,
-            collision,
-            snapshot,
-            accepted,
-            &mut Vec::new(),
-        )
+        self.collect_character_blast_audited(world, shape, collision, snapshot, accepted, None)
     }
     /// [`Self::collect_character_blast`], recording each Character body inside
     /// the outer radius that the blast does not reach in `misses` (log only).
@@ -111,8 +104,13 @@ impl<W: Write> Engine<W> {
         collision: BlastCollision<'_>,
         snapshot: &dynamic_collision::Snapshot,
         accepted: OnFootBlastPose,
-        misses: &mut Vec<serde_json::Value>,
+        frag_misses: Option<&mut Vec<serde_json::Value>>,
     ) -> Result<Vec<CharacterBlastObservation>, &'static str> {
+        // Rockets keep their atomic collector. Depot frags can skip a body
+        // whose overlap or material ray cannot be resolved.
+        let isolate = frag_misses.is_some() && self.depot_grenades_enabled();
+        let mut ignored = Vec::new();
+        let misses = frag_misses.unwrap_or(&mut ignored);
         let origin = shape.origin;
         let origin_f32 = origin.map(|component| component as f32);
         if !origin_f32.into_iter().all(f32::is_finite)
@@ -147,22 +145,32 @@ impl<W: Write> Engine<W> {
                 && collision.filter_rows[6] & (1 << body.layer) != 0
         }) {
             let key = (body.target.key.id, body.target.key.generation);
-            if admitted.contains(&key)
-                || !geometry::penetrates(
-                    &sphere,
-                    Pose::at(origin),
-                    &body.shape,
-                    body.pose,
-                    collision.limits,
-                    &mut overlap_budget,
-                )?
-            {
+            if admitted.contains(&key) {
                 continue;
             }
-            let Some((target, anchor)) =
-                self.domination_character_blast_anchor(body.target, world, accepted)?
-            else {
-                continue;
+            let pair = geometry::penetrates(
+                &sphere,
+                Pose::at(origin),
+                &body.shape,
+                body.pose,
+                collision.limits,
+                &mut overlap_budget,
+            )
+            .and_then(|hit| {
+                if hit {
+                    self.domination_character_blast_anchor(body.target, world, accepted)
+                } else {
+                    Ok(None)
+                }
+            });
+            let (target, anchor) = match pair {
+                Ok(Some(pair)) => pair,
+                Ok(None) => continue,
+                Err(reason) if isolate => {
+                    misses.push(json!({"character_id":key.0,"reason":reason}));
+                    continue;
+                }
+                Err(error) => return Err(error),
             };
             let (displacement, distance_squared) = separation(origin_f32, anchor)?;
             let distance = distance_squared.sqrt();
@@ -175,7 +183,7 @@ impl<W: Write> Engine<W> {
                 }));
                 continue;
             }
-            if !collision.clear_path(
+            let clear = collision.clear_path(
                 scene,
                 snapshot,
                 BlastRay {
@@ -187,7 +195,15 @@ impl<W: Write> Engine<W> {
                     filter_static: true,
                 },
                 &mut static_budget,
-            )? {
+            );
+            let clear = match clear {
+                Err(reason) if isolate => {
+                    misses.push(json!({"character_id":key.0,"reason":reason}));
+                    continue;
+                }
+                other => other?,
+            };
+            if !clear {
                 // The represented path reports only that the ray is blocked
                 // (static or dynamic cover, past the material penetration).
                 misses.push(serde_json::json!({

@@ -1072,6 +1072,7 @@ impl<W: Write> Engine<W> {
         }
         // Sight: moving bots scan their view cone; stationary bots rely on
         // their weapon's own acquisition and only add close all-round checks.
+        let screens = self.smoke_screens(now);
         let mut rays = policy.max_sight_rays_per_tick;
         let mut work = policy.geometry_work_per_tick;
         let map = self.map_name().to_owned();
@@ -1117,6 +1118,9 @@ impl<W: Write> Engine<W> {
             candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
             let mut deferred = false;
             for (d, candidate) in candidates.into_iter().take(2) {
+                if screens.blocks(eye, torso_at(candidate.feet, candidate.height)) {
+                    continue;
+                }
                 let before = rays;
                 match clear_view(
                     self.collision_world.as_ref(),
@@ -1163,6 +1167,17 @@ impl<W: Write> Engine<W> {
                 bodies
                     .iter()
                     .find(|b| b.id == enemy)
+                    // A rifle firing back from memory cannot refresh that
+                    // memory with the attacker's hidden current position.
+                    .filter(|b| {
+                        !screens.blocks(
+                            torso_at(
+                                bot.target.runtime.unwrap().physical_position(),
+                                self.bot_cover.body_height(id, body_shape),
+                            ),
+                            torso_at(b.feet, b.height),
+                        )
+                    })
                     .map(|b| (enemy, torso(b.feet, body_shape)))
             });
             let obs = Observation {

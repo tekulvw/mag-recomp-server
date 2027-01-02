@@ -38,8 +38,13 @@ pub(super) fn fixture() -> Engine<Vec<u8>> {
         generation: 4,
         health_quarter_points: 400,
     };
-    let faction = actor.reservation.character.faction;
-    let smoke = std::array::from_fn(|index| smoke_grenades::Variant {
+    let smoke = smoke_variants(actor.reservation.character.faction);
+    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::synthetic(smoke)));
+    engine
+}
+
+fn smoke_variants(faction: u8) -> [smoke_grenades::Variant; 3] {
+    std::array::from_fn(|index| smoke_grenades::Variant {
         faction: index as u8,
         item_id: if index == usize::from(faction) {
             SMOKE_ITEM
@@ -51,9 +56,7 @@ pub(super) fn fixture() -> Engine<Vec<u8>> {
         fuse_ms: 100,
         projectile_lifetime_ms: 10000,
         volume_duration_ms: 750,
-    });
-    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::synthetic(smoke)));
-    engine
+    })
 }
 
 pub(super) fn owner_terminal(engine: &Engine<Vec<u8>>, sequence: u32) -> Vec<u8> {
@@ -438,6 +441,10 @@ fn smoke_runtime_full_late_join_bootstrap_preserves_ordinary_queue_budget() {
 }
 
 fn gas_fixture() -> Engine<Vec<u8>> {
+    gas_engine(false)
+}
+
+pub(crate) fn gas_engine(depot: bool) -> Engine<Vec<u8>> {
     let mut engine = fixture();
     let smoke = engine.smoke_grenades.take().unwrap();
     engine
@@ -449,27 +456,30 @@ fn gas_fixture() -> Engine<Vec<u8>> {
         .unwrap()
         .inventories[MARKSMAN]
         .slots[12] = Some(3);
-    engine.gas_grenades = Some(Arc::new(gas_grenades::Catalog::synthetic(
-        std::array::from_fn(|i| {
-            let s = smoke.variants()[i];
-            gas_grenades::Variant {
-                faction: s.faction,
-                item_id: s.item_id,
-                ammo_token: s.ammo_token,
-                initial_count: s.initial_count,
-                fuse_ms: s.fuse_ms,
-                projectile_lifetime_ms: s.projectile_lifetime_ms,
-                volume_duration_ms: 3000,
-                warmup_ms: 1000,
-                interval_ms: 500,
-                inner_radius_m: 3.0,
-                inner_scale: 0.5,
-                outer_radius_m: 5.0,
-                outer_scale: 0.0,
-                character_hp_per_pulse: 20.0,
-            }
-        }),
-    )));
+    let variants = std::array::from_fn(|i| {
+        let s = smoke.variants()[i];
+        gas_grenades::Variant {
+            faction: s.faction,
+            item_id: s.item_id,
+            ammo_token: s.ammo_token,
+            initial_count: s.initial_count,
+            fuse_ms: s.fuse_ms,
+            projectile_lifetime_ms: s.projectile_lifetime_ms,
+            volume_duration_ms: 3000,
+            warmup_ms: 1000,
+            interval_ms: 500,
+            inner_radius_m: 3.0,
+            inner_scale: 0.5,
+            outer_radius_m: 5.0,
+            outer_scale: 0.0,
+            character_hp_per_pulse: 20.0,
+        }
+    });
+    engine.gas_grenades = Some(Arc::new(if depot {
+        gas_grenades::Catalog::depot(variants)
+    } else {
+        gas_grenades::Catalog::synthetic(variants)
+    }));
     engine
 }
 
@@ -627,7 +637,8 @@ fn gas_grenade_and_leadership_pulse_share_one_current_life_cooldown() {
     let next = engine
         .prepare_acquisition_character_callback(&native, now, |engine, native| {
             engine.stage_gas_pulses(
-                [GasPulse {
+                vec![GasPulse {
+                    cooldown_at: now,
                     projectile_id: None,
                     origin: [ORIGIN.x, ORIGIN.y, ORIGIN.z],
                     falloff,
@@ -637,13 +648,13 @@ fn gas_grenade_and_leadership_pulse_share_one_current_life_cooldown() {
                 }],
                 native,
                 now,
-                domination_structural_world::BlastCollision {
+                Some(domination_structural_world::BlastCollision {
                     filter_rows: &rows,
                     limits: Default::default(),
                     sequences: &Default::default(),
                     material_costs: &Default::default(),
                     terrain_materials: None,
-                },
+                }),
             )
         })
         .unwrap();
@@ -674,3 +685,517 @@ fn gas_grenade_unresolved_firer_keeps_the_historical_projectile_source() {
     assert_eq!(victim.last_damage.last_attacker, u32::MAX);
     assert_eq!(victim.last_damage.last_source_object, 0x1380_0000);
 }
+
+#[test]
+fn v212_gas_depot_equipment_needs_no_legacy_skill() {
+    let mut engine = gas_engine(true);
+    let request = rocket_fixture::launch_wire(&engine, 3, 4);
+    dispatch(&mut engine, &request, 1000).unwrap();
+    assert_eq!(engine.active.as_ref().unwrap().grenade_remaining, 1);
+    drain_shared(&mut engine, 1000);
+    let terminal = owner_terminal(&engine, 1101);
+    dispatch(&mut engine, &terminal, 1101).unwrap();
+    assert!(
+        engine.active.as_ref().unwrap().smoke_volumes.volumes()[0]
+            .poison
+            .is_some()
+    );
+}
+
+#[test]
+fn v212_smoke_late_join_cleanup_and_sight_use_the_detonation() {
+    use protocol_v212::{
+        OptIn,
+        live::{Dialect, Inbound, LiveConfig},
+    };
+    let dialect = Dialect::new(OptIn::from_value(Some("1")).unwrap(), LiveConfig::default());
+    let mut engine = fixture();
+    let variants = engine
+        .smoke_grenades
+        .take()
+        .unwrap()
+        .variants()
+        .try_into()
+        .unwrap();
+    engine.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 3.)));
+    let mut request = rocket_fixture::launch_wire(&engine, 3, 4);
+    request[..2].copy_from_slice(&0x0222u16.to_be_bytes());
+    let Inbound::Forward(launch) = dialect.inbound(&request).unwrap() else {
+        panic!("launch dropped")
+    };
+    dispatch(&mut engine, &launch, 1000).unwrap();
+    drain_shared(&mut engine, 1000);
+    let terminal = dialect.outbound(&owner_terminal(&engine, 1100));
+    let Inbound::Forward(report) = dialect.inbound(&terminal.messages[0]).unwrap() else {
+        panic!("terminal dropped")
+    };
+    dispatch(&mut engine, &report, 1100).unwrap();
+    let now = Duration::from_millis(1100);
+    let state = &engine.active.as_ref().unwrap().smoke_volumes;
+    let mut packets = state
+        .snapshot_packets(1100, now, engine.wire_profile)
+        .unwrap();
+    packets.extend(state.removal_packets(1850, engine.wire_profile).unwrap());
+    assert_eq!(packets.len(), 4);
+    for (packet, family) in packets.iter().zip([20, 20, 5, 5]) {
+        let out = dialect.outbound(packet);
+        assert!(out.notes.is_empty(), "{:?}", out.notes);
+        assert_eq!(out.messages.len(), 1);
+        let wire = &out.messages[0];
+        let mut bits = replication::BitReader::with_profile(wire, engine.wire_profile);
+        bits.position = 96;
+        assert_eq!(bits.read(23), Ok(1 << family));
+        if family == 5 {
+            let removal =
+                smoke_volume_replication::is_removal(packet, engine.wire_profile).is_some();
+            assert_eq!(wire.len(), if removal { 22 } else { 30 });
+            bits.position = 151;
+            assert_eq!(bits.read(1), Ok(1));
+            assert_eq!(bits.read(16), Ok(0));
+            assert_eq!(bits.read(2), Ok(if removal { 2 } else { 3 }));
+        }
+    }
+    let ray = ([-10., 2.5, 2.5], [10., 2.5, 2.5]);
+    let screens = engine.smoke_screens(now);
+    assert!(screens.blocks(ray.0, ray.1));
+    assert!(!screens.blocks(ray.0, [-9., 2.5, 2.5]));
+    assert!(
+        !engine
+            .smoke_screens(Duration::from_millis(1850))
+            .blocks(ray.0, ray.1)
+    );
+}
+
+fn depot_cloud() -> Engine<Vec<u8>> {
+    let mut engine = gas_engine(true);
+    let actor = engine.active.as_mut().unwrap();
+    actor.tracking.server_position(
+        CharacterPosition {
+            x: 1.,
+            y: 0.5,
+            ..ORIGIN
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        1,
+    );
+    let wire = rocket_fixture::launch_wire(&engine, 3, 4);
+    dispatch(&mut engine, &wire, 1000).unwrap();
+    let report = owner_terminal(&engine, 1100);
+    dispatch(&mut engine, &report, 1100).unwrap();
+    drain_shared(&mut engine, 1100);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        Default::default(),
+    ));
+    // A stalled worker may miss the warmup tick entirely.
+    engine
+}
+
+fn world_step(engine: &mut Engine<Vec<u8>>, ms: u64) {
+    let response = engine.tick_world(Duration::from_millis(ms), 1, "gas".into());
+    assert!(response.ok, "{ms} {:?}", response.error);
+}
+
+#[test]
+fn v212_gas_world_skips_bad_armor_advances_clock_and_recovers() {
+    let mut e = depot_cloud();
+    e.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[MARKSMAN]
+        .slots[12] = None;
+    world_step(&mut e, 2100);
+    assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < 400);
+    assert!(String::from_utf8_lossy(&e.writer).contains("missing_armor_item"));
+    e.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[MARKSMAN]
+        .slots[12] = Some(3);
+    world_step(&mut e, 2150);
+    assert_eq!(
+        e.active.as_ref().unwrap().life.damage_health().unwrap().1,
+        400
+    );
+    world_step(&mut e, 2600);
+    assert!(e.active.as_ref().unwrap().life.damage_health().unwrap().1 < 400);
+}
+
+#[test]
+fn v212_gas_world_backpressure_does_not_cancel_damage() {
+    let mut e = depot_cloud();
+    e.active.as_mut().unwrap().shared_queue_limit = 0;
+    world_step(&mut e, 2100);
+    assert!(e.active.as_ref().unwrap().replication_backlogged);
+    assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < 400);
+}
+
+#[test]
+fn v212_gas_world_tangent_body_does_not_hide_another_target() {
+    for acq in [false, true] {
+        let mut e = if acq {
+            acquisition(depot_cloud())
+        } else {
+            depot_cloud()
+        };
+        // The two fixtures use different capsule lengths and radii.
+        let radius = if acq { 0.4 } else { 0.25 };
+        e.active.as_mut().unwrap().tracking.server_position(
+            CharacterPosition {
+                x: ORIGIN.x + 5. + radius,
+                y: 1.5,
+                ..ORIGIN
+            },
+            player_tracking::PositionOrigin::ServerSpawn,
+            1,
+        );
+        world_step(&mut e, 2100);
+        assert!(
+            String::from_utf8_lossy(&e.writer).contains("dynamic_collision_boundary_uncertain")
+        );
+        assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < 400);
+        world_step(&mut e, 2150);
+        assert_eq!(
+            String::from_utf8_lossy(&e.writer)
+                .matches("dynamic_collision_boundary_uncertain")
+                .count(),
+            1
+        );
+    }
+}
+
+// Keep Acquisition's structural runtime, dynamic bodies and vehicle roster.
+// Give its synthetic humans the same equipment and poses as Domination.
+pub(crate) fn acquisition(mut src: Engine<Vec<u8>>) -> Engine<Vec<u8>> {
+    let mut e = acquisition_structural::connected_tests::fixture();
+    let setup = Arc::get_mut(&mut e.acquisition_gameplay.as_mut().unwrap().setup).unwrap();
+    setup.filter_rows[24] = 0x0040_0601;
+    // Include f32 rounding of the synthetic 0.4 m capsule's tangent.
+    setup.physics.query_limits.boundary_epsilon = 1e-5;
+    e.active = src.active.take();
+    e.peers = src.peers;
+    let batches = e.ground_vehicles.as_ref().unwrap().batch_count();
+    for a in e.active.iter_mut().chain(e.peers.values_mut()) {
+        a.ground_vehicle_batch = batches;
+        a.squad_catalog = Arc::new(
+            e.spawn_catalog
+                .as_ref()
+                .unwrap()
+                .for_squad(u16::from(a.team()) * 16)
+                .unwrap(),
+        );
+    }
+    e.item_catalog = src.item_catalog;
+    e.gas_grenades = src.gas_grenades;
+    e.flash_grenades = src.flash_grenades;
+    e.projectile_contacts = src.projectile_contacts;
+    e.collision_world = src.collision_world;
+    e.character_damage_rules=Some(character_damage_rules::Rules::from_json(&json!({
+        "schema_version":1,"application_id":20231,"map_name":e.map_name(),
+        "game_type":1,"friendly_fire_multiplier":0.25,"provenance":{
+        "spawn_catalog_sha256":e.spawn_catalog.as_ref().unwrap().source_sha256(),"source":"synthetic"}
+    }).to_string()).unwrap());
+    e.v212 = src.v212;
+    e.enable_world_ticks();
+    e
+}
+
+#[test]
+fn v212_gas_world_acquisition_survives_snapshot_failure_and_next_pulse_works() {
+    let mut e = acquisition(depot_cloud());
+    let resources = e.dynamic_body_resources.take();
+    world_step(&mut e, 2100);
+    assert!(String::from_utf8_lossy(&e.writer).contains("dynamic_body_resources_unavailable"));
+    e.dynamic_body_resources = resources;
+    world_step(&mut e, 2150);
+    assert_eq!(e.peers[OBSERVER].life.damage_health().unwrap().1, 400);
+    world_step(&mut e, 2600);
+    assert!(
+        e.peers[OBSERVER].life.damage_health().unwrap().1 < 400,
+        "{}",
+        String::from_utf8_lossy(&e.writer)
+            .lines()
+            .rev()
+            .take(3)
+            .collect::<String>()
+    );
+}
+
+fn depot_smoke_pool(live: u16) -> Engine<Vec<u8>> {
+    let mut e = flash_runtime_tests::crowd_fixture(1 + live.max(1));
+    e.flash_grenades = None;
+    let variants = fixture()
+        .smoke_grenades
+        .unwrap()
+        .variants()
+        .try_into()
+        .unwrap();
+    e.smoke_grenades = Some(Arc::new(smoke_grenades::Catalog::depot(variants, 8.)));
+    for actor in e.peers.values_mut().take(usize::from(live)) {
+        let player = actor.reservation.player;
+        let index = player - 1;
+        let expires = Duration::from_secs(if index == 17 { 10 } else { 20 });
+        actor.smoke_volumes.push(smoke_runtime::Volume {
+            object_index: index,
+            generation: 1,
+            expires,
+            poison: None,
+            creation: projectile::ProjectileCreation {
+                slot: 0,
+                object_index: player,
+                owner_index: player,
+                ammo_token: SMOKE_AMMO,
+                position: ORIGIN,
+                rotation_xyzw: [0., 0., 0., 1.],
+                shooter_id: 0x0380_0000 | u32::from(player),
+            },
+        });
+        actor.projectile_cleanup[0] = Some(ProjectileCleanup {
+            due: expires,
+            removal: projectile_replication::ProjectileRemoval {
+                slot: 0,
+                object_index: player,
+            },
+        });
+    }
+    e
+}
+
+#[test]
+fn v212_smoke_full_pool_replaces_oldest_after_record_with_ordered_removal() {
+    let mut e = depot_smoke_pool(32);
+    let request = rocket_fixture::launch_wire(&e, 3, 4);
+    dispatch(&mut e, &request, 1000).unwrap();
+    let report = owner_terminal(&e, 1100);
+    dispatch(&mut e, &report, 1100).unwrap();
+    let owner = e.active.as_ref().unwrap();
+    assert_eq!(
+        owner
+            .smoke_volumes
+            .volumes()
+            .first()
+            .map(|v| v.object_index),
+        Some(17)
+    );
+    let old = &e.peers["synthetic-flash-18"];
+    assert!(old.smoke_volumes.volumes().is_empty());
+    assert!(String::from_utf8_lossy(&e.writer).contains("smoke_volume_replaced"));
+    e.queue_projectile_publications(Duration::from_millis(1100))
+        .unwrap();
+    let wires = e.peers[OBSERVER]
+        .pending_shared
+        .iter()
+        .filter(|p| shared_mask(p, &e) == Some(1 << 5))
+        .collect::<Vec<_>>();
+    assert_eq!(wires.len(), 2);
+    assert_eq!(
+        smoke_volume_replication::is_removal(wires[0], e.wire_profile),
+        Some(17)
+    );
+    assert_eq!(
+        smoke_volume_replication::is_removal(wires[1], e.wire_profile),
+        None
+    );
+    assert!(e.peers["synthetic-flash-18"].projectile_cleanup[0].is_none());
+}
+
+#[test]
+fn v212_smoke_queued_removals_allow_reuse_before_any_live_eviction() {
+    for live in [0, 2] {
+        let mut e = depot_smoke_pool(live);
+        let peer = e.peers.get_mut(OBSERVER).unwrap();
+        peer.ready_for_updates = false;
+        for object_index in live..smoke_volume_replication::CAPACITY {
+            peer.queue_shared(
+                smoke_volume_replication::VolumeRemoval { object_index }
+                    .encode_with_profile(1, 900, e.wire_profile)
+                    .unwrap(),
+            );
+        }
+        let request = rocket_fixture::launch_wire(&e, 3, 4);
+        dispatch(&mut e, &request, 1000).unwrap();
+        drain_shared(&mut e, 1000);
+        let report = owner_terminal(&e, 1100);
+        dispatch(&mut e, &report, 1100).unwrap();
+        drain_shared(&mut e, 1100);
+        assert_eq!(
+            e.active
+                .as_ref()
+                .unwrap()
+                .smoke_volumes
+                .volumes()
+                .first()
+                .map(|v| v.object_index),
+            Some(live)
+        );
+        assert_eq!(
+            e.peers
+                .values()
+                .map(|a| a.smoke_volumes.volumes().len())
+                .sum::<usize>(),
+            usize::from(live)
+        );
+        assert!(!String::from_utf8_lossy(&e.writer).contains("smoke_volume_replaced"));
+
+        // Read the actual reliable messages after the deploy screen lets go.
+        e.peers.get_mut(OBSERVER).unwrap().ready_for_updates = true;
+        let mut states = Vec::new();
+        for _ in 0..4 {
+            for message in e.drain_world_frame(Vec::new(), 1).unwrap() {
+                if message.reservation_id != OBSERVER {
+                    continue;
+                }
+                let packet = protocol::decode_hex(&message.payload_hex);
+                if shared_mask(&packet, &e) == Some(1 << 5) {
+                    let mut bits = replication::BitReader::with_profile(&packet, e.wire_profile);
+                    bits.position = e.wire_profile.header_bits();
+                    assert_eq!(bits.read(1), Ok(1));
+                    if bits.read(16) == Ok(u32::from(live)) {
+                        states.push(bits.read(2).unwrap());
+                    }
+                }
+            }
+            if e.peers[OBSERVER].pending_shared.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(states, [2, 3], "inactive before active");
+    }
+}
+
+#[test]
+fn v212_gas_jitter_and_stall_keep_one_dose_per_scheduled_pulse() {
+    let mut dose = None;
+    for overlap in [false, true] {
+        let mut e = depot_cloud();
+        if overlap {
+            let clouds = &mut e.active.as_mut().unwrap().smoke_volumes;
+            let mut second = clouds.volumes()[0].clone();
+            second.object_index = 1;
+            second.creation.slot = 2;
+            clouds.push(second);
+        }
+        let mut health = 400;
+        for ms in [2102, 2600, 3220, 3603, 4100] {
+            world_step(&mut e, ms);
+            let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            assert!(after < health, "missing dose at {ms}");
+            assert_eq!(health - after, *dose.get_or_insert(health - after));
+            health = after;
+            world_step(&mut e, ms + 1);
+            assert_eq!(e.peers[OBSERVER].life.damage_health().unwrap().1, health);
+        }
+    }
+}
+
+#[test]
+fn v212_gas_late_arrival_cannot_release_a_staggered_cloud_early() {
+    let mut e = depot_cloud();
+    world_step(&mut e, 2102);
+    let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+    assert!(after < 400);
+    // The victim leaves the first cloud and enters one scheduled 499 ms later.
+    let clouds = &mut e.active.as_mut().unwrap().smoke_volumes;
+    let mut other = clouds.volumes()[0].clone();
+    clouds.retire(other.object_index);
+    other.poison.as_mut().unwrap().timing = active_ability_gas_world::PulseTiming::grenade(
+        Duration::from_millis(1599),
+        3000,
+        Duration::from_secs(1),
+        Duration::from_millis(500),
+    );
+    clouds.push(other);
+    world_step(&mut e, 2603);
+    assert_eq!(e.peers[OBSERVER].life.damage_health().unwrap().1, after);
+    world_step(&mut e, 3100);
+    assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < after);
+}
+
+#[test]
+fn v212_gas_snapshot_skips_missing_pose_only_for_depot_overlap() {
+    for mut e in [depot_cloud(), acquisition(depot_cloud())] {
+        e.active.as_mut().unwrap().tracking.sample = None;
+        assert!(matches!(
+            e.dynamic_collision_snapshot(1 << 21),
+            Err("dynamic_body_character_pose_unavailable")
+        ));
+        world_step(&mut e, 2100);
+        assert!(e.peers[OBSERVER].life.damage_health().unwrap().1 < 400);
+        let log = String::from_utf8_lossy(&e.writer);
+        assert!(log.contains("gas_grenade_targets_skipped"));
+        assert!(log.contains("dynamic_body_character_pose_unavailable"));
+        assert!(!log.contains("gas_grenade_pulse_failed"));
+    }
+}
+
+#[test]
+fn v212_gas_bombardment_jitter_preserves_shared_cooldown_and_legacy_timing() {
+    for retail in [false, true] {
+        let mut e = depot_cloud();
+        let mut gas = active_ability_gas_world::GasWorld::default();
+        let poison = e.active.as_ref().unwrap().smoke_volumes.volumes()[0]
+            .poison
+            .as_ref()
+            .unwrap();
+        let volume = active_ability_effects::GasVolume {
+            origin: [ORIGIN.x, ORIGIN.y, ORIGIN.z],
+            duration_ms: 4000,
+            damage_per_second: 10.,
+            falloff: poison.falloff,
+        };
+        for _ in 0..2 {
+            gas.register(volume, poison.source.clone(), Duration::from_millis(1600))
+                .unwrap();
+        }
+        e.gas_grenades = None;
+        if retail {
+            e.active_abilities = Some(
+                Arc::new(active_ability_v212_tests::setup())
+                    .runtime()
+                    .unwrap(),
+            );
+        } else {
+            e.v212 = None;
+        }
+        let mut rows = [0; 32];
+        rows[6] = 1 << 21;
+        let mut native = e.owned_acquisition_characters();
+        for ms in [2102, 2600, 3220, 3603] {
+            let now = Duration::from_millis(ms);
+            let before = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            let candidate = e
+                .prepare_acquisition_character_callback(&native, now, |engine, native| {
+                    gas.stage(
+                        engine,
+                        native,
+                        now,
+                        domination_structural_world::BlastCollision {
+                            filter_rows: &rows,
+                            limits: Default::default(),
+                            sequences: &Default::default(),
+                            material_costs: &Default::default(),
+                            terrain_materials: None,
+                        },
+                    )
+                })
+                .unwrap();
+            e.install_acquisition_character_effects(candidate, &mut native)
+                .unwrap();
+            let after = e.peers[OBSERVER].life.damage_health().unwrap().1;
+            assert_eq!(
+                after < before,
+                retail || matches!(ms, 2102 | 3220),
+                "retail={retail} ms={ms}"
+            );
+        }
+    }
+}
+
+#[path = "smoke_heavy_tests.rs"]
+pub(crate) mod heavy;

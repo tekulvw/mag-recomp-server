@@ -1353,7 +1353,6 @@ impl<W: Write> Engine<W> {
                     .ok_or("projectile_cleanup_time_overflow")
             })
             .transpose()?;
-        let mut publications = Vec::new();
         for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
             for entry in &mut actor.projectile_cleanup {
                 if let Some(cleanup) = entry.as_mut()
@@ -1387,6 +1386,14 @@ impl<W: Write> Engine<W> {
                     )?,
                 });
             }
+        }
+        self.flush_projectile_publications(excluded);
+        Ok(())
+    }
+
+    pub(super) fn flush_projectile_publications(&mut self, excluded: Option<&str>) {
+        let mut publications = Vec::new();
+        for actor in self.peers.values_mut().chain(self.active.iter_mut()) {
             for publication in actor.projectile_publications.drain(..) {
                 publications.push((actor.reservation.id.clone(), publication));
             }
@@ -1405,7 +1412,6 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
-        Ok(())
     }
     /// Whether one reply's direct messages fit beside each other. Those that do
     /// not wait in their recipients' queues (`direct_replies`).

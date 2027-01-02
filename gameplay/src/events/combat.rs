@@ -647,8 +647,22 @@ pub(super) fn fire_grenade<W: Write>(
     request: protocol::FireGrenade,
 ) -> Result<Value, &'static str> {
     let active = ctx.active;
+    // A 1793 Heavy slot may carry equipment. Only a qualified throwable
+    // takes precedence over the existing launcher checks for that slot.
+    let gear = request.ammo_index;
+    let heavy = gear == infantry_rockets::GEAR_SLOT;
+    let grenade_item = resources::grenade_item(
+        active.equipped_loadout().as_ref(),
+        gear,
+        ctx.engine.uses_depot_gear(),
+    );
+    let grenade = grenade_item.and_then(|id| {
+        ctx.engine
+            .grenade_parameters(active.reservation.character.faction, id)
+    });
     if ((ctx.engine.infantry_rockets.is_some() || ctx.engine.guided_launchers.is_some())
-        && request.ammo_index == infantry_rockets::GEAR_SLOT)
+        && heavy
+        && grenade.is_none())
         || (ctx.engine.underbarrel_launchers.is_some() && request.ammo_index == 17)
     {
         return Ok(fire_infantry_rocket(ctx, plan, request));
@@ -676,16 +690,7 @@ pub(super) fn fire_grenade<W: Write>(
         && owned;
     let mut created = false;
     let mut over_budget = false;
-    // Either equipment gear can hold the throwable; the request names it.
-    let gear = request.ammo_index;
-    let grenade_gear = crate::GRENADE_GEARS.contains(&gear);
     let remaining = active.grenade_count(gear);
-    let kit = active.equipped_loadout();
-    let grenade_item = kit
-        .as_ref()
-        .filter(|_| grenade_gear)
-        .and_then(|k| k.current_inventory())
-        .and_then(|i| i.slots[usize::from(gear)]);
     let gas = grenade_item.is_some_and(|id| {
         ctx.engine
             .gas_grenades
@@ -693,21 +698,22 @@ pub(super) fn fire_grenade<W: Write>(
             .and_then(|catalog| catalog.variant(active.reservation.character.faction, id))
             .is_some()
     });
-    let grenade = grenade_item.and_then(|id| {
-        ctx.engine
-            .grenade_parameters(active.reservation.character.faction, id)
-    });
     if !qualified_route {
         plan.gameplay_denial = Some("grenade_requires_native_client_route");
     } else if !owned {
         plan.gameplay_denial = Some("unowned_projectile_shooter");
     } else if !eligible || active.is_mounted() {
         plan.gameplay_denial = Some("projectile_requires_living_on_foot_character");
-    } else if gas && !gas_grenades::owns_poison_skill(active) {
+    } else if gas
+        && ctx
+            .engine
+            .gas_grenades
+            .as_ref()
+            .is_some_and(|catalog| !catalog.allowed(active))
+    {
         plan.gameplay_denial = Some("gas_grenade_requires_owned_skill");
-    } else if !grenade_gear
-        || request.projectile_index
-            >= u16::from(projectile::projectile_slot_count(ctx.engine.wire_profile))
+    } else if request.projectile_index
+        >= u16::from(projectile::projectile_slot_count(ctx.engine.wire_profile))
         || grenade.is_none()
     {
         plan.gameplay_denial = Some("unsupported_projectile_item_or_slot");
@@ -814,12 +820,8 @@ pub(super) fn fire_grenade<W: Write>(
                             )?;
                         }
                         plan.combat.new_projectiles = Some(flights);
-                        // The client refills its own stock at a supply point,
-                        // and the server cannot witness every refill: a pulse
-                        // lands only after a full interval inside the box,
-                        // and a world without a supply catalog sees none. An
-                        // empty count is therefore no reason to refuse a
-                        // throw the client could make; record it instead.
+                        // All grenade counts are estimates. The client can
+                        // refill without the worker seeing a supply pulse.
                         plan.combat.new_grenade_remaining =
                             Some((gear, remaining.saturating_sub(1)));
                         over_budget = remaining == 0;

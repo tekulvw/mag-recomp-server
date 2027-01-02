@@ -252,6 +252,11 @@ fn expiry_waits_until_deadline_then_consumes_incapacitation_once() {
 #[test]
 fn authenticated_resuscitation_uses_owned_healer_maximum_and_preserves_patient_generation() {
     let mut engine = two_actors(0.4);
+    engine
+        .peers
+        .get_mut("synthetic-reservation-0000")
+        .unwrap()
+        .set_grenade_count(3, 1);
     down_patient(&mut engine, Duration::ZERO);
     let messages = dispatch(&mut engine, &request(0x0380_0000), 1000).unwrap();
     let notice = [
@@ -303,6 +308,7 @@ fn authenticated_resuscitation_uses_owned_healer_maximum_and_preserves_patient_g
             health_quarter_points: 240
         }
     ));
+    assert_eq!(patient(&engine).grenade_count(3), 1);
     assert_eq!(patient(&engine).last_damage.health_quarter_points, 240);
     assert_eq!(patient(&engine).last_damage.conditions & 2, 0);
     assert_eq!(patient(&engine).last_damage.last_location_and_type >> 4, 7);

@@ -75,6 +75,15 @@ class GasGrenadeProjectorTests(unittest.TestCase):
             'outer_scale': .125, 'character_hp_per_pulse': 32,
         })
 
+    def test_v212_takes_inventory_and_dose_from_the_authored_rows(self):
+        weapon, ammo, color, native = ammo_inputs()
+        defaults = {k: native[k] for k in ('interval_s', 'inner_scale', 'outer_scale')}
+        result = self.tool['project_parameters'](weapon, ammo, color, defaults, v212=True)
+        self.assertEqual(result, self.tool['project_parameters'](*ammo_inputs()))
+        ammo['damage']['vehicle'] = 1
+        with self.assertRaisesRegex(ValueError, 'damage channel'):
+            self.tool['project_parameters'](weapon, ammo, color, defaults, v212=True)
+
     def test_rejects_different_ammo_roles_faction_and_nondamage_channels(self):
         for scope, field, changed in (
             (0, 'faction', 'FactionTypeRed'), (0, 'ammo_name', 'other'),

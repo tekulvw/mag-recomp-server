@@ -466,7 +466,11 @@ impl Loaded {
             .ok_or("sabotage_static_resupply_requires_objective_catalog")
     }
 }
+#[path = "smoke_v212.rs"]
+mod smoke_v212;
+
 pub struct Registry {
+    depot_grenades: Option<smoke_v212::Catalogs>,
     profiles: BTreeMap<String, Loaded>,
     default_bot_fill_total: Option<usize>,
     /// The worker's `--smoke-grenade-rules`, bound to every profile.
@@ -1300,6 +1304,7 @@ impl Registry {
             profiles,
             default_bot_fill_total: None,
             smoke_grenade_rules: None,
+            depot_grenades: None,
             static_world: BTreeMap::new(),
         })
     }
