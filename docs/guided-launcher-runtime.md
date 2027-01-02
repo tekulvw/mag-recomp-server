@@ -9,6 +9,14 @@ required sights, ammunition, finite counts, motion values and source digests;
 its native proof pin binds motion, ordered-update and network qualification.
 The companion projector documentation describes the external inputs.
 
+For 2.12 use the [Supply Depot projector](native-projectors.md#212-guided-launchers-supply-depot)
+and the [per-mode configuration](underbarrel-launcher-runtime.md#retail-212-configuration).
+Gear 3 uses the guided weapon with its matching sight. Protocol 1793 maps
+`0222` to the launch and `023d` to the lock warning. Sabotage and
+Escalation support unlocked shots. Interdiction also tracks the current
+APC pose. The finite Depot budget requires a supply pulse or a new life
+after three rounds. Client reload timing still applies.
+
 The launch path reuses authenticated current living on-foot ownership, gear 3,
 required sight slot 21, owned Skill 25 (v1.0 rules; 2.12 `acquisition: supply_depot` rules
 need no skill, since Horizon admits only kits whose items the character owns), native0x0210 bytes, four common projectile slots,

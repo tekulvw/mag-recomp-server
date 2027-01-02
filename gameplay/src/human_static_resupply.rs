@@ -130,19 +130,19 @@ const V212_LEVELS: [(&str, i8, &str, &str, usize); 15] = [
     ),
 ];
 
+/// Shared level identity check, including the two add-on Escalation maps.
+pub(crate) fn v212_level(map: &str, mode: i8, archive: &str, clv: &str) -> Option<usize> {
+    V212_LEVELS
+        .iter()
+        .find(|row| (row.0, row.1, row.2, row.3) == (map, mode, archive, clv))
+        .map(|row| row.4)
+}
+
 /// Authored provider count for a catalog: a 2.12 catalog must name a pinned
 /// 2.12 level and CLV; any other catalog keeps the v1.0 inventory.
 fn provider_count(map: &str, mode: i8, source: &Source) -> Option<usize> {
     if source.retail_elf_sha256 == V212_ENGINE_SHA256 {
-        return V212_LEVELS
-            .iter()
-            .find(|(name, level_mode, level, clv, _)| {
-                *name == map
-                    && *level_mode == mode
-                    && *level == source.level_archive_sha256
-                    && *clv == source.clv_sha256
-            })
-            .map(|row| row.4);
+        return v212_level(map, mode, &source.level_archive_sha256, &source.clv_sha256);
     }
     authored_provider_count(map, mode)
 }

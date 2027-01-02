@@ -469,7 +469,7 @@ fn hand_over(engine: &mut Engine<Vec<u8>>, exchanged: bool) -> underbarrel_launc
 }
 
 #[test]
-fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
+fn an_exchanged_launcher_keeps_its_spent_rounds_and_refire_deadline() {
     let mut engine = fixture();
     launch(&mut engine, 17, 0, 511, 1000);
     let foreign = hand_over(&mut engine, true);
@@ -477,14 +477,46 @@ fn an_exchanged_launcher_of_another_faction_fires_with_full_ammunition() {
     let flight = &state(&engine).slots[1].as_ref().unwrap().flight;
     assert_eq!(flight.source.item, foreign.attachment_item_id);
     assert_eq!(rounds(&engine), 2);
-    // Taken again: full again.
+    // A second exchange must preserve both the deadline and rounds.
     hand_over(&mut engine, true);
+    let early = wire(&engine, 17, 2, 511);
+    assert!(dispatch(&mut engine, &early, 2499).unwrap().is_empty());
+    deliver(&mut engine);
     launch(&mut engine, 17, 2, 511, 3000);
-    assert_eq!(rounds(&engine), 2);
+    assert_eq!(rounds(&engine), 1);
     // A loadout with another faction's launcher is refused as before.
     let mut engine = fixture();
     hand_over(&mut engine, false);
     let bytes = wire(&engine, 17, 0, 511);
     assert!(dispatch(&mut engine, &bytes, 1000).unwrap().is_empty());
     assert!(!state(&engine).occupies(0));
+}
+
+#[test]
+fn scavenging_all_twelve_launchers_in_one_life_keeps_each_budget() {
+    let mut engine = fixture();
+    let catalog = Arc::new(underbarrel_launchers::tests::synthetic_four_rifle_catalog());
+    engine.underbarrel_launchers = Some(catalog.clone());
+    for pass in 0..2 {
+        for (index, variant) in catalog.variants().iter().enumerate() {
+            let actor = engine.active.as_mut().unwrap();
+            let mut kit = actor.equipped_loadout().unwrap();
+            let mut inventory = kit.current_inventory().unwrap().clone();
+            inventory.slots[0] = Some(variant.host_item_id);
+            inventory.slots[17] = Some(variant.attachment_item_id);
+            kit.single = Some(inventory);
+            kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
+            actor.install_single_inventory(kit);
+            launch(
+                &mut engine,
+                17,
+                0,
+                511,
+                1000 + 2000 * (12 * pass + index as u64),
+            );
+            assert_eq!(rounds(&engine), 2 - pass as u16);
+            engine.active.as_mut().unwrap().infantry_rocket_state.slots[0] = None;
+            deliver(&mut engine);
+        }
+    }
 }

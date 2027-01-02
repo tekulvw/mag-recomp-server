@@ -3270,6 +3270,12 @@ impl<W: Write> Engine<W> {
                 if self.map_border.is_some() && dialect.is_none() {
                     return Err("map_border_requires_protocol_1793");
                 }
+                if dialect.is_none()
+                    && (self.guided_launchers.as_ref().is_some_and(|c| c.is_v212())
+                        || self.underbarrel_launchers.as_ref().is_some_and(|c| c.v212))
+                {
+                    return Err("v212_launchers_require_protocol_1793");
+                }
                 // Three teams exist only for a selected Escalation profile on a
                 // 1793 world; anything else is refused here, never at runtime.
                 let teams = self.team_count();

@@ -216,3 +216,25 @@ fn selecting_a_profile_installs_or_clears_its_static_world_weapons() {
     assert!(frags.static_frag_world().is_none());
     assert!(!frags.static_world_frag_blast);
 }
+
+#[test]
+fn explicit_static_launchers_require_damage_collision_and_a_v212_source() {
+    let items = derivable_items(true);
+    for (id, reason) in [
+        (BARE, "static_world_launcher_requires_collision_and_damage"),
+        (
+            UNRULED,
+            "static_world_launcher_requires_collision_and_damage",
+        ),
+        (ARMED, "static_world_launchers_require_v212_map"),
+    ] {
+        let mut registry = arena_registry(0.5, None);
+        let profile = registry.profiles.get_mut(id).unwrap();
+        profile.underbarrel_launcher_source = Some(Arc::from(&b"{}"[..]));
+        profile.guided_launcher_source = Some(Arc::from(&b"{}"[..]));
+        assert_eq!(registry.bind_underbarrel_launchers(&items), Err(reason));
+        assert_eq!(registry.bind_guided_launchers(&items), Err(reason));
+        assert!(!registry.has_guided_launchers());
+        assert!(!registry.has_underbarrel_launchers());
+    }
+}

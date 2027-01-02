@@ -19,7 +19,7 @@ pub(crate) struct State {
     slots: [Option<Box<Slot>>; projectile::MAX_PROJECTILE_SLOTS],
     budget: Option<LifeBudget>,
     guided_budget: Option<LifeBudget>,
-    underbarrel_budgets: [Option<LifeBudget>; underbarrel_launchers::MAX_VARIANTS_PER_FACTION],
+    underbarrel_budgets: [Option<LifeBudget>; underbarrel_launchers::MAX_VARIANTS],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -304,11 +304,6 @@ impl State {
         catalog: &underbarrel_launchers::Catalog,
     ) -> bool {
         equipped_underbarrel(actor, catalog).is_some()
-    }
-
-    /// An exchanged weapon comes with full ammunition.
-    pub(crate) fn forget_underbarrel_rounds(&mut self) {
-        self.underbarrel_budgets = Default::default();
     }
 
     fn underbarrel_budget_index(&self, life: u32, item: u16) -> Option<usize> {
@@ -598,6 +593,13 @@ impl<W: Write> Engine<W> {
             }
             _ => RoundBudget::new(variant.weapon())?,
         };
+        // A new single inventory can look full to the client after a swap.
+        // For 1793 Depot equipment only a new life or a recorded supply
+        // pulse authorizes more shots. Stock rockets keep their old policy.
+        if self.v212.is_some() && !matches!(variant, Variant::Rocket(_)) && before.remaining() == 0
+        {
+            return Err("launcher_ammo_empty");
+        }
         let rounds = before.after_shot(now)?;
         let source = LaunchSource {
             allocation_sequence: actor.allocation_sequence,

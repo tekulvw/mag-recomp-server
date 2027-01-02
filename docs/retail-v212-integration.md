@@ -891,8 +891,9 @@ player's reserve ammunition. A client that joins later gets the single
 inventories in its snapshots. The body can be used again, by the same player or
 by another one.
 
-Every swap gives a full weapon: the worker sets its own magazine count to full
-and starts underbarrel launcher rounds afresh. Hits, kill notices, armor,
+The worker sets the rifle magazine to full. Each underbarrel attachment keeps
+its own spent rounds and refire deadline for the player’s current life, even
+when the player takes back a rifle from a body. Hits, kill notices, armor,
 healing, repairs and resupply read the inventory the handle selects. The
 player's reports may still name the old update ID for a moment. Their movement
 counts, their weapon fields are dropped, and there is no correction.

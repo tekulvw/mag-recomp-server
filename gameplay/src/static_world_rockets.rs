@@ -199,8 +199,18 @@ impl<W: Write> Engine<W> {
                     .filter(|body| body.target.character_id != attacker)
                     .collect();
                 let mut budget = QUERY_BUDGET;
-                flight.step(now_ms, None, None, |sweep| {
-                    let hit = static_contact(world, &bodies, sweep, &mut budget)?;
+                let anchor = flight
+                    .guided_target
+                    .as_ref()
+                    .and_then(|target| self.guided_anchor(target));
+                flight.step(now_ms, None, anchor, |sweep| {
+                    let hit = static_contact(
+                        world,
+                        &bodies,
+                        sweep,
+                        flight.variant.is_underbarrel(),
+                        &mut budget,
+                    )?;
                     let Some((snapshot, row)) = &vehicles else {
                         return Ok(hit);
                     };
@@ -279,6 +289,7 @@ pub(super) fn static_contact(
     world: &CollisionWorld,
     bodies: &[Body],
     sweep: CapsuleSweep,
+    ballistic: bool,
     budget: &mut usize,
 ) -> Result<Option<OwnedContact>, &'static str> {
     let delta = sub(sweep.end, sweep.start);
@@ -287,8 +298,13 @@ pub(super) fn static_contact(
         return Ok(None);
     }
     let row = world.query_row(crate::collision::PROJECTILE_QUERY_LAYER);
+    // Ballistic impacts need a positive time of contact. Trace through
+    // the leading radius so a step ending just before a wall registers
+    // contact now instead of an unresolved overlap in the following step.
+    let extension = if ballistic { sweep.radius / length } else { 0. };
+    let end = std::array::from_fn(|i| delta[i].mul_add(extension, sweep.end[i]));
     let query = world
-        .raycast_row_bounded(sweep.start, sweep.end, row, budget)
+        .raycast_row_bounded(sweep.start, end, row, budget)
         .map_err(|_| {
             if *budget == 0 {
                 "infantry_rocket_static_work_limit"
@@ -299,12 +315,18 @@ pub(super) fn static_contact(
     // Stop the rocket's centre one radius short of the surface it struck.
     let mut best = query.nearest.map(|hit| {
         (
-            (hit.fraction - sweep.radius / length).max(0.),
+            (hit.fraction * (1. + extension) - sweep.radius / length).clamp(0., 1.),
             OwnedObstacleId::Static {
                 instance: hit.instance_id,
                 triangle: hit.triangle_index,
             },
-            Some(hit.normal),
+            // Static triangles are double-sided. Orient the response
+            // toward the side the incoming projectile approached from.
+            Some(if ballistic && dot(hit.normal, delta) > 0. {
+                hit.normal.map(|v| -v)
+            } else {
+                hit.normal
+            }),
         )
     });
     let reach = sweep.radius + body_radius();
@@ -322,7 +344,13 @@ pub(super) fn static_contact(
                     key: body.key(),
                     root: CHARACTER_ROOT.into(),
                 },
-                None,
+                ballistic.then(|| {
+                    // From the closest point on the Character capsule axis
+                    // to the projectile centre. Motion normalizes this vector.
+                    let center =
+                        std::array::from_fn(|i| delta[i].mul_add(fraction, sweep.start[i]));
+                    segment_offset(center, body.core())
+                }),
             ));
         }
     }
@@ -454,7 +482,7 @@ pub(super) fn static_blast(
 fn first_contact(start: [f64; 3], delta: [f64; 3], core: [[f64; 3]; 2], reach: f64) -> Option<f64> {
     let distance = |t: f64| {
         let point: [f64; 3] = std::array::from_fn(|axis| delta[axis].mul_add(t, start[axis]));
-        point_segment_distance(point, core)
+        norm(segment_offset(point, core))
     };
     if distance(0.) <= reach {
         return Some(0.);
@@ -485,7 +513,7 @@ fn first_contact(start: [f64; 3], delta: [f64; 3], core: [[f64; 3]; 2], reach: f
     Some(inside)
 }
 
-fn point_segment_distance(point: [f64; 3], [a, b]: [[f64; 3]; 2]) -> f64 {
+fn segment_offset(point: [f64; 3], [a, b]: [[f64; 3]; 2]) -> [f64; 3] {
     let axis = sub(b, a);
     let length_squared = dot(axis, axis);
     let t = if length_squared == 0. {
@@ -494,7 +522,7 @@ fn point_segment_distance(point: [f64; 3], [a, b]: [[f64; 3]; 2]) -> f64 {
         (dot(sub(point, a), axis) / length_squared).clamp(0., 1.)
     };
     let closest: [f64; 3] = std::array::from_fn(|i| axis[i].mul_add(t, a[i]));
-    norm(sub(point, closest))
+    sub(point, closest)
 }
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

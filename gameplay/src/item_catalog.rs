@@ -1143,7 +1143,11 @@ impl ItemCatalog {
             let qualified = gear == 0
                 && category == "kWepCategoryAssaultRifle"
                 && listed
-                && replacement == name
+                // Depot attachments can name a shared launcher WeaponData.
+                // The host lists the attachment, not the shared weapon.
+                && (replacement == name
+                    || self.raw["build"]["source_archive_sha256"].as_str()
+                        == Some(crate::retail_build::V212.game_archive))
                 && parameters["character_attachment_type"].as_str()
                     == Some("kCharAttachTypePrimary")
                 && self.separate_underbarrel_launcher(weapon, replacement);

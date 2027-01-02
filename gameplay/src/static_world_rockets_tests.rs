@@ -86,16 +86,42 @@ fn fire_from(
     slot: u16,
     now_ms: u64,
 ) -> Vec<OutboundMessage> {
+    fire_equipped(
+        engine,
+        origin,
+        rotation_xyzw,
+        slot,
+        now_ms,
+        (infantry_rockets::GEAR_SLOT, u32::MAX),
+    )
+}
+
+fn fire_equipped(
+    engine: &mut Engine<Vec<u8>>,
+    origin: [f32; 3],
+    rotation_xyzw: [f32; 4],
+    slot: u16,
+    now_ms: u64,
+    (gear, target): (u8, u32),
+) -> Vec<OutboundMessage> {
     let player = engine.active.as_ref().unwrap().reservation.player;
     let mut bits = replication::BitWriter::with_profile(engine.wire_profile);
-    bits.write(0x0210, 16).unwrap();
+    bits.write(
+        if engine.v212.is_some() {
+            0x0222
+        } else {
+            0x0210
+        },
+        16,
+    )
+    .unwrap();
     for value in origin.into_iter().chain(rotation_xyzw).chain([0.; 3]) {
         bits.write(value.to_bits(), 32).unwrap();
     }
     for (value, width) in [
-        (u32::from(infantry_rockets::GEAR_SLOT), 8),
+        (u32::from(gear), 8),
         (511, 10),
-        (u32::MAX, 32),
+        (target, 32),
         (0x0380_0000 | u32::from(player), 32),
         (u32::from(player), 16),
         (u32::from(slot), 16),
@@ -103,7 +129,14 @@ fn fire_from(
     ] {
         bits.write(value, width).unwrap();
     }
-    dispatch(engine, &bits.finish(), now_ms).unwrap()
+    let mut bytes = bits.finish();
+    if let Some(dialect) = engine.v212 {
+        let protocol_v212::live::Inbound::Forward(mapped) = dialect.inbound(&bytes).unwrap() else {
+            panic!("2.12 FireGrenade must reach the engine")
+        };
+        bytes = mapped;
+    }
+    dispatch(engine, &bytes, now_ms).unwrap()
 }
 
 fn records(engine: &Engine<Vec<u8>>, operation: &str) -> Vec<Value> {
@@ -552,4 +585,193 @@ fn a_rocket_damages_an_interdiction_apc_unless_a_wall_covers_it() {
         let after = apc(&engine, 1 - team).health_quarter_points;
         assert_eq!(after < before, !wall, "{before} -> {after}");
     }
+}
+
+fn depot_launchers(engine: &mut Engine<Vec<u8>>) {
+    let rifles = underbarrel_launchers::tests::synthetic_four_rifle_catalog();
+    let guided = guided_tests::synthetic_variants();
+    let actor = engine.active.as_mut().unwrap();
+    let f = usize::from(actor.reservation.character.faction);
+    let rifle = rifles.variants()[6 + f];
+    let kit = actor.spawned_loadout.as_mut().unwrap();
+    let slots = &mut kit.inventories[usize::from(kit.handle.inventory_index)].slots;
+    slots[0] = Some(rifle.host_item_id);
+    slots[17] = Some(rifle.attachment_item_id);
+    slots[3] = Some(guided[f].item_id);
+    slots[21] = Some(guided[f].stock_sight_item_id);
+    engine.underbarrel_launchers = Some(Arc::new(rifles));
+    engine.guided_launchers = Some(Arc::new(crate::guided_launchers::Catalog::synthetic_v212(
+        guided,
+    )));
+}
+
+#[test]
+fn v212_static_launcher_hits_credit_the_shooter_once() {
+    for gear in [17, 3] {
+        let mut engine = sabotage(0, None);
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        ));
+        depot_launchers(&mut engine);
+        place_victim(&mut engine, [100., 3., 109.], 4);
+        fire_equipped(
+            &mut engine,
+            LAUNCH,
+            [0., 0., 0., 1.],
+            0,
+            1000,
+            (gear, u32::MAX),
+        );
+        assert!(denials(&engine).is_empty(), "{:?}", denials(&engine));
+        fly(&mut engine, 1000);
+        let terminals = records(&engine, "infantry_rocket_terminal");
+        assert_eq!(terminals.len(), 1, "gear {gear}: {terminals:?}");
+        assert!(terminals[0]["damage_denial"].is_null(), "{terminals:?}");
+        assert_eq!(victim_health(&engine), 0, "{terminals:?}");
+        assert_eq!(
+            engine.active.as_ref().unwrap().reward_statistics.get(&10),
+            Some(&1)
+        );
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(|event| event.kind == progression::RewardKind::EnemyKilled)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn v212_interdiction_guided_launcher_keeps_steering_toward_the_apc() {
+    use crate::escalation_engine_tests::{
+        World,
+        interdiction_ground::{SIDES, started},
+    };
+    let files = World::new();
+    let mut engine = started(&files);
+    depot_launchers(&mut engine);
+    let team = usize::from(engine.active.as_ref().unwrap().team());
+    let (index, x) = SIDES[1 - team];
+    let target = 0x0180_0000 | u32::from(index);
+    engine.collision_world = Some(arena(engine.map_name(), None));
+    fire_equipped(
+        &mut engine,
+        [x + 2., 5., 28.],
+        [0., 1., 0., 0.],
+        1,
+        1000,
+        (3, target),
+    );
+    assert!(denials(&engine).is_empty(), "{:?}", denials(&engine));
+    engine
+        .tick_infantry_rockets(Duration::from_millis(1120), 1)
+        .unwrap();
+    let slot = engine.active.as_ref().unwrap().infantry_rocket_state.slots[1]
+        .as_ref()
+        .unwrap();
+    let FlightMotion::Guided(motion) = &slot.flight.motion else {
+        panic!()
+    };
+    assert!(!motion.lost());
+    assert!(motion.heading()[0] < 0.);
+}
+
+#[test]
+fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
+    let mut engine = sabotage(1, None);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default(),
+    ));
+    depot_launchers(&mut engine);
+    let (supply, request) = human_static_resupply::tests::sabotage_supply_at(LAUNCH);
+    engine.profile_static_resupply = Some(supply);
+    for (slot, gear) in [(0, 17), (1, 3)] {
+        for shot in 0..3 {
+            fire_equipped(
+                &mut engine,
+                LAUNCH,
+                [0., 0., 0., 1.],
+                slot,
+                1000 + slot as u64 * 3000 + shot * 1000,
+                (gear, u32::MAX),
+            );
+            let state = &mut engine.active.as_mut().unwrap().infantry_rocket_state;
+            // Retire this synthetic shot without advancing the world.
+            assert!(
+                state.slots[slot as usize].take().is_some(),
+                "gear {gear} shot {shot}: {:?}",
+                denials(&engine)
+            );
+        }
+    }
+    let actor = engine.active.as_mut().unwrap();
+    let mut kit = actor.equipped_loadout().unwrap();
+    kit.single = kit.current_inventory().cloned();
+    kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
+    actor.install_single_inventory(kit);
+    actor.tracking.server_position(
+        replication::CharacterPosition {
+            x: LAUNCH[0],
+            y: LAUNCH[1],
+            z: LAUNCH[2],
+        },
+        player_tracking::PositionOrigin::ServerSpawn,
+        6900,
+    );
+    for (slot, gear) in [(0, 17), (1, 3)] {
+        fire_equipped(
+            &mut engine,
+            LAUNCH,
+            [0., 0., 0., 1.],
+            slot,
+            7000,
+            (gear, u32::MAX),
+        );
+        assert!(
+            !engine
+                .active
+                .as_ref()
+                .unwrap()
+                .infantry_rocket_state
+                .occupies(slot as u8)
+        );
+    }
+    assert_eq!(denials(&engine), ["launcher_ammo_empty"; 2]);
+    engine.drain_shared(Vec::new(), 1).unwrap();
+    dispatch(&mut engine, &request(0), 7100).unwrap();
+    engine
+        .tick_human_static_resupply(Duration::from_millis(8100), 1)
+        .unwrap();
+    let state = &engine.active.as_ref().unwrap().infantry_rocket_state;
+    assert_eq!(state.guided_budget.unwrap().rounds.remaining(), 3);
+    assert_eq!(state.underbarrel_budgets[0].unwrap().rounds.remaining(), 3);
+}
+
+#[test]
+fn underbarrel_hits_a_back_facing_wall_at_the_leading_radius() {
+    // The wall triangles face +Z, and the centre stops short of the wall.
+    let world = arena("wall", Some(110.));
+    let sweep = CapsuleSweep {
+        start: [100., 5., 109.5],
+        end: [100., 5., 109.98],
+        radius: 0.05,
+        spine: [[0.; 3]; 2],
+        associated_character: None,
+        rotation: rigid_rotation([0., 0., 0., 1.]).unwrap(),
+    };
+    let mut budget = QUERY_BUDGET;
+    let hit = static_contact(&world, &[], sweep, true, &mut budget)
+        .unwrap()
+        .unwrap();
+    assert!((hit.center[2] - 109.95).abs() < 1e-8);
+    assert_eq!(hit.normal, Some([0., 0., -1.]));
+    assert!(
+        static_contact(&world, &[], sweep, false, &mut budget)
+            .unwrap()
+            .is_none()
+    );
 }

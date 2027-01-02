@@ -10,10 +10,13 @@ pub const ATTACHMENT_SLOT: usize = 17;
 /// rifles, `_v4`). The schema names the count; it never depends on the build.
 pub(crate) const MAX_VARIANTS_PER_FACTION: usize = 4;
 const FACTION_COUNT: usize = 3;
+/// A player can scavenge rifles from either other faction in one life.
+pub(crate) const MAX_VARIANTS: usize = FACTION_COUNT * MAX_VARIANTS_PER_FACTION;
 const APPLICATION: u32 = 20231;
 
 #[derive(Clone, Debug)]
 pub struct Catalog {
+    pub(crate) v212: bool,
     variants: Vec<Variant>,
     ammo: Ammo,
 }
@@ -202,6 +205,7 @@ impl Catalog {
             }
         }
         Ok(Self {
+            v212: native_elf == crate::retail_build::V212.engine,
             variants: doc.variants,
             ammo: doc.ammo,
         })
@@ -308,8 +312,13 @@ impl Variant {
         let Some(name) = raw["items"][attachment]["name"].as_str() else {
             return false;
         };
+        let Some(weapon) =
+            raw["definitions"]["attachments"][name]["parameters"]["weapon_name"].as_str()
+        else {
+            return false;
+        };
         self.matches_weapon(
-            &raw["definitions"]["weapons"][name]["parameters"],
+            &raw["definitions"]["weapons"][weapon]["parameters"],
             ammo_name,
         )
     }
@@ -468,6 +477,7 @@ pub(crate) mod tests {
     /// SYNTHETIC: four launcher rifles per faction, the 2.12 shape.
     pub(crate) fn synthetic_four_rifle_catalog() -> Catalog {
         let mut catalog = synthetic_upgraded_catalog();
+        catalog.v212 = true;
         let stock = catalog.variants[..FACTION_COUNT].to_vec();
         catalog.variants.extend(stock.iter().map(|variant| Variant {
             host_item_id: variant.host_item_id + 30,
@@ -480,6 +490,7 @@ pub(crate) mod tests {
 
     pub(crate) fn synthetic_catalog() -> Catalog {
         Catalog {
+            v212: false,
             variants: (0..FACTION_COUNT)
                 .map(|index| Variant {
                     faction: index as u8,
@@ -730,6 +741,21 @@ pub(crate) mod tests {
         // The same rules as a complete 2.12 identity set: the 2.12 engine and
         // game archive, 2.12 combat metadata, and the Armory as item bindings.
         use crate::retail_build::{V1, V212};
+        // Some Depot attachments name a shared weapon definition. There
+        // is no weapon under the attachment name in that case.
+        for pair in &variants[3..6] {
+            let launcher = format!("synthetic_launcher_{}", pair["host_item_id"]);
+            let weapon = format!("shared_{launcher}");
+            items["definitions"]["attachments"][&launcher]["parameters"]["weapon_name"] =
+                json!(weapon);
+            let mut row = items["definitions"]["weapons"]
+                .as_object_mut()
+                .unwrap()
+                .remove(&launcher)
+                .unwrap();
+            row["parameters"]["id"] = json!(weapon);
+            items["definitions"]["weapons"][weapon] = row;
+        }
         items["build"]["source_archive_sha256"] = json!(V212.game_archive);
         let item_bytes = serde_json::to_vec(&items).unwrap();
         let v212_source = format!("{:x}", Sha256::digest(&item_bytes));

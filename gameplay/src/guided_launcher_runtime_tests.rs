@@ -1,10 +1,10 @@
 //! Native-wire interoperability checks over the existing typed projectile world.
 use super::*;
 use crate::spawn_progression::dispatch;
-fn fixture() -> Engine<Vec<u8>> {
-    let mut engine = super::tests::fixture();
-    let variants = std::array::from_fn(|f| {
-        let base = engine.infantry_rockets.as_ref().unwrap().variants()[f];
+pub(crate) fn synthetic_variants() -> [crate::guided_launchers::Variant; 3] {
+    let stock = infantry_rockets::tests::synthetic_catalog();
+    std::array::from_fn(|f| {
+        let base = stock.variants()[f];
         crate::guided_launchers::Variant {
             faction: base.faction,
             item_id: base.item_id + 10,
@@ -36,7 +36,12 @@ fn fixture() -> Engine<Vec<u8>> {
                 dumb_max_range_m: 150.,
             },
         }
-    });
+    })
+}
+
+fn fixture() -> Engine<Vec<u8>> {
+    let mut engine = super::tests::fixture();
+    let variants = synthetic_variants();
     let actor = engine.active.as_mut().unwrap();
     let v = variants[usize::from(actor.reservation.character.faction)];
     let kit = actor.spawned_loadout.as_mut().unwrap();

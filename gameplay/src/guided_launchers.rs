@@ -313,6 +313,10 @@ impl Acquisition {
     }
 }
 impl Catalog {
+    pub(crate) fn is_v212(&self) -> bool {
+        self.acquisition == Acquisition::SupplyDepot
+    }
+
     #[cfg(test)]
     pub(crate) fn synthetic(variants: [Variant; 3]) -> Self {
         Self {

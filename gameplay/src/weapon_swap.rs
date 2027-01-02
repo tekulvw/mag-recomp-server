@@ -100,7 +100,8 @@ impl Active {
         }
         self.primary_equipped = kit.primary_equipped;
         self.spawned_loadout = Some(kit);
-        self.infantry_rocket_state.forget_underbarrel_rounds();
+        // Launcher rounds and refire stay keyed by attachment and life.
+        // Changing the inventory version must not reset either.
         self.weapon_scavenge.exchanged = true;
         self.ordered_health_pending = true;
     }

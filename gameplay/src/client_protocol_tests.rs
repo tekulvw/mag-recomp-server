@@ -1041,6 +1041,30 @@ fn interdiction_configuration_requires_opted_in_1793_and_never_legacy_protocol()
 }
 
 #[test]
+fn depot_launchers_require_protocol_1793() {
+    for guided in [false, true] {
+        let mut engine = v212_engine();
+        if guided {
+            engine.guided_launchers = Some(std::sync::Arc::new(
+                guided_launchers::Catalog::synthetic_v212(
+                    infantry_rocket_runtime::guided_tests::synthetic_variants(),
+                ),
+            ));
+        } else {
+            engine.underbarrel_launchers = Some(std::sync::Arc::new(
+                underbarrel_launchers::tests::synthetic_four_rifle_catalog(),
+            ));
+        }
+        assert_eq!(
+            configure(&mut engine, Some(1740)).error.as_deref(),
+            Some("v212_launchers_require_protocol_1793")
+        );
+        assert!(!engine.match_configured);
+        assert!(configure(&mut engine, Some(1793)).ok);
+    }
+}
+
+#[test]
 fn a_map_border_needs_a_1793_world_and_the_match_names_the_rule() {
     use crate::map_border::{Borders, tests::*};
     let border = || {
