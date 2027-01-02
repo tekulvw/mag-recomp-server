@@ -9,9 +9,9 @@ internal static class CareerStatisticsChecks
 {
     public static void Bridge()
     {
-        bool Parse(string kind, string sheet) {
+        bool Parse(string kind, string sheet, string more = "") {
             var line = System.Text.Encoding.ASCII.GetBytes($$"""
-            {"v":2,"request_id":"synthetic-request","ok":true,"error":null,"messages":[],"rewards":[
+            {"v":2,"request_id":"synthetic-request","ok":true,"error":null,"messages":[],{{more}}"rewards":[
              {"reward_id":"stat1","match_id":"synthetic-match-id","reservation_id":"synthetic-player-id","world_id":1,
               "player_id":1,"character_id":1,"account_id":"synthetic","kind":"{{kind}}","units":1,"statistics":{{sheet}}}
             ]}
@@ -21,7 +21,9 @@ internal static class CareerStatisticsChecks
         }
         const string good = """{"mode":1,"values":{"14":3,"137":2}}""";
         const string weapon = """{"mode":1,"values":{"14":3},"weapons":{"42":[3,9,5]}}""";
-        if (!Parse("career_statistics", weapon) || Parse("career_statistics", weapon.Replace("3,9,5","3,-1,5")) ||
+        if (!Parse("career_statistics", good, "\"more_statistics\":true,") ||
+            Parse("career_statistics", good, "\"more_statistics\":1,") ||
+            !Parse("career_statistics", weapon) || Parse("career_statistics", weapon.Replace("3,9,5","3,-1,5")) ||
             !Parse("career_statistics", good) || Parse("enemy_killed", good) ||
             Parse("career_statistics", good.Replace("137", "14")) || Parse("career_statistics", good.Replace("137", "138")) ||
             Parse("career_statistics", good.Replace(":3", ":-1"))) throw new Exception("career envelope");
@@ -64,8 +66,19 @@ internal static class CareerStatisticsChecks
                 "weapons":[{"item":5,"names":["One","Two","Three","Four"]}]}
                 """;
             var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            int running = 0;
+            byte[] Medals(StoredCharacter character)
+            {
+                try
+                {
+                    if (Interlocked.Increment(ref running) > 2) throw new Exception("Exceeded account limit");
+                    Thread.Sleep(20); // Keep reads overlapping across cookies for the same account.
+                    return new byte[] { checked((byte)character.Id) };
+                }
+                finally { Interlocked.Decrement(ref running); }
+            }
             using var endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, store, System.Text.Encoding.UTF8.GetBytes(labels),
-                verifier, logs.Enqueue, c => new byte[] { checked((byte)c.Id) });
+                verifier, logs.Enqueue, Medals);
             int port = endpoint.Start();
             using var stalled = new TcpClient();
             await stalled.ConnectAsync(IPAddress.Loopback, port);
@@ -139,12 +152,9 @@ internal static class CareerStatisticsChecks
             http.DefaultRequestHeaders.Add("Cookie", cookie);
             using (var retained = await http.GetAsync(own)) retained.EnsureSuccessStatusCode();
             http.DefaultRequestHeaders.Remove("Cookie");
-            try
-            {
-                if (await stalled.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(2)) != 0)
-                    throw new Exception("Expected incomplete body deadline");
-            }
-            catch (IOException) { }
+            using (var reader = new StreamReader(stalled.GetStream()))
+                if (!(await reader.ReadToEndAsync().WaitAsync(TimeSpan.FromSeconds(2))).StartsWith("HTTP/1.0 503 "))
+                    throw new Exception("Expected temporary refusal at incomplete body deadline");
             var waiting = Enumerable.Range(0, 16).Select(_ => new TcpClient()).ToList();
             try
             {
@@ -160,7 +170,13 @@ internal static class CareerStatisticsChecks
                 http.DefaultRequestHeaders.Remove("Cookie");
             }
             finally { foreach (var peer in waiting) peer.Dispose(); }
-            if (cookie == await SignIn()) throw new Exception("Reused session");
+            byte[] otherTicket = PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 100, now + 600, 100,
+                new byte[16], "local-test", "Other"));
+            using var other = await http.PostAsync(login, new ByteArrayContent(otherTicket));
+            string quiet = other.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+            string second = await SignIn();
+            await Load(http, cookie, second, quiet, own, award);
+            if (cookie == second) throw new Exception("Reused session");
             http.DefaultRequestHeaders.Add("Cookie", cookie + "1");
             await Unauthorized(own);
             http.DefaultRequestHeaders.Remove("Cookie");
@@ -177,6 +193,18 @@ internal static class CareerStatisticsChecks
             await Missing(award.Replace("ID=1", "ID=2"));
             foreach (var query in new[] { "?PlayerID=2&gameMode=0", "?PlayerID=1&gameMode=8", "?PlayerID=1&gameMode=-1",
                 "?PlayerID=1&gameMode=0&PlayerID=1", "?PlayerID=1&gameMode=0&unknown=1", "?PlayerID=00000000001&gameMode=0" }) await Missing(stats + query);
+            if (logs.Count(line => line.Contains("reply gameMode=0 ")) > 2)
+                throw new Exception("Success logging not limited");
+            byte[] original = File.ReadAllBytes(path);
+            File.Delete(path);
+            using (var missing = await http.GetAsync(own)) Unavailable(missing);
+            File.WriteAllText(path, "{");
+            for (int i = 0; i < 4; i++)
+                using (var broken = await http.GetAsync(own)) Unavailable(broken);
+            if (logs.Count(line => line.Contains("read unavailable error=")) != 1)
+                throw new Exception("Missing or unbounded read diagnostics");
+            File.WriteAllBytes(path, original);
+            using (var restored = await http.GetAsync(own)) restored.EnsureSuccessStatusCode();
             using var logout = await http.GetAsync("account/Account_Logout.do");
             logout.EnsureSuccessStatusCode();
             await Unauthorized(own);
@@ -184,6 +212,74 @@ internal static class CareerStatisticsChecks
                 throw new Exception("Sensitive data in log");
         }
         finally { File.Delete(path); }
+    }
+
+    static void Unavailable(HttpResponseMessage reply)
+    {
+        if (reply.StatusCode != HttpStatusCode.ServiceUnavailable || reply.Headers.ConnectionClose != true ||
+            reply.Content.Headers.ContentLength is not (>= 0 and <= 128))
+            throw new Exception($"Expected bounded temporary refusal, got {reply.StatusCode}");
+    }
+
+    static async Task Load(HttpClient http, string busy, string second, string quiet, string own, string award)
+    {
+        async Task<bool> Get(string url, string cookie)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            request.Headers.Add("Cookie", cookie);
+            using var response = await http.SendAsync(request);
+            if (response.StatusCode == HttpStatusCode.OK) return true;
+            Unavailable(response);
+            return false;
+        }
+        var pages = Enumerable.Range(0, 8).Select(i => own[..^1] + i).Append(award);
+        if (!(await Task.WhenAll(pages.Select(url => Get(url, busy)))).All(ok => ok))
+            throw new Exception("Full statistics and medals page refused");
+        if (!(await Task.WhenAll(Enumerable.Range(0, 9).Select(i => Get(award, i % 2 == 0 ? busy : second)))).All(ok => ok))
+            throw new Exception("Two cookies bypassed the limit or a queued request failed");
+        foreach (var (parallel, burst) in new[] { (16, 32), (16, 64), (32, 32), (32, 64) })
+        {
+            using var limit = new SemaphoreSlim(parallel);
+            var requests = Enumerable.Range(0, burst).Select(async _ =>
+            {
+                await limit.WaitAsync();
+                try { return await Get(own, busy); }
+                finally { limit.Release(); }
+            }).ToArray();
+            for (int i = 0; i < 30; i++)
+                if (!await Get(own.Replace("ID=1", "ID=2"), quiet))
+                    throw new Exception($"Quiet account refused at {parallel}/{burst}");
+            if (!(await Task.WhenAll(requests)).Any(ok => ok)) throw new Exception("Busy account starved");
+        }
+    }
+
+    public static void Logins() => LoginBurst().GetAwaiter().GetResult();
+
+    static async Task LoginBurst()
+    {
+        using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var verifier = new MagPortalTicketVerifier(new Dictionary<byte, byte[]> { [2] = signer.ExportSubjectPublicKeyInfo() }, "local-test");
+        using var endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, null, "{}"u8.ToArray(), verifier, _ => { });
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false, UseCookies = false }) {
+            BaseAddress = new Uri($"http://127.0.0.1:{endpoint.Start()}/"), Timeout = TimeSpan.FromSeconds(3)
+        };
+        var tickets = Enumerable.Range(100, 32).Select(i => PortalTicketChecks.Sign(signer,
+            PortalTicketChecks.Unsigned(2, now - 10, now + 600, (uint)i, new byte[16], "local-test", $"Player{i}"))).ToArray();
+        var noise = Enumerable.Range(0, 16).Select(_ => http.GetAsync("missing")).ToArray();
+        var results = await Task.WhenAll(tickets.Select(async ticket =>
+        {
+            using var response = await http.PostAsync("account/SP_Login_Submit_MAG.do", new ByteArrayContent(ticket));
+            if (response.StatusCode == HttpStatusCode.OK) return true;
+            Unavailable(response);
+            return false;
+        }));
+        foreach (var response in await Task.WhenAll(noise))
+            using (response)
+                if (response.StatusCode != HttpStatusCode.NotFound) Unavailable(response);
+        int successes = results.Count(ok => ok);
+        Console.WriteLine($"Career sign-in burst: {successes}/32 succeeded");
+        if (successes <= 16) throw new Exception("Too few successful logins");
     }
 
     public static async Task StalledRead(LocalCharacterStore store, Action release)
@@ -194,24 +290,31 @@ internal static class CareerStatisticsChecks
             new byte[16], "local-test", "Alpha"));
         var verifier = new MagPortalTicketVerifier(new Dictionary<byte, byte[]> { [2] = signer.ExportSubjectPublicKeyInfo() }, "local-test");
         using var endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, store,
-            """{"characters":{"14":"A"}}"""u8.ToArray(), verifier, _ => { }, c => new[] { (byte)c.CareerStatistics[14] });
+            """{"characters":{"14":"A"},"weapons":[]}"""u8.ToArray(), verifier, _ => { }, c => new[] { (byte)c.CareerStatistics[14] });
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false, UseCookies = false }) {
             BaseAddress = new Uri($"http://127.0.0.1:{endpoint.Start()}/"), Timeout = TimeSpan.FromSeconds(2)
         };
         const string stats = "stats/Stats_CareerStatsByID.do?PlayerID=1&gameMode=0";
         const string login = "account/SP_Login_Submit_MAG.do";
         using var signed = await http.PostAsync(login, new ByteArrayContent(ticket));
-        http.DefaultRequestHeaders.Add("Cookie", signed.Headers.GetValues("Set-Cookie").Single().Split(';')[0]);
+        string Cookie(HttpResponseMessage r) => r.Headers.GetValues("Set-Cookie").Single().Split(';')[0];
+        http.DefaultRequestHeaders.Add("Cookie", Cookie(signed));
         var blocked = Enumerable.Range(0, 18).Select(_ => http.GetAsync(stats)).ToArray();
         using var retry = await http.PostAsync(login, new ByteArrayContent(ticket));
         retry.EnsureSuccessStatusCode();
         foreach (var reply in await Task.WhenAll(blocked))
             using (reply)
-                if (reply.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Expected client retry on stalled read");
+                Unavailable(reply);
         release();
         if (XElement.Parse(await http.GetStringAsync(stats)).Value != "3") throw new Exception("Career read did not recover");
-        var awards = await http.GetByteArrayAsync("stats/Stats_BinaryStatsDownload_Submit.do?accountID=1&gameMode=0&blobType=1");
-        if (!awards.SequenceEqual(new byte[] { 3 })) throw new Exception("Awards read did not recover");
+        const string award = "stats/Stats_BinaryStatsDownload_Submit.do?accountID=1&gameMode=0&blobType=1";
+        if (!(await http.GetByteArrayAsync(award)).SequenceEqual(new byte[] { 3 }))
+            throw new Exception("Awards read did not recover");
+        http.DefaultRequestHeaders.Remove("Cookie");
+        byte[] otherTicket = PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 10, now + 600, 100,
+            new byte[16], "local-test", "Bravo"));
+        using var other = await http.PostAsync(login, new ByteArrayContent(otherTicket));
+        await Load(http, Cookie(signed), Cookie(retry), Cookie(other), stats, award);
     }
 
     public static void JsonBound()
@@ -329,12 +432,27 @@ internal static partial class LeadershipProgressionChecks
                             (stored.Experience ?? 0) == 0, "Lost or repeated late receipt");
                         Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "test-reward",
                             "No career acknowledgement");
-                        File.Delete(Path.Combine(directory, $"stats-{protocol}-{supports}.json"));
+                        string path = Path.Combine(directory, $"stats-{protocol}-{supports}.json");
+                        byte[] saved = File.ReadAllBytes(path);
+                        File.Delete(path);
                         reward["reward_id"] = "orphan-sheet";
                         Check(Parse(response, out var orphan), "Synthetic orphan receipt");
                         await InvokeHost(host, "SettleRewardsAsync", orphan).WaitAsync(AdmissionTimeout);
                         await ((Task)typeof(LocalDmeHost).GetField("_careerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
+                        Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "test-reward",
+                            "Missing JSON store retired a pending sheet");
+                        File.WriteAllBytes(path, saved);
+                        await InvokeHost(host, "SettleRewardsAsync", orphan).WaitAsync(AdmissionTimeout);
+                        await ((Task)typeof(LocalDmeHost).GetField("_careerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
                         Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "orphan-sheet",
+                            "Restored store did not acknowledge the retry");
+                        File.Delete(path);
+                        Create(store, "bravo", "Bravo");
+                        reward["reward_id"] = "lost-owner";
+                        Check(Parse(response, out var lost), "Synthetic lost owner receipt");
+                        await InvokeHost(host, "SettleRewardsAsync", lost).WaitAsync(AdmissionTimeout);
+                        await ((Task)typeof(LocalDmeHost).GetField("_careerWorker", HostInternals)!.GetValue(host)!).WaitAsync(AdmissionTimeout);
+                        Check(bridge.Latest("progression_committed")["reward_id"]!.GetValue<string>() == "lost-owner",
                             "Permanent ownership refusal kept the sheet pending");
                     }
                     else Check(stored.CareerStatistics == null && !bridge.Requests.Any(r =>

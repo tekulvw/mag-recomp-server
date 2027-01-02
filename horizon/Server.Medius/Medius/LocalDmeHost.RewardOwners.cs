@@ -25,7 +25,7 @@ namespace Server.Medius
 
         /// <summary>Only a worker whose rewards stay unsettled can fill this: entries leave it within minutes otherwise.</summary>
         const int MaximumRewardOwners = 4096;
-        /// <summary>The worker lists at most this many rewards in one reply. A shorter list is all of them, a full one may not be.
+        /// <summary>The worker lists at most this many rewards in one reply. A short poll is complete unless the statistics byte limit cut it short.
         /// Must equal MAX_REWARD_BATCH in gameplay/src/progression.rs.</summary>
         const int RewardsPerReply = 32;
 
@@ -71,7 +71,7 @@ namespace Server.Medius
                 // Settle what it lists through the usual paths rather than here.
                 if (reply.LoadoutSelections.Count > 0) _selectionRetry = true;
                 if (reply.Rewards.Count > 0) _rewardRetry = true;
-                if (reply.Rewards.Count >= RewardsPerReply) return;
+                if (reply.MoreStatistics || reply.Rewards.Count >= RewardsPerReply) return;
                 var waiting = reply.Rewards.Select(reward => reward.ReservationId).ToHashSet(StringComparer.Ordinal);
                 foreach (var owner in due.Where(owner => !waiting.Contains(owner.Id))) _rewardOwners.Remove(owner.Id);
             }

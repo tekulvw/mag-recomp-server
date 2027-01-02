@@ -81,6 +81,7 @@ namespace Server.Medius {
   public bool RequestNotSent {get; internal set;}
   public IReadOnlyList<GameplayBridgeMessage> Messages {get;}
   public IReadOnlyList<GameplayReward> Rewards {get;}
+  public bool MoreStatistics {get; internal set;}
   public GameplayMatchTerminal MatchTerminal {get;}
   public IReadOnlyList<GameplayLoadoutSelection> LoadoutSelections {get;}
   public IReadOnlyList<string> Capabilities {get;}
@@ -175,6 +176,7 @@ namespace Server.Medius {
    try {
     using var document=JsonDocument.Parse(line);var root=document.RootElement;
     bool hasRewards=root.TryGetProperty("rewards",out var rewards);
+    bool moreStatistics=root.TryGetProperty("more_statistics",out var more);
     bool hasTerminal=root.TryGetProperty("match_terminal",out var terminal);
     bool hasSelections=root.TryGetProperty("loadout_selections",out var selections);
     bool hasCapabilities=root.TryGetProperty("capabilities",out var capabilities);
@@ -187,6 +189,7 @@ namespace Server.Medius {
     bool hasDraining=root.TryGetProperty("worker_draining",out var draining);
     bool hasAdminKill=root.TryGetProperty("admin_kill",out var adminKill);
     var fields=new List<string>{"v","request_id","ok","error","messages"};if(hasParty)fields.Add("party_reservation");if(hasProfiles)fields.Add("match_profiles");if(hasSelectedMatch)fields.Add("selected_match");if(hasSelections)fields.Add("loadout_selections");if(hasCapabilities)fields.Add("capabilities");if(hasRewards)fields.Add("rewards");if(hasTerminal)fields.Add("match_terminal");if(hasWorkerIdentity)fields.Add("worker_identity");if(hasWorldStream)fields.Add("world_stream");if(hasVoiceGroups)fields.Add("voice_groups");if(hasDraining)fields.Add("worker_draining");if(hasAdminKill)fields.Add("admin_kill");
+    if(moreStatistics)fields.Add("more_statistics");
     if(!ExactFields(root,fields.ToArray())||!root.GetProperty("v").TryGetInt32(out var version)||version!=2||
      root.GetProperty("request_id").ValueKind!=JsonValueKind.String||root.GetProperty("request_id").GetString()!=requestId)return false;
     GameplayWorkerIdentity parsedIdentity=null;
@@ -257,6 +260,7 @@ namespace Server.Medius {
       parsedRewards.Add(new GameplayReward(id,reservation,match,world,player,account,character,kind,units,leadership,hasFrago?true:null){Statistics=sheet});
      }
     }
+    if(moreStatistics&&(more.ValueKind!=JsonValueKind.True||!parsedRewards.Any(r=>r.Statistics!=null)))return false;
     var parsedCapabilities=new List<string>();var capabilityNames=new HashSet<string>(StringComparer.Ordinal);
     if(hasCapabilities) {
      if(capabilities.ValueKind!=JsonValueKind.Array||capabilities.GetArrayLength()>32)return false;
@@ -344,7 +348,7 @@ namespace Server.Medius {
     if(hasDraining&&(!success||draining.ValueKind!=JsonValueKind.True))return false;
     GameplayAdminKillOutcome parsedAdminKill=null;
     if(hasAdminKill&&(!success||!eventReply||!TryParseAdminKill(adminKill,out parsedAdminKill)))return false;
-    response=new GameplayBridgeResponse(success,error.ValueKind==JsonValueKind.String?error.GetString():null,parsed.AsReadOnly(),rewards:parsedRewards.AsReadOnly(),matchTerminal:parsedTerminal,loadoutSelections:parsedSelections.AsReadOnly(),capabilities:parsedCapabilities.AsReadOnly(),matchProfiles:parsedProfiles,selectedMatch:parsedMatch,workerIdentity:parsedIdentity,partyReservation:parsedParty){WorldStream=parsedPosition,VoiceGroups=parsedVoiceGroups,WorkerDraining=hasDraining,AdminKill=parsedAdminKill};return true;
+    response=new GameplayBridgeResponse(success,error.ValueKind==JsonValueKind.String?error.GetString():null,parsed.AsReadOnly(),rewards:parsedRewards.AsReadOnly(),matchTerminal:parsedTerminal,loadoutSelections:parsedSelections.AsReadOnly(),capabilities:parsedCapabilities.AsReadOnly(),matchProfiles:parsedProfiles,selectedMatch:parsedMatch,workerIdentity:parsedIdentity,partyReservation:parsedParty){MoreStatistics=moreStatistics,WorldStream=parsedPosition,VoiceGroups=parsedVoiceGroups,WorkerDraining=hasDraining,AdminKill=parsedAdminKill};return true;
    }catch(Exception e)when(e is JsonException||e is InvalidOperationException||e is FormatException||e is ArgumentException||e is KeyNotFoundException){return false;}
   }
  }

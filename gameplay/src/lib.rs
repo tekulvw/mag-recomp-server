@@ -774,6 +774,9 @@ pub struct Response {
     pub messages: Vec<OutboundMessage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rewards: Vec<progression::RewardEvent>,
+    /// A negotiated poll hit the byte limit before listing all owners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_statistics: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
@@ -815,6 +818,7 @@ impl Response {
             error: None,
             messages: Vec::new(),
             rewards: Vec::new(),
+            more_statistics: None,
             loadout_selections: Vec::new(),
             capabilities: Vec::new(),
             match_terminal: None,
@@ -1575,6 +1579,7 @@ pub struct Engine<W: Write> {
     /// Served bridge workers refuse admission until `configure_match` has been
     /// accepted. In-process harnesses keep the singleton default.
     require_match_configuration: bool,
+    career_statistics_enabled: bool,
     /// The operator's `MAG_GAMEPLAY_PROTOCOL_1793=1` opt-in and its explicit
     /// assumptions. Without it a 1793 `configure_match` stays refused.
     v212_enabled: Option<(protocol_v212::OptIn, protocol_v212::live::LiveConfig)>,
@@ -2938,30 +2943,33 @@ impl<W: Write> Engine<W> {
         }
         match result {
             Ok(_) if refresh => Response::success(request_id),
-            Ok(messages) => Response {
-                messages,
-                rewards: if hello || configuring {
-                    self.poll_rewards(wants_sheets)
+            Ok(messages) => {
+                let mut response = Response {
+                    messages,
+                    loadout_selections: self.pending_loadout_selections(),
+                    selected_match: if selection {
+                        self.selected_match.clone()
+                    } else {
+                        None
+                    },
+                    match_terminal: if terminal_allowed {
+                        terminal_context.unwrap_or_else(|| self.match_terminal.clone())
+                    } else {
+                        None
+                    },
+                    ..if hello {
+                        self.discovery_response(request_id)
+                    } else {
+                        Response::success(request_id)
+                    }
+                };
+                if hello || configuring {
+                    self.poll_rewards(&mut response, wants_sheets);
                 } else {
-                    self.offered_rewards(now)
-                },
-                loadout_selections: self.pending_loadout_selections(),
-                selected_match: if selection {
-                    self.selected_match.clone()
-                } else {
-                    None
-                },
-                match_terminal: if terminal_allowed {
-                    terminal_context.unwrap_or_else(|| self.match_terminal.clone())
-                } else {
-                    None
-                },
-                ..if hello {
-                    self.discovery_response(request_id)
-                } else {
-                    Response::success(request_id)
+                    response.rewards = self.offered_rewards(now);
                 }
-            },
+                response
+            }
             Err(code) => Response::error(request_id, code),
         }
     }
@@ -3092,7 +3100,7 @@ impl<W: Write> Engine<W> {
         ];
         // The lobby learns the worker's capabilities before configure_match
         // selects its first protocol. Admission still requires 1793.
-        if self.v212.is_some() || (!self.match_configured && self.v212_enabled.is_some()) {
+        if self.career_available() {
             capabilities.push("career_statistics_v1".into());
         }
         if self.per_recipient_reply_budget {
@@ -3147,7 +3155,7 @@ impl<W: Write> Engine<W> {
             .capabilities
             .push(worker_identity::CAPABILITY.into());
         if fenced {
-            response.rewards = self.poll_rewards(career_statistics);
+            self.poll_rewards(&mut response, career_statistics);
             response.loadout_selections = self.pending_loadout_selections();
         }
         response

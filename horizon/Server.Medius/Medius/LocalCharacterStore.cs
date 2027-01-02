@@ -418,7 +418,7 @@ namespace Server.Medius
         public StoredCharacter ReadCharacter(string account, uint characterId) => MagDevelopmentAccountPolicy.ValidAccount(account)
             ? _backend.ReadForAccount(account, includeDeleted: true).SingleOrDefault(c => c.Id == characterId) : null;
         private static Document EmptyDocument() => new Document { SchemaVersion = 2, Account = "player", DisplayName = "Player", Characters = new List<StoredCharacter>() };
-        private Document ReadDocument()
+        private Document ReadDocument(bool requireExisting = false)
         {
             string path = ValidPath();
             byte[] bytes;
@@ -429,8 +429,8 @@ namespace Server.Medius
                 using var memory = new MemoryStream(); stream.CopyTo(memory); bytes = memory.ToArray();
                 if (bytes.Length > MaximumStoreBytes) throw new InvalidDataException("Character store exceeds local bound.");
             }
-            catch (FileNotFoundException) { return EmptyDocument(); }
-            catch (DirectoryNotFoundException) { return EmptyDocument(); }
+            catch (FileNotFoundException) when (!requireExisting) { return EmptyDocument(); }
+            catch (DirectoryNotFoundException) when (!requireExisting) { return EmptyDocument(); }
             Document document;
             try { document = JsonSerializer.Deserialize<Document>(bytes, JsonOptions); }
             catch (JsonException e) { throw new InvalidDataException("Invalid character-store JSON.", e); }

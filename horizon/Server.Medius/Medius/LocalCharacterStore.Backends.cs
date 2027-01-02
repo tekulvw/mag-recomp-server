@@ -98,13 +98,13 @@ namespace Server.Medius
             private readonly LocalCharacterStore _store;
             private readonly string _path;
             private readonly FileStream _lease;
-            public JsonSession(LocalCharacterStore store, bool createDirectory)
+            public JsonSession(LocalCharacterStore store, bool createDirectory, bool requireExisting = false)
             {
                 _store = store;
                 _path = store.ValidPath();
                 if (createDirectory) Directory.CreateDirectory(Path.GetDirectoryName(_path));
                 _lease = AcquireLock(_path + ".lock");
-                try { Document = store.ReadDocument(); }
+                try { Document = store.ReadDocument(requireExisting); }
                 catch { _lease.Dispose(); throw; }
             }
             public override int? CharacterLimit => 128;

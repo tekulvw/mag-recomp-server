@@ -2483,6 +2483,10 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 );
             }
         }
+        let career = std::env::var_os("MAG_CAREER_STATISTICS_212");
+        engine
+            .configure_career_statistics(career.as_deref().map(|v| v.to_str().unwrap_or("")))
+            .map_err(io::Error::other)?;
         if let Some(seconds) = headless_sim_seconds {
             // LOCAL DIAGNOSTIC: a virtual-time match with never-spawning observers.
             let options =

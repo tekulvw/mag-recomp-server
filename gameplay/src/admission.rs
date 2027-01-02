@@ -148,7 +148,8 @@ impl<W: Write> Engine<W> {
         character: &Character,
     ) -> Result<skill_catalog::OwnedModifiers, &'static str> {
         if character.career_statistics == Some(true)
-            && (self.v212.is_none()
+            && (!self.career_statistics_enabled
+                || self.v212.is_none()
                 || !matches!(
                     protocol_v212::live::game_type_to_v212(self.match_profile().game_type),
                     Some(0..=4)

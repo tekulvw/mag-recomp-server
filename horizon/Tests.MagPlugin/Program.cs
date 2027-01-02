@@ -28,6 +28,7 @@ void Test(string name, Action action)
     passed++;
 }
 
+Test("2.12 career statistics login burst", CareerStatisticsChecks.Logins);
 Test("2.12 career statistics download over loopback", CareerStatisticsChecks.Download);
 Test("2.12 career statistics host settlement after release", LeadershipProgressionChecks.CareerAfterRelease);
 Test("2.12 career statistics strict reward envelopes", CareerStatisticsChecks.Bridge);

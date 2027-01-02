@@ -83,7 +83,8 @@ namespace Server.Medius
             await _fileReads.WaitAsync(cancel);
             try
             {
-                return await Task.Factory.StartNew(() => ReadCharacter(account, id), cancel,
+                return await Task.Factory.StartNew(() => ReadDocument(requireExisting: true).Characters
+                    .SingleOrDefault(c => c.Account == account && c.Id == id), cancel,
                     TaskCreationOptions.LongRunning, TaskScheduler.Default);
             }
             finally { _fileReads.Release(); }
@@ -135,7 +136,9 @@ namespace Server.Medius
             if (_backend is PostgresBackend pg)
                 return Retrying(() => ApplyPostgresStatistics(pg, account, characterId, matchKey, sheet));
 
-            using var session = _backend.Open(new StoreScope(account, characterId));
+            // Require a real document under the same lease as the merge.
+            // A missing file cannot establish a permanent ownership refusal.
+            using var session = new JsonSession(this, createDirectory: false, requireExisting: true);
             var document = session.Document;
             var character = document.Characters.SingleOrDefault(c => c.Account == account && c.Id == characterId);
             if (character == null) return StatisticsError("character-not-owned");

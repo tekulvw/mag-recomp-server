@@ -132,6 +132,8 @@ namespace Server.Medius
         {
             var live = store.ReadForAccount(account);
             var character = slot is int wanted ? live.SingleOrDefault(c => c.Slot == wanted) : live.FirstOrDefault();
+            // Only the explicit character detail view needs career totals.
+            if (character != null) store.LoadCareerForDisplay(character);
             return character == null ? null : Describe(store, character, MagActiveAccounts.Read(markerDirectory, now));
         }
 

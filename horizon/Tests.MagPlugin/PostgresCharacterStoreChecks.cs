@@ -262,7 +262,7 @@ internal static partial class LeadershipProgressionChecks
         Sql(connection, "UPDATE mag.match_progress SET last_reward_at='2020-01-01'");
         database.PruneLedger(TimeSpan.FromDays(7));
         Check(Open().ApplyStatistics("alpha", 1, "round-a", sheet).Reason == "statistics-match-pruned" &&
-            Open().ReadCharacter("alpha", 1).CareerStatistics[14] == 8, "pruned match counted again");
+            MagAdminOperations.Show(Open(), "alpha", directory, DateTime.UtcNow).CareerStatistics[14] == 8, "pruned match counted again");
     }));
 
     public static void CareerReadTimeout() => WithPostgres("career read timeout", (database, connection) =>
@@ -270,6 +270,7 @@ internal static partial class LeadershipProgressionChecks
         var store = LocalCharacterStore.ForPostgres(database);
         store.CareerStatisticsEnabled = true;
         Create(store, "alpha", "Alpha");
+        Create(store, "bravo", "Bravo");
         store.ApplyStatistics("alpha", 1, "first-round", new(0, new() { [14] = 3 }));
         using var blocker = new NpgsqlConnection(connection);
         blocker.Open();
@@ -284,6 +285,23 @@ internal static partial class LeadershipProgressionChecks
         var disabled = LocalCharacterStore.ForPostgres(database);
         Create(disabled, "alpha", "Alpha");
         Create(disabled, "bravo", "Bravo");
+        disabled.ProgressionCatalog = Load(directory, Catalog());
+        // Race independent field updates against the same character. Each save
+        // writes the entire row, so a stale read loses the other update.
+        using var start = new Barrier(2);
+        var first = Task.Run(() => {
+            start.SignalAndWait();
+            return disabled.SaveNominationsForAccount("alpha", 1, 2);
+        });
+        var second = Task.Run(() => {
+            start.SignalAndWait();
+            return disabled.ApplyRewardForAccount("alpha", 1, "parallel", "same-match", "enemy_killed", 1);
+        });
+        Task.WaitAll(first, second);
+        var after = disabled.ReadCharacter("alpha", 1);
+        Check(first.Result.Result == MagNetResult.Success && second.Result.Result == MagNetResult.Success &&
+            after.Leadership.Nominations == 2 && after.Experience == second.Result.Experience && after.Experience > 0,
+            "disabled parallel saves lost a character update");
         using var blocker = new NpgsqlConnection(connection);
         blocker.Open();
         using var tx = blocker.BeginTransaction();
@@ -306,16 +324,19 @@ internal static partial class LeadershipProgressionChecks
             catch (CharacterStoreUnavailableException) { }
             Check(store.ApplyRewardForAccount("bravo", 2, "unrelated", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
                 "statistics timeout tripped XP breaker");
-            try
-            {
-                store.ReadCharacter("alpha", 1);
-                throw new Exception("expected totals read timeout");
-            }
-            catch (CharacterStoreUnavailableException) { }
+            Check(store.ReadForAccount("alpha").Single().Id == 1 && store.ReadCharacter("alpha", 1) != null &&
+                store.SaveNominationsForAccount("alpha", 1, 2).Result == MagNetResult.Success,
+                "locked totals blocked sign-in or nominations");
             Check(store.ApplyRewardForAccount("bravo", 2, "next-reward", "other-match", "enemy_killed", 1).Result == MagNetResult.Success,
                 "totals timeout tripped XP breaker");
         }
         finally { tx.Rollback(); }
+        disabled.CareerStatisticsEnabled = true;
+        Sql(connection, """INSERT INTO mag.career_totals(character_id, totals) VALUES (1, '{"modes":null}')""");
+        Check(disabled.ReadForAccount("alpha").Single().Id == 1 &&
+            disabled.SaveNominationsForAccount("alpha", 1, 1).Result == MagNetResult.Success &&
+            disabled.ApplyRewardForAccount("alpha", 1, "after-damage", "same-match", "enemy_killed", 1).Result == MagNetResult.Success,
+            "damaged totals blocked character operations");
     }));
 
     public static void PostgresMigrations() => WithPostgres("postgres migrations", (database, connection) =>

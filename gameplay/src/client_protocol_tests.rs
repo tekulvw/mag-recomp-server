@@ -183,14 +183,40 @@ fn career_discovery_precedes_protocol_selection() {
     };
     assert!(!advertised(&engine()));
     let mut enabled = v212_engine();
+    assert!(!advertised(&enabled));
+    assert!(configure(&mut enabled, Some(1793)).ok);
+    assert!(!advertised(&enabled));
+    reserve(&mut enabled, 0);
+    let mut character = enabled
+        .active
+        .as_ref()
+        .unwrap()
+        .reservation
+        .character
+        .clone();
+    character.account_id = Some("synthetic".into());
+    character.progression = Some(Default::default());
+    character.career_statistics = Some(true);
+    assert!(enabled.validate_admission_character(&character).is_err());
+    assert!(engine().configure_career_statistics(Some("1")).is_err());
+    let mut enabled = v212_engine();
+    assert!(enabled.configure_career_statistics(Some("yes")).is_err());
+    enabled.configure_career_statistics(Some("0")).unwrap();
+    assert!(!advertised(&enabled));
+    enabled.configure_career_statistics(Some("1")).unwrap();
     assert!(advertised(&enabled));
+    assert!(configure(&mut enabled, Some(1793)).ok);
+    assert!(advertised(&enabled));
+    assert!(enabled.validate_admission_character(&character).is_ok());
     assert!(configure(&mut enabled, Some(1740)).ok);
     assert!(!advertised(&enabled));
+    assert!(enabled.validate_admission_character(&character).is_err());
 }
 
 #[test]
 fn career_single_worker_reconfiguration_before_rebind_keeps_the_legacy_schema() {
     let mut engine = v212_engine();
+    engine.configure_career_statistics(Some("1")).unwrap();
     assert!(configure(&mut engine, Some(1793)).ok);
     reserve(&mut engine, 0);
     let actor = engine.active.as_mut().unwrap();

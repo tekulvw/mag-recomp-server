@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io::Write, time::Duration};
 /// Acknowledgements kept so that a repeated one is answered instead of refused.
 const RETAINED_ACKNOWLEDGEMENTS: usize = 256;
-/// Horizon takes a shorter list as every reward still pending, and may then
+/// Horizon treats a short poll without more_statistics as complete and may
 /// forget players who left. Change `RewardsPerReply` in its
 /// LocalDmeHost.RewardOwners.cs together with this.
 pub const MAX_REWARD_BATCH: usize = 32;
@@ -581,13 +581,21 @@ impl<W: Write> Engine<W> {
 
     // Discovery also serves old lobbies with strict reward parsers. Only a
     // negotiated receipt poll may see sheets or advance the retry cursor.
-    pub(crate) fn poll_rewards(&mut self, wants_sheets: bool) -> Vec<RewardEvent> {
-        let batch = self.reward_batch(wants_sheets && self.v212.is_some());
+    pub(crate) fn poll_rewards(&mut self, response: &mut crate::Response, wants_sheets: bool) {
+        let include = wants_sheets && self.v212.is_some();
+        let batch = self.reward_batch(include);
+        if include
+            && batch.len() < MAX_REWARD_BATCH
+            && batch.iter().filter(|r| r.statistics.is_some()).count()
+                < self.reward_backlog.sheets.len()
+        {
+            response.more_statistics = Some(true);
+        }
         if let Some(last) = batch.last().filter(|r| r.statistics.is_some()) {
             self.reward_backlog.last_sheet_polled =
                 Some((last.match_id.clone(), last.character_id));
         }
-        batch
+        response.rewards = batch;
     }
 
     #[cfg(test)]
@@ -616,7 +624,7 @@ impl<W: Write> Engine<W> {
             .collect();
         if include_sheets && batch.len() < MAX_REWARD_BATCH {
             // Start strictly after the last offered key even if it was just
-            // retired. Wrap once so a short reply still proves completeness.
+            // retired. Wrap once without repeating a sheet.
             let sheets = &self.reward_backlog.sheets;
             let start = self
                 .reward_backlog
@@ -625,11 +633,23 @@ impl<W: Write> Engine<W> {
                 .map_or(Unbounded, Excluded);
             let ordered = sheets.range((start, Unbounded)).chain(sheets.iter());
             let room = MAX_REWARD_BATCH - batch.len();
-            batch.extend(
-                ordered
-                    .take(room.min(sheets.len()))
-                    .map(|(_, sheet)| sheet.clone()),
-            );
+            // Leave the legacy envelope to game messages, XP and selections
+            // first. Charge the full encoded reward, its comma and the array
+            // field. Stop at the first deferred sheet so polls resume there.
+            let mut remaining = 32 * 1024 - br#","rewards":[]"#.len();
+            for (_, sheet) in ordered.take(room.min(sheets.len())) {
+                if !self.per_recipient_reply_budget {
+                    let bytes = serde_json::to_vec(sheet)
+                        .expect("serializable reward")
+                        .len()
+                        + 1;
+                    let Some(left) = remaining.checked_sub(bytes) else {
+                        break;
+                    };
+                    remaining = left;
+                }
+                batch.push(sheet.clone());
+            }
         }
         batch
     }

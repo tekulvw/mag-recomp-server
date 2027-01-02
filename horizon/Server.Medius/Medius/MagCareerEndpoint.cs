@@ -25,13 +25,24 @@ namespace Server.Medius
         sealed record Session(string Account, long Expires);
         sealed record Request(string Method, string Target, string Cookie, byte[] Body);
         sealed record Reply(byte[] Body, string Cookie = null, bool Binary = false);
+        static readonly Reply Unavailable = new(Array.Empty<byte>());
         static readonly Reply SignInRequired = new(Array.Empty<byte>());
         readonly OrderedDictionary<string, Session> _sessions = new(StringComparer.Ordinal);
         readonly TcpListener _listener;
         readonly SemaphoreSlim _anonymous = new(8);
         readonly SemaphoreSlim _signedIn = new(16);
-        readonly SemaphoreSlim _busyReplies = new(4);
-        readonly List<(IPAddress Peer, TcpClient Client)> _reading = new();
+        readonly SemaphoreSlim _logins = new(8);
+        readonly SemaphoreSlim _loginCapacity = new(40);
+        sealed class AccountRequests
+        {
+            public readonly SemaphoreSlim Running = new(2);
+            public int Count;
+        }
+        readonly Dictionary<string, AccountRequests> _accounts = new(StringComparer.Ordinal);
+        int _signedInCount;
+        long _nextFailureLog;
+        readonly long[] _nextReplyLog = new long[8];
+        readonly List<(IPAddress Peer, CancellationTokenSource Deadline)> _reading = new();
         readonly CancellationTokenSource _stop = new();
         readonly LocalCharacterStore _store;
         readonly Labels _labels;
@@ -75,7 +86,7 @@ namespace Server.Medius
 
         public int Start()
         {
-            _listener.Start(64);
+            _listener.Start(128);
             _ = Serve();
             return ((IPEndPoint)_listener.LocalEndpoint).Port;
         }
@@ -183,25 +194,33 @@ namespace Server.Medius
             else if (path != "/stats/Stats_CareerStatsByID.do" || query.Count != 2 || mode > 7) return null;
             uint id = query.GetValueOrDefault(binary ? "accountID" : "PlayerID");
             if (id == 0) return null;
-            StoredCharacter character;
             using var read = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
             read.CancelAfter(TimeSpan.FromMilliseconds(750));
             try
             {
                 // Don't hold the HTTP slot while the driver finishes cancellation.
-                character = await _store.ReadCareerAsync(session.Account, id, binary, read.Token).WaitAsync(read.Token);
+                var character = await _store.ReadCareerAsync(session.Account, id, binary, read.Token).WaitAsync(read.Token);
+                if (character is not { Deleted: false }) return null;
+                if (binary) return _awards(character) is byte[] bytes ? new Reply(bytes, Binary: true) : null;
+                string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras) : Xml(Weapons(character));
+                var reply = new Reply(Encoding.UTF8.GetBytes(xml));
+                if (ShouldLog(ref _nextReplyLog[mode]))
+                    _log($"MAG career statistics reply gameMode={mode} bytes={reply.Body.Length}");
+                return reply;
             }
-            catch (Exception error) when (error is OperationCanceledException or IOException or TimeoutException)
+            catch (Exception error)
             {
-                _log("MAG career statistics read unavailable");
-                return SignInRequired;
+                if (ShouldLog(ref _nextFailureLog))
+                    _log($"MAG career statistics read unavailable error={error.GetType().Name}");
+                return Unavailable;
             }
-            if (character is not { Deleted: false }) return null;
-            if (binary) return _awards(character) is byte[] bytes ? new Reply(bytes, Binary: true) : null;
-            string xml = mode < 2 ? Render(character, _labels.Characters, _labels.Extras) : Xml(Weapons(character));
-            var reply = new Reply(Encoding.UTF8.GetBytes(xml));
-            _log($"MAG career statistics reply gameMode={mode} bytes={reply.Body.Length}");
-            return reply;
+        }
+
+        static bool ShouldLog(ref long next)
+        {
+            long now = Environment.TickCount64;
+            long previous = Volatile.Read(ref next);
+            return now >= previous && Interlocked.CompareExchange(ref next, now + 5000, previous) == previous;
         }
 
         async Task Serve()
@@ -235,53 +254,95 @@ namespace Server.Medius
             // Behind a buffering proxy every peer can be the same. Never
             // trust forwarded headers. Displace the oldest incomplete read
             // instead of refusing the next connection from that address.
-            TcpClient displaced = null;
             lock (_reading)
             {
                 // A burst of buffered requests can reach accept() just before
                 // the writes arrive. Allow brief overlap for these sockets.
                 int peers = _reading.Count(p => p.Peer.Equals(peer));
                 if (peers >= 4 || _reading.Count >= 32) deadline.CancelAfter(TimeSpan.FromMilliseconds(150));
-                int oldest = peers >= 24 ? _reading.FindIndex(p => p.Peer.Equals(peer))
-                    : _reading.Count >= 64 ? 0 : -1;
+                int oldest = peers >= 64 ? _reading.FindIndex(p => p.Peer.Equals(peer))
+                    : _reading.Count >= 96 ? 0 : -1;
                 if (oldest >= 0)
                 {
-                    displaced = _reading[oldest].Client;
+                    var displaced = _reading[oldest].Deadline;
                     _reading.RemoveAt(oldest);
+                    displaced.Cancel();
                 }
-                _reading.Add((peer, client));
+                _reading.Add((peer, deadline));
             }
-            displaced?.Dispose();
             try { return await pending; }
-            finally { lock (_reading) _reading.Remove((peer, client)); }
+            finally { lock (_reading) _reading.Remove((peer, deadline)); }
+        }
+
+        async Task<Reply> Dispatch(Request request)
+        {
+            if (request == null) return null;
+            bool login = request.Method == "POST" && request.Target is
+                "/account/SP_Login_Submit_MAG.do" or "/svo/account/SP_Login_Submit_MAG.do";
+            if (login)
+            {
+                if (!_loginCapacity.Wait(0)) return Unavailable;
+                try { return await InSlot(_logins, request, null, null); }
+                finally { _loginCapacity.Release(); }
+            }
+            var session = Authenticate(request.Cookie, out string token);
+            if (session == null || request.Body.Length != 0)
+                return await InSlot(_anonymous, request, session, token);
+
+            // Count queued and running requests across all cookies for an
+            // account. Never wait for the account while holding a global slot.
+            AccountRequests account;
+            lock (_accounts)
+            {
+                if (_signedInCount >= 80) return Unavailable;
+                if (!_accounts.TryGetValue(session.Account, out account))
+                    _accounts.Add(session.Account, account = new());
+                if (account.Count >= 10) return Unavailable;
+                account.Count++;
+                _signedInCount++;
+            }
+            try
+            {
+                if (!await account.Running.WaitAsync(500, _stop.Token)) return Unavailable;
+                try { return await InSlot(_signedIn, request, session, token); }
+                finally { account.Running.Release(); }
+            }
+            finally
+            {
+                lock (_accounts)
+                {
+                    _signedInCount--;
+                    if (--account.Count == 0) _accounts.Remove(session.Account);
+                }
+            }
+        }
+
+        async Task<Reply> InSlot(SemaphoreSlim slots, Request request, Session session, string token)
+        {
+            if (!await slots.WaitAsync(slots == _anonymous ? 0 : 500, _stop.Token)) return Unavailable;
+            try
+            {
+                // A buffered request can complete synchronously on the accept loop.
+                await Task.Yield();
+                if (session != null && Authenticate(request.Cookie, out _) == null) return SignInRequired;
+                return await Route(request, session, token);
+            }
+            finally { slots.Release(); }
         }
 
         async Task Handle(TcpClient client)
         {
-            SemaphoreSlim acquired = null;
             try
             {
                 using var stream = client.GetStream();
-                var request = await Receive(client, stream);
-                var session = Authenticate(request?.Cookie, out string token);
-                var slots = session == null || request.Body.Length != 0 ? _anonymous : _signedIn;
                 Reply reply;
-                if (slots.Wait(0))
-                {
-                    acquired = slots;
-                    // A buffered request can complete synchronously on the accept loop.
-                    await Task.Yield();
-                    reply = request == null ? null : await Route(request, session, token);
-                }
-                else
-                {
-                    if (slots != _signedIn || !_busyReplies.Wait(0)) return;
-                    acquired = _busyReplies;
-                    reply = SignInRequired;
-                }
+                try { reply = await Dispatch(await Receive(client, stream)); }
+                catch (OperationCanceledException) when (!_stop.IsCancellationRequested) { reply = Unavailable; }
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(_stop.Token);
                 deadline.CancelAfter(TimeSpan.FromSeconds(1));
-                string status = reply == null ? "404 Not Found" : ReferenceEquals(reply, SignInRequired) ? "401 Unauthorized" : "200 OK";
+                string status = reply == null ? "404 Not Found" :
+                    ReferenceEquals(reply, Unavailable) ? "503 Service Unavailable" :
+                    ReferenceEquals(reply, SignInRequired) ? "401 Unauthorized" : "200 OK";
                 string type = reply?.Binary == true ? "application/octet-stream" : "text/xml; charset=utf-8";
                 string cookie = reply?.Cookie == null ? "" : $"Set-Cookie: {reply.Cookie}\r\n";
                 byte[] data = reply?.Body ?? Array.Empty<byte>();
@@ -291,7 +352,7 @@ namespace Server.Medius
             }
             catch (Exception error) when (error is OperationCanceledException or IOException or ObjectDisposedException) { }
             catch (Exception error) { _log($"MAG career statistics request failed error={error.GetType().Name}"); }
-            finally { client.Dispose(); acquired?.Release(); }
+            finally { client.Dispose(); }
         }
 
         static async Task<Request> ReadRequest(NetworkStream stream, CancellationToken cancel)

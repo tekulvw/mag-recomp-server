@@ -104,18 +104,10 @@ namespace Server.Medius
                     if (id.HasValue) command.Parameters.Add(Typed("id", NpgsqlDbType.Bigint, (long)id.Value));
                     var characters = ReadCharacters(command);
                     LoadLoadouts(connection, null, characters);
-                    LoadTotals(connection, null, characters);
                     foreach (var character in characters) Store.PrepareLoaded(character);
                     return characters;
                 }
                 catch (Exception e) { throw Database.Translate(e); }
-            }
-
-            internal void LoadTotals(NpgsqlConnection connection, NpgsqlTransaction tx, List<StoredCharacter> characters)
-            {
-                if (!Store.CareerStatisticsEnabled) return;
-                try { LoadCareer(connection, tx, characters); }
-                catch (Exception e) { throw Database.TranslateFailure(e, statistics: true); }
             }
 
             public StoreSession Open(StoreScope scope) => new PostgresSession(this, scope);
@@ -166,7 +158,6 @@ namespace Server.Medius
                     else characters.Parameters.Add(Text("name", scope.Name));
                     var list = ReadCharacters(characters);
                     LoadLoadouts(_connection, _transaction, list);
-                    if (scope.RewardId == null) backend.LoadTotals(_connection, _transaction, list);
                     foreach (var character in list)
                     {
                         backend.Store.PrepareLoaded(character);

@@ -14,6 +14,8 @@ The Horizon contract for ribbons is `StoredCharacter.CareerStatistics`
 (nullable `Dictionary<byte, long>`, read only by consumers). Use
 `character.CareerStatistics?.GetValueOrDefault((byte)14) ?? 0L` for kills.
 These are cumulative absolute values including committed match contributions.
+The authenticated awards callback receives a character with these totals.
+Ordinary PostgreSQL account and character reads omit them.
 Take the maximum for 19 across matches. Read 1 from progression. Do not sum
 ratios, cloned XP (3), or individual snapshots of the same match. Migration
 0005 is reserved here, 0006 for ribbons.
@@ -195,7 +197,9 @@ Only the output of the 1793 converter is stored in Horizon.
 
 Horizon requests statistics only from a 1793 worker advertising
 `career_statistics_v1`. A previous worker gets the old admission shape.
-An opted-in worker advertises support before the first protocol selection.
+A worker with both protocol 1793 and career counting enabled advertises
+support before the first protocol selection. A configured 1740 world
+omits it and rejects requests to count statistics.
 Startup discovery and `configure_match` omit sheets so a rolled-back
 lobby can parse both before binding. On enabled workers the lobby adds
 `"career_statistics":true` to subsequent receipt and owner-cleanup polls.
@@ -208,11 +212,17 @@ the outcome preserves earned counters but gives no completion, win or loss.
 The worker retains one pending sheet per reward match and character.
 A newer sheet replaces the old one before marking it queued. A late
 acknowledgement retires only its own version. XP gets the first 32 slots
-in each reply and statistics fill unused slots. Statistics use a separate
-Horizon task and PostgreSQL pool. Results and the eight-match limit
-ignore statistics. Polls rotate through waiting sheets so a full batch
-of failures cannot hide later rows. Horizon acknowledges pruned matches
-and permanent `character-not-owned` refusals after validating admission,
+in each reply and statistics fill unused slots. Without
+`--per-recipient-reply-budget` the worker also limits the serialized sheet
+rewards to 32 KiB of the 131,072-byte reply. A negotiated poll that runs
+out of bytes before filling 32 slots includes `"more_statistics":true`.
+Horizon keeps released owners until it receives a complete list. Use
+matching builds because an earlier strict parser can refuse this field.
+Statistics use a separate Horizon task and PostgreSQL pool. Results and
+the eight-match limit ignore statistics. Polls rotate through waiting
+sheets so a full batch of failures cannot hide later rows. Horizon
+acknowledges pruned matches and permanent `character-not-owned` refusals
+after validating admission,
 logging `Gameplay career statistics retired reason=` once on successful
 retirement. Temporary failures leave the sheet pending. The outbox is
 in memory. Losing the worker or discarding its owners can lose
@@ -229,15 +239,27 @@ then adds only positive differences from the stored maxima. ID 19 takes
 the maximum. A mode change for the same key fails. `mag.match_history`
 prevents reopening a pruned match. XP writes omit statistics and sibling
 characters. The additive ledger holds migrations from 0005 onward so
-schema-four readers still see 0004. Ordinary reads and saves skip totals
-when statistics are off. Full backups and comparisons always preserve
-career data. Saves lock character rows with `FOR NO KEY UPDATE` so the
-statistics writer's `FOR KEY SHARE` can coexist with nominations and XP.
-Statistics timeouts do not trigger the gameplay database backoff.
-This replaces the unreleased 0005 draft. A database that applied that
-draft will fail the digest check.
+schema-four readers still see 0004. Migration 0005 runs even with counting
+off. Sign-in, public lookups, character saves and XP never query the
+PostgreSQL totals table. Downloads, explicit admin character details and
+sheet settlement use the statistics pool. Full backups and comparisons
+always preserve career data. Statistics timeouts do not trigger the
+gameplay database backoff. This replaces the unreleased 0005 draft.
+A database that applied that draft will fail the digest check.
 
-JSON uses `career` totals and a `careerSheet` on the corresponding
+With counting on or off, saves lock character rows with
+`FOR NO KEY UPDATE` before reading the state they will change. Two such
+locks on the same row conflict. The second writer sees the first commit
+before applying its own changes. Skipping unchanged siblings compares
+against the snapshot taken under that lock, which lasts through commit.
+Creation, deletion and restore also retain the account advisory lock.
+The weaker lock allows a statistics writer's `FOR KEY SHARE` to coexist
+with nominations and XP. The disabled-store regression races nominations
+and XP for the same character and checks that both changes survive.
+
+A missing or unreadable JSON document defers settlement until a retry.
+Only a readable document can establish that the character is no longer
+owned. JSON uses `career` totals and a `careerSheet` on the corresponding
 reward progress row. It retains at most eight open statistics-only rows
 per character, with an admission time cutoff to refuse stale deliveries.
 Rows with XP follow existing reward retention. JSON still locks and
@@ -307,8 +329,10 @@ python3 -I tools/extraction/project-v212-career-statistics.py \
 
 ## Enable on an existing retail 2.12 world
 
-Use matching Horizon and gameplay builds. On the worker set
-`MAG_GAMEPLAY_PROTOCOL_1793=1`. Keep the selected mode's own 2.12 world
+Use matching Horizon and gameplay builds. On the worker set both
+`MAG_GAMEPLAY_PROTOCOL_1793=1` and `MAG_CAREER_STATISTICS_212=1`.
+The worker rejects an invalid statistics value or enabling it without
+protocol 1793. Keep the selected mode's own 2.12 world
 resources and its existing authored rewards. On main Medius use
 `MagApplicationId=20231`, `MagProtocolVersion=1793`, the full character
 manifest and the following settings for one local worker. Omit
@@ -326,9 +350,9 @@ MAG_V212_LOCAL_GAMEPLAY=1
 MAG_CAREER_STATISTICS_212=1
 ```
 
-There is no extra mode switch. Omit the statistics flag or set it to
-`0` to preserve the old admission. Invalid values and enabling without
-the full 1793 profile fail startup. The worker requires authenticated
+There is no extra mode switch. Omit the statistics flag on both processes
+or set it to `0` to preserve the old admission. Invalid values and enabling
+without the full 1793 profile fail Horizon startup. The worker requires authenticated
 character progression. The same settings cover the following native
 mode numbers from `protocol_v212/live.rs`.
 
@@ -374,14 +398,28 @@ headers. The backend ignores forwarded addresses.
 
 Headers and body share a one-second deadline. After four incomplete
 reads per socket peer or 32 overall, new reads get only 150 ms for the
-proxy to deliver the buffered bytes. At 24 per peer or 64 overall the
+proxy to deliver the buffered bytes. At 64 per peer or 96 overall the
 oldest incomplete read is displaced. A request already available in full
-bypasses that queue. Eight anonymous and 16 signed-in requests can run
-separately. Four more slots can return 401 to signed-in callers during
-overload. A career read has 750 ms,
-including pool acquisition. A stall logs `MAG career statistics read unavailable`
-and returns HTTP 401 for the client's single login retry. Writes to the
-socket have a separate one-second deadline. These limits are server policy.
+bypasses that queue. Writes have a separate one-second deadline.
+
+Eight sign-ins can run with 32 more waiting, separate from eight
+anonymous slots. For signed-in reads, up to two requests run and eight
+wait per account across all its sessions. The server admits at most 80
+signed-in requests including waiters. It acquires the account slot first,
+then one of 16 global slots. Each slot wait is limited to 500 ms, except
+that anonymous requests never queue. A career read has 750 ms including
+pool acquisition. These limits are server policy.
+
+Full queues, deadlines and failed reads return HTTP 503 with an empty
+body and `Connection: close`. Only a missing, unknown or expired session
+on a protected route calls for 401. In the replacement client's
+`src/mag_stats_service.cpp` (stats-route revision `4972c103`, lines
+424–446), 401 triggers a single re-login and retry. A second 401 discards
+the session. A direct 503 leaves it intact and reports a failed page.
+`MAG career statistics read unavailable error=` gives an exception class
+without identity or request data. The backend logs at most one such
+failure per five seconds and one successful reply per query family per
+five seconds.
 
 * POST `account/SP_Login_Submit_MAG.do` with the raw lobby ticket and
   no query. The lobby verifier checks signature, identity, audience and
@@ -410,8 +448,12 @@ socket have a separate one-second deadline. These limits are server policy.
 With a disposable PostgreSQL server configured via `MAG_TEST_POSTGRES`,
 set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
 checks hold a statistics trigger until XP and nominations commit, block
-totals to test timeout, recovery and XP isolation, and check that disabled
-stores skip totals. Set `MAG_TEST_CAREER_CAPACITY=1` for the additional
+totals to test timeout, recovery and XP isolation, and exercise damaged
+totals, ordinary account reads and concurrent saves. Loopback tests
+exercise 32 sign-ins and all eight query families plus medals. On both
+JSON and PostgreSQL, a second account reads 30 times during each burst
+of 32 or 64 requests from the first account at both 16 and 32 concurrent
+requests. Set `MAG_TEST_CAREER_CAPACITY=1` for the additional
 loopback check with 4,200 retries and a full global session table.
 Set `MAG_TEST_LONG_CAREER_STALL=1` to hold the trigger for two more
 minutes. Only this test extends its writer timeout. Each test creates

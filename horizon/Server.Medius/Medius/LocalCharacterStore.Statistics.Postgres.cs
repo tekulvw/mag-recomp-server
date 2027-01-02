@@ -144,6 +144,18 @@ namespace Server.Medius
             command.ExecuteNonQuery();
         }
 
+        internal void LoadCareerForDisplay(StoredCharacter character)
+        {
+            if (!CareerStatisticsEnabled || _backend is not PostgresBackend pg) return;
+            try
+            {
+                using var connection = pg.Database.OpenStatisticsConnection();
+                LoadCareer(connection, null, new() { character });
+                if (character.Career?.Valid == false) throw new InvalidDataException("Invalid career row.");
+            }
+            catch (Exception error) { throw pg.Database.TranslateFailure(error, statistics: true); }
+        }
+
         static void LoadCareer(NpgsqlConnection connection, NpgsqlTransaction tx, List<StoredCharacter> characters)
         {
             if (characters.Count == 0) return;

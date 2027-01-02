@@ -153,6 +153,29 @@ impl crate::reward_outbox::Backlog {
 }
 
 impl<W: Write> Engine<W> {
+    /// Worker startup policy. The lobby independently opts in each character.
+    pub fn configure_career_statistics(&mut self, value: Option<&str>) -> Result<(), &'static str> {
+        self.career_statistics_enabled = match value {
+            None | Some("0") => false,
+            Some("1") if self.v212_enabled.is_some() => true,
+            Some("1") => {
+                return Err("MAG_CAREER_STATISTICS_212 requires MAG_GAMEPLAY_PROTOCOL_1793=1");
+            }
+            _ => return Err("MAG_CAREER_STATISTICS_212 must be 0 or 1"),
+        };
+        Ok(())
+    }
+
+    pub(crate) fn career_available(&self) -> bool {
+        self.career_statistics_enabled
+            && (!self.match_configured
+                || (self.v212.is_some()
+                    && matches!(
+                        game_type_to_v212(self.match_profile().game_type),
+                        Some(0..=4)
+                    )))
+    }
+
     pub(crate) fn checkpoint_statistics(&mut self, now: Duration) {
         if self.v212.is_none() {
             return;
@@ -292,6 +315,63 @@ mod tests {
         );
         assert_eq!(
             e.describe_worker("poll".into(), true, true).rewards[0].character_id,
+            32
+        );
+    }
+
+    #[test]
+    fn career_large_sheets_share_a_bounded_legacy_reply_and_keep_rotating() {
+        let mut e = fixture();
+        e.v212 = Some(Dialect::new(
+            OptIn::from_value(Some("1")).unwrap(),
+            LiveConfig::default(),
+        ));
+        let mut owner = super::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
+        let tracking = super::Tracking {
+            weapons: (0..128).map(|id| (id, [i32::MAX; 3])).collect(),
+            ..Default::default()
+        };
+        for id in 1..=32 {
+            owner.character_id = id;
+            e.reward_backlog.queue_statistics(
+                super::snapshot(&owner, 0, &Default::default(), id, &tracking).unwrap(),
+            );
+        }
+        let within_budget = |events: &[super::RewardEvent]| {
+            assert!(!events.is_empty());
+            assert!(serde_json::to_vec(events).unwrap().len() <= 32 * 1024);
+        };
+        within_budget(&e.offered_rewards(std::time::Duration::ZERO));
+        let first = e.describe_worker("poll".into(), true, true);
+        within_budget(&first.rewards);
+        assert_eq!(
+            serde_json::to_value(&first).unwrap()["more_statistics"],
+            true
+        );
+        let next = e.describe_worker("poll".into(), true, true);
+        within_budget(&next.rewards);
+        assert_eq!(
+            next.rewards[0].character_id,
+            first.rewards.last().unwrap().character_id + 1
+        );
+        let mut frame = crate::Response::success("frame".into());
+        frame.messages = (0..128)
+            .map(|i| crate::OutboundMessage {
+                reservation_id: "r".repeat(64),
+                world_id: u32::MAX,
+                player_id: u16::MAX,
+                plugin_id: u8::MAX,
+                payload_hex: "ab".repeat(if i < 64 { 188 } else { 187 }),
+            })
+            .collect();
+        frame.rewards = first.rewards;
+        assert!(serde_json::to_vec(&frame).unwrap().len() < 131_072);
+        assert_eq!(e.reward_backlog.sheets.len(), 32);
+        assert_eq!(
+            e.with_per_recipient_reply_budget()
+                .describe_worker("poll".into(), true, true)
+                .rewards
+                .len(),
             32
         );
     }
