@@ -560,6 +560,10 @@ fn ground_turret_current_pose_exit_and_remount_require_fresh_equipment() {
     };
     let exit = dismount(&mut engine, 40);
     assert_eq!(
+        exit[0].payload_hex,
+        "0008000000040000000000000000a00000028800401ffff000000800004040000021a4000430c805000000"
+    );
+    assert_eq!(
         released_gun(&exit[0], engine.wire_profile, 8),
         (Fields::default(), None)
     );
@@ -1347,6 +1351,7 @@ fn fleet(ports: bool, players: u16, place: impl Fn(u16) -> (u16, u8)) -> Engine<
             .with_gunports(catalog.gunport_mask())
             .unwrap(),
     );
+    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
     for player in 0..players {
         let mut fixture = driver_engine(0);
         ready_on_foot(&mut fixture, 0, 10);
@@ -1388,7 +1393,6 @@ fn fleet(ports: bool, players: u16, place: impl Fn(u16) -> (u16, u8)) -> Engine<
         engine.peers.insert(actor.reservation.id.clone(), actor);
     }
     engine.active = engine.peers.remove("synthetic-reservation-0000");
-    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
     engine.enable_world_ticks();
     engine
 }
@@ -1864,10 +1868,11 @@ fn v212_gun_release_finishes_the_old_row_and_late_join_before_another_player_fir
                 assert_eq!(
                     last,
                     Fields {
-                        primary: count(4, 15).primary,
+                        primary: count(4, 18).primary,
                         ..fields
                     }
                 );
+                assert_eq!(engine.ground_turret_snapshot(key).unwrap().fields, last);
                 break;
             }
         }
@@ -1950,8 +1955,32 @@ fn v212_gun_release_survives_the_vehicle_lifecycle_delta() {
         30,
     )
     .unwrap();
+    // An occupied gun goes critical after a lower first report.
+    let actor = engine.active.as_ref().unwrap();
+    let (fresh, _) = engine
+        .ground_turret(72)
+        .unwrap()
+        .mount(actor, true)
+        .unwrap();
+    let (gun, visible) = fresh
+        .report(crate::hospital_turret_wire::Fields {
+            primary: Some(InventoryItem {
+                ammo_count: 15,
+                ..primary(4)
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(visible.primary, Some(primary(4)));
     let ground = engine.ground_runtime.as_mut().unwrap();
-    ground.revoke_turret(72);
+    ground.install_turret(72, gun);
+    let vehicle = ground.get(8).unwrap();
+    let key = vehicle.key;
+    let hp = vehicle.health_quarter_points;
+    ground.apply_damage(key, hp - hp / 10, u32::MAX).unwrap();
+    ground.update(key, 0., 50).unwrap();
+    assert_eq!(ground.get(8).unwrap().state, 3);
+    assert!(!ground.get(8).unwrap().gun(72).unwrap().has_grant());
     let delta = crate::ground_vehicles::encode_runtime_delta(
         engine.ground_vehicles.as_ref().unwrap(),
         ground,
@@ -1971,11 +2000,163 @@ fn v212_gun_release_survives_the_vehicle_lifecycle_delta() {
         assert_eq!(bits.read(19), Ok(0x1ffff));
         assert_eq!(bits.read(3), Ok(0));
         if slot == 49 {
-            assert_eq!(bits.read(25), Ok((1 << 24) | (3 << 16) | (20 << 1)));
+            assert_eq!(bits.read(25), Ok((1 << 24) | (4 << 16) | (20 << 1)));
             assert_eq!(bits.read(10), Ok(256 + 4));
         } else {
             assert_eq!(bits.read(3), Ok(0));
         }
     }
     assert_eq!(bits.read(1), Ok(0));
+}
+
+#[test]
+fn v212_gun_replacement_discards_the_previous_roof_and_ports() {
+    use crate::acquisition_ground_runtime::{Capabilities, Destruction, QualifiedRespawn};
+    use crate::hospital_turret_wire::Fields;
+    let mut engine = live_ports();
+    let actor = engine.active.as_ref().unwrap();
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let guns = [8, 40, 72, 104];
+    for index in guns {
+        let (gun, _) = ground
+            .get(8)
+            .unwrap()
+            .gun(index)
+            .unwrap()
+            .mount(actor, true)
+            .unwrap();
+        let (mut gun, _) = gun
+            .report(Fields {
+                primary: Some(InventoryItem {
+                    ammo_count: 3,
+                    ..primary(3)
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        gun.revoke();
+        ground.install_turret(index, gun);
+    }
+    let vehicle = ground.get(8).unwrap();
+    let key = vehicle.key;
+    let spawn = QualifiedRespawn {
+        spawn_point_index: vehicle.source_spawn_point_index,
+        spawn_point_token: vehicle.source_spawn_point_token,
+        pose: vehicle.pose,
+        active: true,
+    };
+    ground
+        .configure(
+            key,
+            Capabilities {
+                destruction: Some(Destruction {
+                    damage: 0.,
+                    full_radius: 0.,
+                    half_radius: 0.,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    ground.apply_lethal(key, u32::MAX, true).unwrap();
+    ground.update(key, 0., 100).unwrap();
+    for index in guns {
+        assert_eq!(
+            ground.get(8).unwrap().gun(index).unwrap().release_fields(),
+            Fields::default()
+        );
+    }
+    ground.respawn_existing(key, spawn, false).unwrap();
+    for index in guns {
+        let gun = ground.get(8).unwrap().gun(index).unwrap();
+        assert_eq!(gun.definition(false).version, 2);
+        let (next, def) = gun.mount(actor, true).unwrap();
+        assert_eq!(def.version, 4);
+        assert_eq!(next.grant_fields(), Fields::default());
+        if index == 8 {
+            let (bot, def) = gun.mount_bot(9, 1, true).unwrap();
+            assert_eq!(def.version, 4);
+            assert!(bot.shown().primary.is_none());
+        }
+    }
+}
+
+#[test]
+fn v212_gun_lifecycle_fits_all_sixteen_apcs() {
+    use crate::protocol_v212::live_objects::to_v212;
+    let mut engine = fleet(true, 64, |player| (player / 4, 1 + (player % 4) as u8));
+    let catalog = engine.ground_vehicles.as_mut().unwrap();
+    for index in 8..16 {
+        catalog.make_truck(index, true);
+        catalog.set_spawn_type(index, 3);
+    }
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    for index in 0..16 {
+        for block in 0..4 {
+            ground.revoke_turret(index + 32 * block);
+        }
+    }
+    let ground = engine.ground_runtime.as_ref().unwrap();
+    let now = Duration::from_secs(1);
+    let release = (1 << 1) | (1 << 5) | (1 << 6) | (1 << 18);
+    // Include the pose as a conservative upper bound for a combined tick.
+    for (mask, internal, translated) in [
+        (release, 723, 686),
+        (release | (1 << 25) | (1 << 26), 816, 779),
+    ] {
+        let changes = (0..16).map(|i| (i, mask)).collect();
+        assert_eq!(
+            engine.encode_ground_changes(ground, &changes, now),
+            Err("replication_packet_too_long")
+        );
+        let packets = engine
+            .encode_ground_lifecycle(ground, &changes, now)
+            .unwrap();
+        assert_eq!(packets.len(), 2);
+        for (packet, start) in packets.iter().zip([0, 8]) {
+            let half = (start..start + 8).map(|i| (i, mask)).collect();
+            assert_eq!(
+                *packet,
+                engine
+                    .encode_ground_changes(ground, &half, now)
+                    .unwrap()
+                    .unwrap()
+            );
+            let done = to_v212(packet, 1, u32::MAX, &engine.v212.unwrap().config().indices);
+            assert!(done.notes.is_empty(), "{:?}", done.notes);
+            assert_eq!((packet.len(), done.bytes.len()), (internal, translated));
+            assert!(packet.len() <= 1397 && done.bytes.len() <= 1397);
+        }
+    }
+}
+
+// Synthetic 1740 bytes from the parent revision, before lifecycle batching.
+#[test]
+fn legacy_gun_delta_bytes() {
+    let mut engine = driver_engine(8);
+    opt_in(&mut engine, 8);
+    ready_on_foot(&mut engine, 0, 10);
+    equip_synthetic_ground_turret(&mut engine, 8);
+    assert!(engine.v212.is_none());
+    let packet = engine
+        .ground_turret_revocation_packet(8, Duration::from_millis(40))
+        .unwrap();
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground.revoke_turret(8);
+    let delta = engine
+        .encode_ground_lifecycle(
+            engine.ground_runtime.as_ref().unwrap(),
+            &[(8, (1 << 5) | (1 << 6))].into(),
+            Duration::from_millis(40),
+        )
+        .unwrap();
+    assert_eq!(delta.len(), 1);
+    assert_eq!(
+        packet[0],
+        protocol::decode_hex("0008000000010000000000000000200000028800401ffff0000000")
+    );
+    assert_eq!(
+        delta[0],
+        protocol::decode_hex("000800000002000000000000000020000002880040205ffff0000000")
+    );
 }

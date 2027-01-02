@@ -1186,7 +1186,7 @@ impl<W: Write> Engine<W> {
                 .encode_with_profile(self.wire_profile)?,
             )
         };
-        let ground_packet = self.encode_ground_changes(&ground, &ground_changes, now)?;
+        let ground_packets = self.encode_ground_lifecycle(&ground, &ground_changes, now)?;
         let sequence_packets = replication::ObjectiveSequenceDelta::encode_batches(
             &sequence_deltas.into_values().collect::<Vec<_>>(),
             now.as_millis() as u32,
@@ -1242,7 +1242,7 @@ impl<W: Write> Engine<W> {
                 .map(|p| protocol::encode_hex(p))
                 .collect::<Vec<_>>()
         );
-        audit["ground_update"] = json!(ground_packet.as_ref().map(|p| protocol::encode_hex(p)));
+        crate::ground_vehicles::audit_lifecycle(&mut audit, &ground_packets);
         if !hospital_packets.is_empty() {
             audit["hospital_updates"] = json!(
                 hospital_packets
@@ -1292,7 +1292,7 @@ impl<W: Write> Engine<W> {
         for packet in sequence_packets {
             self.broadcast_objective_packet(packet);
         }
-        if let Some(packet) = ground_packet {
+        for packet in ground_packets {
             self.broadcast_ground_packet(packet);
         }
         if let Some(hospitals) = hospitals {

@@ -1051,3 +1051,13 @@ fn a_client_that_missed_the_last_gunner_is_told_the_gun_is_full_and_free() {
     assert_eq!((rows[0].0, rows[0].1.primary), (vehicle, full));
     assert_eq!(rows[0].1.yaw, turret.shown().yaw);
 }
+
+#[test]
+fn v212_gun_deploy_return_after_a_player_left_the_roof() {
+    let mut scene = scene(Escort);
+    scene
+        .engine
+        .bot_leaves_vehicle(scene.gunner, "test", at(1000), 1)
+        .unwrap();
+    check_missed_player_gun(&mut scene.engine, GunMount::Ground(scene.vehicle));
+}

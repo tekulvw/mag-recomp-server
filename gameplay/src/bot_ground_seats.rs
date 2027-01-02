@@ -530,6 +530,9 @@ impl<W: Write> Engine<W> {
         now: Duration,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
         let gun = self.ground_turret_snapshot(index).map(|gun| {
+            if gun.fields.primary.is_some() && self.v212.is_some() {
+                return gun;
+            }
             let owner = gun.turret_owner.unwrap_or(u16::MAX);
             gun_owner(index, owner, gun.definition.filter(|_| owner != u16::MAX))
         });

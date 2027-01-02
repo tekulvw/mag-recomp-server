@@ -1345,7 +1345,7 @@ impl BunkerWorld {
         }
         for index in wrecks {
             if let Some(turret) = self.hospital_turrets.get_mut(&index) {
-                turret.revoke();
+                turret.destroy();
             }
         }
         for (spawn, attacker) in deaths {
@@ -1428,7 +1428,7 @@ impl BunkerWorld {
         if (state_changed || !enabled)
             && let Some(turret) = self.hospital_turrets.get_mut(&object_index)
         {
-            turret.revoke();
+            turret.destroy();
         }
         bunker.damage.health_quarter_points = bunker.health.wire_health();
         bunker.damage.conditions = bunker.health.conditions();

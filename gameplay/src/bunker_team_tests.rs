@@ -423,14 +423,29 @@ fn v212_repair_restores_a_wrecked_turret() {
     });
     bunker.profile.can_repair_destroyed = true;
     bunker.health.rebuild_percent = 100.0;
-    world
-        .hospital_turrets
-        .insert(0, crate::hospital_turrets::Runtime::new(4, Some(5)));
-    let bunker = world.bunkers.get_mut(&0).unwrap();
+    let max = bunker.health.max;
+    let (gun, def) = crate::hospital_turrets::Runtime::new(4, Some(5))
+        .mount(actor, true)
+        .unwrap();
+    let (mut gun, _) = gun
+        .report(crate::hospital_turret_wire::Fields {
+            primary: Some(replication::InventoryItem {
+                inventory_update_id: def.version,
+                gear_slot: 0,
+                ammo_pool: 0,
+                ammo_count: 3,
+                reloading: false,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    gun.revoke();
+    world.hospital_turrets.insert(0, gun);
     // Wrecked by damage: health 0, the hospital still in action.
     bunker.health.damage(1000.0).unwrap();
-    bunker.turret_wrecked = true;
-    let max = bunker.health.max;
+    world
+        .advance_domination_hospital_damage_with(Duration::ZERO, true)
+        .unwrap();
     engine
         .active
         .as_mut()
@@ -466,7 +481,10 @@ fn v212_repair_restores_a_wrecked_turret() {
         damage: Some(world.bunkers[&0].damage),
         kills_occupants: false,
         kills_gunner: false,
-        turret_inventory: Some(world.hospital_turrets[&0].definition(false)),
+        turret_inventory: Some(crate::hospital_turret_wire::InventoryDefinition {
+            version: 2,
+            items: [Some(4), Some(5), None],
+        }),
         turret_active: None,
         overheat: None,
         destroys_turret: false,

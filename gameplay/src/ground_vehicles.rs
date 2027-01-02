@@ -1530,6 +1530,43 @@ impl<W: io::Write> crate::Engine<W> {
             self.ground_runtime.is_some() && completed_batches >= catalog.batch_count()
         })
     }
+
+    /// Keep each parent and its port clears together. With both items, aim
+    /// and heat, each port costs 140 bits. The parent with all allowed
+    /// fields costs 377 more. Eight such APCs fit in 816 bytes with header.
+    /// BitWriter rejects a whole tick if one update exceeds 1397 bytes.
+    pub(crate) fn encode_ground_lifecycle(
+        &self,
+        runtime: &crate::acquisition_ground_runtime::Runtime,
+        changes: &std::collections::BTreeMap<u16, u32>,
+        now: std::time::Duration,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
+        if changes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let catalog = self
+            .ground_vehicles
+            .as_ref()
+            .ok_or("ground_vehicle_catalog_required")?;
+        let batch = if self.v212.is_some()
+            && catalog.gunport_mask() != 0
+            && changes.values().any(|fields| fields & (1 << 6) != 0)
+        {
+            catalog.batch_size()
+        } else {
+            changes.len()
+        };
+        let timestamp =
+            u32::try_from(now.as_millis()).map_err(|_| "acquisition_time_out_of_range")?;
+        changes
+            .iter()
+            .map(|(&index, &mask)| (index, mask))
+            .collect::<Vec<_>>()
+            .chunks(batch)
+            .map(|rows| encode_runtime_delta(catalog, runtime, rows, 2, timestamp))
+            .collect()
+    }
+
     /// Creation replay for this recipient uses current authority, while the
     /// external catalog still admits only source-qualified initial states0/2.
     pub(crate) fn current_ground_batch(
@@ -1804,6 +1841,20 @@ pub fn encode(
         vehicle.encode_fields(bits)
     })
 }
+/// Preserve the original single-packet audit field for existing readers.
+pub(crate) fn audit_lifecycle(audit: &mut serde_json::Value, packets: &[Vec<u8>]) {
+    audit["ground_update"] =
+        serde_json::json!(packets.first().map(|p| crate::protocol::encode_hex(p)));
+    if packets.len() > 1 {
+        audit["ground_updates"] = serde_json::json!(
+            packets
+                .iter()
+                .map(|p| crate::protocol::encode_hex(p))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
 /// Updates existing type1 objects only. No creation, active, model or source
 /// relationship fields are emitted. Change order is retained; duplicate IDs and
 /// unsupported/empty field masks reject the whole packet before publication.

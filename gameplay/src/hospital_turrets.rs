@@ -305,6 +305,17 @@ impl Runtime {
         self.grant = None;
     }
 
+    /// Lose the weapons with the wreck. Keep the pose for hulk placement
+    /// and the grant counter so a pre-wreck report cannot equip a new gun.
+    pub(crate) fn destroy(&mut self) {
+        self.revoke();
+        if self.observer_counts.take().is_some() {
+            self.aim.primary = None;
+            self.aim.secondary = None;
+            self.aim.overheat_info = None;
+        }
+    }
+
     pub(crate) fn primary_item(&self) -> Option<u16> {
         self.items[0]
     }
@@ -476,20 +487,7 @@ impl Runtime {
     /// Only a 1793 player leaves a count behind. Bots have a separate refill
     /// policy, and 1740 ownership changes never carry item or aim fields.
     pub(crate) fn release_fields(&self) -> Fields {
-        if self.observer_counts.is_some() {
-            self.aim
-        } else {
-            Fields::default()
-        }
-    }
-
-    pub(crate) fn grant_fields(&self) -> Fields {
-        let mut fields = self.release_fields();
-        // A departing bot already published its pose and a full magazine.
-        // Only a retained player item needs a baseline on the new grant.
-        if fields.primary.is_none() {
-            return Fields::default();
-        }
+        let mut fields = self.aim;
         if let Some([primary, secondary]) = self.observer_counts {
             if let Some(item) = &mut fields.primary {
                 item.ammo_count = primary;
@@ -497,20 +495,30 @@ impl Runtime {
             if let Some(item) = &mut fields.secondary {
                 item.ammo_count = secondary;
             }
+            fields
+        } else {
+            Fields::default()
         }
-        fields
+    }
+
+    pub(crate) fn grant_fields(&self) -> Fields {
+        // A departing bot already published its pose and a full magazine.
+        if self.aim.primary.is_some() {
+            self.release_fields()
+        } else {
+            Fields::default()
+        }
     }
 
     fn join_fields(&self, grant: Option<&Grant>, operational: bool) -> Fields {
-        let mut fields = if operational {
-            self.aim
-        } else {
-            Fields::default()
-        };
+        if !operational {
+            return Fields::default();
+        }
+        if self.aim.primary.is_some() {
+            return self.release_fields();
+        }
+        let mut fields = self.aim;
         if let Some(grant) = grant {
-            if self.aim.primary.is_some() {
-                return self.grant_fields();
-            }
             fields.primary = grant.primary;
             fields.secondary = grant.secondary;
         }

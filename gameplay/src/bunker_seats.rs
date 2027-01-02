@@ -36,6 +36,7 @@ impl<W: Write> Engine<W> {
             turret_fields: self
                 .bunker_world
                 .as_ref()
+                .filter(|world| world.hospital(index).is_some_and(|b| b.turret_operational))
                 .and_then(|world| world.hospital_turrets.get(&index))
                 .filter(|_| owner.is_none_or(|(_, seat)| seat != 0))
                 .map(crate::hospital_turrets::Runtime::release_fields)

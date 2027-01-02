@@ -178,17 +178,25 @@ a full cycle ago. On this protocol a full observer queue no longer vetoes
 a player's mount or aim report. Only that recipient enters the existing
 `replication_backlogged` cleanup path.
 
-On 1793, releasing a player's gun sends its last accepted item counts,
-aim and any accepted heat with the owner change. A late join sees those
-values on the empty gun. Reports from the former gunner are still refused.
+On 1793, releasing a player's gun sends the item counts observers last saw,
+aim and any accepted heat with the owner change. An empty operational gun
+shows the same counts to late joiners and returning clients that missed a
+bot seat change. Reports from the former gunner are still refused.
 The 2.12 remote controller (0x5da5b4) compares the reported count with
 the weapon's local count while occupied. A lower first count on re-entry
 can therefore replay old shots. The worker keeps the observer count level
 in that case and subtracts only decreases within the new grant. A refill
 that reaches the observer count brings the two counts back together.
-Hit checks and the next release use the actual reported items. This also
+Hit checks use the actual reported items. This also
 applies to roof guns and indexed hospital guns. The worker does not infer
 heat from shots or accept client writes to the server-owned Turret byte.
+
+Critical damage clears ownership with the visible counts. Destruction
+discards the items and counts, keeping the pose for hulk placement and the
+grant counter for the next gunner. A repaired bunker turret gets the idle
+inventory definition (version 2) before the next grant. With ports enabled,
+lifecycle updates that clear guns carry at most eight vehicles per packet,
+keeping each vehicle and all its gun releases together.
 
 The 2.12 APC property files select a mounted primary from turret definition
 1 for all three ports. The server rotates each authored seat offset with

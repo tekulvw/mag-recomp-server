@@ -245,6 +245,12 @@ impl Vehicle {
             block => self.ports.get_mut(usize::from(block - 1)),
         }
     }
+    fn destroy_guns(&mut self) {
+        for gun in self.turret.iter_mut().chain(&mut self.ports) {
+            gun.destroy();
+        }
+    }
+
     fn revoke_guns(&mut self) {
         for gun in self.turret.iter_mut().chain(&mut self.ports) {
             gun.revoke();
@@ -766,7 +772,7 @@ impl Runtime {
             }
             let direct = matches!(v.state, 0 | 1 | 4 | 5 | 6);
             if direct || (!initial && v.is_dead()) {
-                v.revoke_guns();
+                v.destroy_guns();
                 v.pose = source.pose;
                 v.driver_position_at_ms = None;
                 v.driver_previous_position = None;
@@ -1104,7 +1110,7 @@ impl Runtime {
                 v.state = if v.vaporize_on_death { 5 } else { 4 };
                 v.state_age_seconds = 0.;
                 v.pending_death = false;
-                v.revoke_guns();
+                v.destroy_guns();
                 events.push(v.event(Effect::StateChanged(v.state)));
                 events.push(v.event(Effect::VehicleDestroyed {
                     attacker: v.last_attacker,

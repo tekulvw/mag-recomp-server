@@ -464,12 +464,10 @@ impl<W: Write> Provider<'_, W> {
         }
         self.audit.extend(update.audit);
         self.messages.extend(update.messages);
-        if let Some(packet) = self
-            .engine
-            .encode_ground_changes(ground, &changes, self.now)?
-        {
-            self.packets.push(packet);
-        }
+        self.packets.extend(
+            self.engine
+                .encode_ground_lifecycle(ground, &changes, self.now)?,
+        );
         self.stage_helo_radial(&update.helo_doses)?;
         self.state.last_ground_update = Some(self.now);
         Ok(())

@@ -1916,3 +1916,52 @@ fn a_wrecked_turret_falls_silent() {
     assert_eq!(shots(&engine).len(), fired);
     assert!(shown(&engine).is_empty());
 }
+
+#[test]
+fn v212_gun_deploy_return_after_a_player_left_the_bunker() {
+    let (mut engine, bot) = manned_for_a_teammate();
+    engine.unseat_bot(bot, "test", at(1000), 1).unwrap();
+    check_missed_player_gun(&mut engine, HELD);
+}
+
+fn check_missed_player_gun(engine: &mut World, mount: GunMount) {
+    let actor = engine.active.as_ref().unwrap();
+    let id = actor.reservation.id.clone();
+    let (gun, def) = engine.turret_at(mount).unwrap().mount(actor, true).unwrap();
+    let fields = Fields {
+        primary: Some(primary(def.version, 3, false)),
+        ..Default::default()
+    };
+    let (mut gun, _) = gun.report(fields).unwrap();
+    gun.revoke();
+    engine.install_turret_at(mount, gun);
+    clear_queue(engine);
+    engine.active.as_mut().unwrap().missed_guns.insert(mount);
+    engine.tell_missed_guns(&[id], at(2000)).unwrap();
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.pending_shared.len(), 1);
+    let expected = match mount {
+        GunMount::Hospital(index) => {
+            let mut owner = engine.bunker_ownership_after(index, u16::MAX, None);
+            owner.turret_fields = fields;
+            engine
+                .bunker_ownership_alone(index, owner, Some(def), at(2000))
+                .unwrap()
+        }
+        GunMount::Ground(index) => crate::ground_vehicles::TurretUpdate::encode_rows(
+            1,
+            2000,
+            &[crate::ground_vehicles::TurretUpdate {
+                index,
+                turret_owner: Some(u16::MAX),
+                definition: Some(def),
+                fields,
+                ..Default::default()
+            }],
+            engine.wire_profile,
+        )
+        .unwrap()
+        .remove(0),
+    };
+    assert_eq!(actor.pending_shared[0], expected);
+}
