@@ -68,8 +68,9 @@ or the APC's initial map position after the vehicle moves.
 Each new grant clears equipment readiness and uses a fresh definition version.
 Current reservation, life, exact seat and operational vehicle authority are
 required for aim and fire. Seat release and vehicle/life transitions revoke that
-authority. The match-lifetime grant counter is retained through vehicle respawn;
-exhaustion refuses a new mount without changing occupancy.
+authority. The counter survives a vehicle respawn. Protocol 1793
+[wraps from 255 to 1](ground-vehicles.md#212-apc-gunports). Protocol 1740
+still refuses a new mount at exhaustion without changing occupancy.
 
 The family1 owner decoder consumes the common turret and driver fields in one
 list, then authorizes their changes independently. Initial Ground creation

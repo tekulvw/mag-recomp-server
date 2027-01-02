@@ -169,7 +169,7 @@ impl<W: Write> Engine<W> {
             let (next, items) = self
                 .hospital_turret(index)
                 .ok_or("bot_seat_turret_unqualified")?
-                .mount_bot(bot, generation)?;
+                .mount_bot(bot, generation, self.v212.is_some())?;
             (Some(next), Some(items))
         } else {
             (self.released_turret(index, from), None)

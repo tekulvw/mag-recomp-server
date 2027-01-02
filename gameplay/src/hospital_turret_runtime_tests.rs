@@ -11,7 +11,7 @@ pub(crate) fn equip_synthetic_hospital_turret<W: Write>(engine: &mut Engine<W>, 
     actor.mounted_bunker = Some(index);
     actor.mounted_seat = Some(0);
     let runtime = &mut engine.bunker_world.as_mut().unwrap().hospital_turrets;
-    let (fresh, definition) = runtime[&index].mount(actor).unwrap();
+    let (fresh, definition) = runtime[&index].mount(actor, false).unwrap();
     let (equipped, _) = fresh
         .report(Fields {
             primary: Some(primary(definition.version)),
@@ -190,13 +190,13 @@ fn indexed_hospital_grants_never_reuse_versions_across_rebuild() {
     assert!(world.hospital_turrets[&5].grant.is_none());
     let actor = engine.active.as_ref().unwrap();
     for version in 4..=u8::MAX {
-        let (next, definition) = world.hospital_turrets[&5].mount(actor).unwrap();
+        let (next, definition) = world.hospital_turrets[&5].mount(actor, false).unwrap();
         assert_eq!(definition.version, version);
         assert!(next.grant.as_ref().unwrap().primary.is_none());
         world.hospital_turrets.insert(5, next);
     }
     assert_eq!(
-        world.hospital_turrets[&5].mount(actor).unwrap_err(),
+        world.hospital_turrets[&5].mount(actor, false).unwrap_err(),
         "hospital_turret_grants_exhausted"
     );
     assert_eq!(world.hospital_turrets[&5].version, u8::MAX);
@@ -209,16 +209,16 @@ fn the_last_turret_grants_are_kept_for_players() {
     let actor = engine.active.as_ref().unwrap();
     let mut turret = engine.bunker_world.as_ref().unwrap().hospital_turrets[&5].clone();
     turret.version = 199;
-    let (last, definition) = turret.mount_bot(9, 1).unwrap();
+    let (last, definition) = turret.mount_bot(9, 1, false).unwrap();
     assert_eq!(definition.version, 200);
     assert_eq!(
-        last.mount_bot(9, 1).unwrap_err(),
+        last.mount_bot(9, 1, false).unwrap_err(),
         "hospital_turret_bot_grants_exhausted"
     );
-    assert_eq!(last.mount(actor).unwrap().1.version, 201);
+    assert_eq!(last.mount(actor, false).unwrap().1.version, 201);
     let mut fresh = last;
     fresh.reset();
-    assert_eq!(fresh.mount_bot(9, 1).unwrap().1.version, 3);
+    assert_eq!(fresh.mount_bot(9, 1, false).unwrap().1.version, 3);
 }
 
 #[test]
@@ -872,4 +872,26 @@ fn a_seat_change_to_an_occupied_seat_is_refused() {
     assert!(mount_seat(&mut engine, 5, 0, 1010).unwrap().is_empty());
     assert_eq!(seat_of(&engine), (Some(5), Some(1)));
     assert!(!turret(&engine, 5).has_grant());
+}
+
+#[test]
+fn bunker_grant_version_wraps_on_1793() {
+    let mut engine = fixture();
+    enable_synthetic_hospital_turrets(&mut engine);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("emplacement,turret"), Some("3"), None)
+            .unwrap(),
+    ));
+    engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .hospital_turrets
+        .get_mut(&5)
+        .unwrap()
+        .version = 255;
+    assert!(!mount(&mut engine, 5, 1000).unwrap().is_empty());
+    assert_eq!(turret(&engine, 5).version, 1);
 }

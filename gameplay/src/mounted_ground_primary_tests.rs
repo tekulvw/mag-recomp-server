@@ -1082,7 +1082,7 @@ fn ground_primary_denies_an_unassociated_or_friendly_driver_assist() {
 }
 
 #[test]
-fn acquisition_gunport_can_damage_an_escort() {
+fn acquisition_gunport_targets_crewed_trucks_only() {
     use crate::ground_turrets::tests::{equip_gun, port_policies};
     use crate::spawn_progression::tests::dynamic_bodies::acquisition_gameplay_tests::ground_firearm_fixture_with_reinforcement;
     let mut engine = ground_firearm_fixture_with_reinforcement(100., true, true);
@@ -1104,6 +1104,17 @@ fn acquisition_gunport_can_damage_an_escort() {
     equip_gun(&mut engine, 0, 2);
     let before = target(&engine, ESCORT).health_quarter_points;
     dispatch_hit(&mut engine, &native_hit(ESCORT, 185), Transport::Udp, 3300).unwrap();
+    assert_eq!(
+        last_record(&engine)["gameplay_denial"],
+        "ground_apc_primary_requires_character_target"
+    );
+    assert_eq!(target(&engine, ESCORT).health_quarter_points, before);
+    engine
+        .ground_vehicles
+        .as_mut()
+        .unwrap()
+        .make_truck(ESCORT as u16, true);
+    dispatch_hit(&mut engine, &native_hit(ESCORT, 185), Transport::Udp, 3301).unwrap();
     let record = last_record(&engine);
     assert_eq!(record["gameplay_denial"], Value::Null, "{record}");
     assert_eq!(record["decoded"]["weapon_item"], 5);

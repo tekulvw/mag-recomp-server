@@ -1233,7 +1233,7 @@ fn a_life_that_would_not_start_in_the_bunker_moves_no_bot() {
 #[test]
 fn a_request_that_would_fail_anyway_does_not_move_the_bot() {
     type Change = fn(&mut World);
-    let cases: [(&str, u16, u32, Change, &str); 7] = [
+    let cases: [(&str, u16, u32, Change, &str); 6] = [
         (
             "out of range",
             5,
@@ -1280,22 +1280,6 @@ fn a_request_that_would_fail_anyway_does_not_move_the_bot() {
                 let id = join(engine, OTHERS);
                 let actor = engine.peers.get_mut(&id).unwrap();
                 (actor.mounted_bunker, actor.mounted_seat) = (Some(5), Some(3));
-            },
-            "bunker_seat_occupied",
-        ),
-        (
-            // The grant could not be sent to everyone after the bot's update.
-            "a client with one place left in its queue",
-            5,
-            0,
-            |engine| {
-                let id = join(engine, OTHERS);
-                let actor = engine.peers.get_mut(&id).unwrap();
-                actor.shared_queue_limit = 4;
-                actor.pending_shared.clear();
-                for _ in 0..3 {
-                    actor.queue_shared(Vec::new());
-                }
             },
             "bunker_seat_occupied",
         ),
@@ -1545,38 +1529,29 @@ fn with_no_clear_place_beside_the_bunker_the_bot_is_gone_and_the_player_has_the_
 }
 
 #[test]
-fn a_gun_with_no_grants_left_for_bots_is_left_alone_until_the_turret_resets() {
+fn a_bot_can_return_after_the_last_byte_version() {
     let (mut engine, bot) = manned(2);
     walk(&mut engine, 4.);
     tick(&mut engine, 1050);
-    let set = |engine: &mut World, change: &dyn Fn(&mut hospital_turrets::Runtime)| {
-        let world = engine.bunker_world.as_mut().unwrap();
-        change(world.hospital_turrets.get_mut(&5).unwrap());
-    };
-    set(&mut engine, &|turret| {
-        while let Ok((mut next, _)) = turret.mount_bot(1, 1) {
-            next.revoke();
-            *turret = next;
-        }
-    });
+    advance_to_last_version(&mut engine);
     tick(&mut engine, 11_050);
-    // It cannot go back, so it goes to work instead of sitting there.
-    assert_eq!(bot_seat(&engine, bot), None);
-    assert!(engine.bot_registry.bots[&bot].health > 0);
-    for ms in [11_050, 100_000, 3_600_000] {
-        tick(&mut engine, ms);
-        assert_eq!(open_from(&engine), NEVER);
+    assert_eq!(bot_seat(&engine, bot), Some(0));
+    assert_eq!(turret(&engine, 5).version(), 1);
+}
+
+fn advance_to_last_version(engine: &mut World) {
+    let gun = engine
+        .bunker_world
+        .as_mut()
+        .unwrap()
+        .hospital_turrets
+        .get_mut(&5)
+        .unwrap();
+    for _ in gun.version()..u8::MAX {
+        let (mut next, _) = gun.mount_bot(1, 1, true).unwrap();
+        next.revoke();
+        *gun = next;
     }
-    // Not even after a player has had the gun.
-    board(&mut engine, 5, 0, 3_600_100);
-    assert_eq!(player_seat(&engine), Some((5, 0)));
-    tick(&mut engine, 3_600_150);
-    leave(&mut engine, 3_600_200);
-    tick(&mut engine, 3_700_000);
-    assert_eq!(open_from(&engine), NEVER);
-    set(&mut engine, &|turret| turret.reset());
-    tick(&mut engine, 3_800_000);
-    assert!(open_from(&engine) <= at(3_810_000));
 }
 
 #[test]
@@ -1796,9 +1771,8 @@ fn a_bot_that_cannot_give_way_is_recorded_once_per_code() {
 }
 
 #[test]
-fn a_request_a_bot_cannot_make_room_for_is_recorded() {
-    // A client's queue has no room for the bot's update and the grant.
-    let (mut engine, bot) = manned(2);
+fn a_full_observer_queue_does_not_block_a_player_taking_a_bots_gun() {
+    let (mut engine, _) = manned(2);
     let id = join(&mut engine, OTHERS);
     let peer = engine.peers.get_mut(&id).unwrap();
     peer.shared_queue_limit = 4;
@@ -1806,14 +1780,9 @@ fn a_request_a_bot_cannot_make_room_for_is_recorded() {
     for _ in 0..3 {
         peer.queue_shared(Vec::new());
     }
-    walk(&mut engine, 1.);
-    for ms in [1000, 1010] {
-        ask(&mut engine, 5, 0, ms);
-        assert_eq!(denial(&engine).as_deref(), Some("bunker_seat_occupied"));
-    }
-    assert_eq!(bot_seat(&engine, bot), Some(0));
-    let budget = "hospital_turret_publication_budget_exceeded";
-    assert_eq!(refusals(&engine), [refused("player_took_seat", budget)]);
+    board(&mut engine, 5, 0, 1000);
+    assert_eq!(player_seat(&engine), Some((5, 0)));
+    assert!(engine.peers[&id].replication_backlogged);
 }
 
 #[test]
@@ -3161,41 +3130,12 @@ fn a_walk_ends_with_the_bots_life_side_or_match() {
 }
 
 #[test]
-fn a_gun_with_no_grants_left_for_bots_sends_for_nobody() {
-    let spend = |engine: &mut World| {
-        let world = engine.bunker_world.as_mut().unwrap();
-        let turret = world.hospital_turrets.get_mut(&5).unwrap();
-        while let Ok((mut next, _)) = turret.mount_bot(1, 1) {
-            next.revoke();
-            *turret = next;
-        }
-    };
+fn a_post_at_the_last_version_can_still_send_for_a_bot() {
     let mut engine = staffed(2, &DEFENDERS);
     destroy(&mut engine, 6);
-    spend(&mut engine);
-    let written = engine.writer.len();
-    for ms in (1000..200_000).step_by(250) {
-        tick(&mut engine, ms);
-        assert_eq!(open_from(&engine), NEVER);
-    }
-    assert_eq!(engine.writer.len(), written, "nothing to say");
-    // Spent under a bot's feet, it turns back once.
-    let (mut engine, bot, now) = crew_at(Step::Walking);
-    spend(&mut engine);
-    for ms in (now + 50..now + 100_000).step_by(250) {
-        tick(&mut engine, ms);
-        assert_eq!(open_from(&engine), NEVER);
-    }
-    assert!(at_work(&engine, bot));
-    assert_eq!(records(&engine, "bot_crew_assigned").len(), 1);
-    assert_eq!(
-        crew_rows(&engine, "bot_crew_released"),
-        [(5, bot, "gun_unavailable".into())]
-    );
-    // The turret's next reset brings bots back.
-    engine.bunker_world.as_mut().unwrap().reset();
-    tick(&mut engine, 300_000);
-    tick(&mut engine, 310_250);
+    advance_to_last_version(&mut engine);
+    tick(&mut engine, 1000);
+    tick(&mut engine, 11_250);
     assert!(walker(&engine, 5).is_some());
 }
 

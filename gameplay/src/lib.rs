@@ -1787,13 +1787,18 @@ impl<W: Write> Engine<W> {
                 .map(|(player, _)| player),
         )
     }
-    fn ground_gunner_accepts_ground_target(&self, actor: &Active) -> bool {
+    fn ground_gunner_accepts_ground_target(&self, actor: &Active, target: u16) -> bool {
         match self.ground_gunner_kind(actor) {
             Some(ground_turrets::PolicyKind::Apc) => {
                 self.domination_gameplay.is_some()
                     || self.interdiction_ground.is_some()
                     || (self.acquisition_gameplay.is_some()
-                        && actor.ground_seat.is_some_and(|s| s.seat > 1))
+                        && actor.ground_seat.is_some_and(|s| s.seat > 1)
+                        // Acquisition APCs and Escorts are both attackers.
+                        && self.ground_vehicles.as_ref().is_some_and(|catalog| {
+                            catalog.has_truck_crews()
+                                && catalog.vehicle_source(target).is_some_and(|source| source.spawn_type == 7)
+                        }))
             }
             Some(ground_turrets::PolicyKind::Escort) => self.acquisition_gameplay.is_some(),
             Some(ground_turrets::PolicyKind::Truck) => {

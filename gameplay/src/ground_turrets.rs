@@ -691,7 +691,7 @@ impl<W: Write> Engine<W> {
             .ok_or("ground_turret_seat_required")?
             .clone();
         if entering {
-            let (next, definition) = turret.mount(actor)?;
+            let (next, definition) = turret.mount(actor, self.v212.is_some())?;
             return Ok((next, Some(definition)));
         }
         turret.revoke();

@@ -185,7 +185,7 @@ fn a_hospital_passenger_the_client_shows_at_the_turret_leaves_the_gunner_there()
     peer.mounted_bunker = Some(5);
     peer.mounted_seat = Some(0);
     let (turret, _) = engine.bunker_world.as_ref().unwrap().hospital_turrets[&5]
-        .mount(peer)
+        .mount(peer, engine.v212.is_some())
         .unwrap();
     engine
         .bunker_world

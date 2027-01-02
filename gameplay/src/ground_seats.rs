@@ -322,12 +322,10 @@ impl<W: Write> Engine<W> {
         free <= held
     }
 
-    /// Without port rules a 2.12 APC substitutes the lowest free passenger
-    /// seat for a gunport request. Refusing it
-    /// would hold a gunner or driver there: the client is not told, and its next
-    /// change-seat request names the same seat.
+    /// Before combat or without port rules, substitute the lowest free
+    /// passenger seat. Otherwise the client keeps requesting the same port.
     ///
-    /// Configured ports pass through. For an unserved port, `None` leaves
+    /// Active ports pass through. For an unserved port, `None` leaves
     /// the request to be refused when no passenger seat is free or
     /// the actor is already a passenger. The client asks from a passenger seat
     /// only when no wheel or gun is open to it, and another passenger seat
@@ -337,9 +335,13 @@ impl<W: Write> Engine<W> {
         actor: &Active,
         vehicle_index: u16,
         requested: u32,
+        now: Duration,
     ) -> Option<u8> {
         let catalog = self.ground_vehicles.as_ref()?;
-        if !catalog.is_unserved_gunport(vehicle_index, requested) {
+        let inactive = (2..=4).contains(&requested)
+            && catalog.seat_gun(vehicle_index, requested).is_some()
+            && (!self.match_started || !self.round_combat_allowed(now));
+        if !inactive && !catalog.is_unserved_gunport(vehicle_index, requested) {
             return None;
         }
         let seats = &catalog.vehicle(vehicle_index)?.passenger_seats;

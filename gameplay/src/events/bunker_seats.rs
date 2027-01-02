@@ -153,13 +153,7 @@ impl<W: Write> Engine<W> {
         match &decoded.message {
             Ok(protocol::GameMessage::MountSeat(request)) => {
                 if let Some((index, bot, may_stay)) = self.bot_in_requested_seat(*request, now) {
-                    if request.seat_id == 0
-                        && let Err(code) = self.room_for_bot_and_gun_updates()
-                    {
-                        self.note_refused_request(bot, code, now, wall)?;
-                    } else {
-                        self.bot_makes_room(bot, index, may_stay, now, wall)?;
-                    }
+                    self.bot_makes_room(bot, index, may_stay, now, wall)?;
                 }
             }
             _ if accepted_owner_route => {
@@ -192,18 +186,6 @@ impl<W: Write> Engine<W> {
             }
             Err(code) => self.note_refused_request(bot, code, now, wall),
         }
-    }
-
-    /// Whether every other client's queue takes the bot's update and then the
-    /// turret's grant.
-    fn room_for_bot_and_gun_updates(&self) -> Result<(), &'static str> {
-        self.check_hospital_turret_queue(
-            self.peers
-                .values()
-                .filter(|peer| peer.initial_objects.is_some()),
-            2,
-            |_| 0,
-        )
     }
 
     /// (hospital, bot, whether it may take another seat there): the bot to
@@ -340,17 +322,9 @@ pub(super) fn mount<W: Write>(
             plan.hospital_turret = Some((index, turret));
         }
         if seat == 0 {
-            let staged = ctx
-                .engine
-                .check_hospital_turret_queue(
-                    ctx.engine
-                        .peers
-                        .values()
-                        .filter(|peer| peer.initial_objects.is_some()),
-                    1,
-                    |_| 0,
-                )
-                .and_then(|_| world.unwrap().hospital_turrets[&index].mount(active));
+            let staged = ctx.engine.check_player_gun_queue(1).and_then(|_| {
+                world.unwrap().hospital_turrets[&index].mount(active, ctx.engine.v212.is_some())
+            });
             match staged {
                 Ok((next, items)) => {
                     definition = Some(items);

@@ -252,7 +252,8 @@ impl<W: Write> Engine<W> {
         let policy = self
             .ground_damage_policy()
             .ok_or("acquisition_ground_damage_unconfigured")?;
-        let ground_gunner = self.ground_gunner_accepts_ground_target(actor);
+        let ground_gunner =
+            self.ground_gunner_accepts_ground_target(actor, request.defender as u16);
         let truck_gunner =
             self.ground_gunner_kind(actor) == Some(ground_turrets::PolicyKind::Truck);
         // A qualified hospital primary reaches the same Ground targets as an
@@ -580,6 +581,40 @@ mod tests {
         );
         assert!(policy.bullet_amount(19, 2, damage, 0.5, 0, true).is_err());
         assert!(policy.bullet_amount(19, 1, damage, 0.5, 16, true).is_err());
+    }
+
+    #[test]
+    fn gunport_round_must_clear_rating_before_coverage() {
+        let damage = TargetDamageParameters {
+            amount: 35.,
+            armor_pierce: 0.,
+            armor_redux: 0.,
+        };
+        for (rating, coverage, expected) in [(65., 0.95, 0.), (50., 0.97, 0.), (25., 0.92, 0.8)] {
+            let policy = Policy {
+                friendly_fire_multiplier: 0.5,
+                profiles: vec![Profile {
+                    vehicle_type_token: 19,
+                    faction: 1,
+                    max_health: 100.,
+                    critical_loss_percent_per_second: 1.,
+                    armor: Armor {
+                        rating,
+                        prevention: 1.,
+                        coverage: [coverage; 4],
+                    },
+                }],
+                areas: vec![
+                    Area {
+                        armor_area: 0,
+                        multiplier: 1.
+                    };
+                    11
+                ],
+            };
+            let hp = policy.bullet_amount(19, 1, damage, 1., 0, false).unwrap();
+            assert!((hp - expected).abs() < 0.00001);
+        }
     }
 
     #[test]

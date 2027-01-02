@@ -370,7 +370,9 @@ impl<W: Write> Engine<W> {
         let left = own
             .map(|seat| self.ground_roles(index, seat.into()))
             .unwrap_or_default();
-        if (taken.gunner || left.gunner) && (!accepted_route || !self.round_combat_allowed(now)) {
+        if (taken.gunner || left.gunner) && (!accepted_route || !self.round_combat_allowed(now))
+            || (taken.gunner && seat > 1 && !self.match_started)
+        {
             return Some("ground_turret_mount_not_allowed");
         }
         if (taken.driver || left.driver) && (!accepted_route || self.match_terminal.is_some()) {
@@ -448,6 +450,7 @@ fn ground_mount<W: Write>(
         active,
         requested.vehicle_id as u16,
         requested.seat_id,
+        ctx.now,
     );
     let request = protocol::MountSeat {
         seat_id: substitute.map_or(requested.seat_id, u32::from),
@@ -547,19 +550,9 @@ fn stage_ground_turret_seat<W: Write>(
     index: u16,
     entering: bool,
 ) -> Result<ground_vehicles::TurretUpdate, &'static str> {
-    // Only taking the gun waits for room in every queue. Leaving it publishes
-    // one update per player like any other exit, and one slow player's full
-    // queue must not hold the gunner in the vehicle.
     if entering {
         ctx.engine
-            .check_hospital_turret_queue(
-                ctx.engine
-                    .peers
-                    .values()
-                    .filter(|peer| peer.initial_objects.is_some()),
-                1,
-                |_| 0,
-            )
+            .check_player_gun_queue(1)
             .map_err(|_| "ground_turret_publication_budget_exceeded")?;
     }
     let (turret, definition) = ctx

@@ -162,9 +162,21 @@ do), so other players go round from the gun.
 
 With the optional `gunports` table in the APC rules, the server admits the
 requested port and counts all 16 places. Each gun gets a separate owner,
-aim and inventory version. Changing guns releases the old one in the same
-update. A late join gets all four guns before the APC. Bots still crew only
-the wheel and roof and yield their places to players.
+aim and inventory version. Before combat, a driver who requests a port
+gets the lowest free passenger seat, just as with the table omitted. Changing
+guns releases the old owner before granting the next gun in the same update.
+A late join gets all four guns before the APC. Bots still crew only the wheel
+and roof and yield their places to players.
+
+For protocol 1793, the port, roof and bunker guns advance their inventory
+version from 255 to 1. In the 2.12 program, the turret inventory writer
+(0x3bbe34 calling 0x3d6eb8) skips zero. The client copies the byte to its
+selected items (0x5d47bc) and compares for equality (0x5d4424). This supports
+reuse after a full cycle. Each grant still clears readiness and requires the
+current occupant's own report. The byte alone cannot identify a replay from
+a full cycle ago. On this protocol a full observer queue no longer vetoes
+a player's mount or aim report. Only that recipient enters the existing
+`replication_backlogged` cleanup path.
 
 The 2.12 APC property files select a mounted primary from turret definition
 1 for all three ports. The server rotates each authored seat offset with
@@ -174,6 +186,22 @@ Aim, firing and credited damage follow the mounted primary path. The client
 controls traverse, fire rate and cooling. The server checks the grant,
 equipment version and hit route, without simulating those timers. View,
 weapon effects and protection still need a retail client check.
+
+All three port weapons in 2.12 `weapons.lua` select the same hitscan round
+in `hitscanammo.lua`. It has 35 vehicle damage, zero vehicle armour pierce and
+zero armour reduction. Material penetration is a separate property. The APC
+properties supply no alternative port weapon. The 2.12 skill table includes
+turret heat and cooling modifiers. No port ammunition swap, damage boost or
+armour penetration modifier was found.
+
+With the vehicle properties, `vehicle_damagemodel.lua` and the 11 unit
+multipliers in `vehicle_collision_info.lua`, the worker calculates **zero**
+damage against APC armour (65) or Escort armour (50). Acquisition also
+rejects the port-to-Escort route because both vehicles belong to the attackers.
+A full-penetration hit on an enemy truck passes (35 − 25) × (1 − 0.92)
+= **0.8 HP** before wire quantization. Check `ground_bullet_hit.amount_hp`
+on an eligible truck in Acquisition or Domination. In Interdiction, expect
+unchanged APC health. Test kill credit against an enemy on foot in all three.
 
 To enable the ports, run `tools/extraction/project-retail-v212-gunports.py`
 outside public data paths with matching 2.12 `--game-archive`, `--item-catalog`,

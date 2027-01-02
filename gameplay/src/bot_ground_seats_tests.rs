@@ -2189,10 +2189,10 @@ fn a_gunner_killed_by_a_volume_or_a_respawn_leaves_no_grant() {
     }
 }
 
-/// The grant would have to be refused: the bot must not give way for nothing.
+/// A requested gun takes priority over a slow observer on 1793.
 #[test]
-fn a_bot_keeps_the_gun_while_another_players_queue_has_no_room_for_the_grant() {
-    for room in [2, 3] {
+fn a_bot_gives_up_the_gun_even_when_an_observers_queue_is_full() {
+    for room in [0, 2, 3] {
         let (mut engine, vehicle, bot) = fixture(Escort);
         let own = player(&engine);
         ready_on_foot(&mut engine, 9, 11);
@@ -2208,14 +2208,13 @@ fn a_bot_keeps_the_gun_while_another_players_queue_has_no_room_for_the_grant() {
             other.queue_shared(vec![0]);
         }
         let refused = ask(&mut engine, &mut seen, vehicle, GUN, 1600);
-        let moved = room == 3;
-        assert_eq!(refused.is_none(), moved, "{refused:?}");
-        assert_eq!(own_seat(&engine) == Some(GUN), moved);
-        assert_eq!(bot_seat(&engine, bot) == Some((GUN, GUN)), !moved);
-        assert_eq!(
-            records(&engine, "bot_seat_refused").len(),
-            usize::from(!moved)
-        );
+        assert_eq!(refused, None);
+        assert_eq!(own_seat(&engine), Some(GUN));
+        assert_ne!(bot_seat(&engine, bot), Some((GUN, GUN)));
+        assert!(records(&engine, "bot_seat_refused").is_empty());
+        if room == 0 {
+            assert!(engine.peers.values().next().unwrap().replication_backlogged);
+        }
     }
 }
 

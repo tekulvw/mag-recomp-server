@@ -244,7 +244,7 @@ pub(crate) struct Runtime {
     pub(crate) rocket_magazine: Option<crate::hospital_rocket_runtime::Magazine>,
 }
 
-/// The version from which a turret is granted to players only. Each grant takes
+/// On 1740, the version from which a turret is granted to players only. Each grant takes
 /// the next one, a `u8` that only `Runtime::reset` puts back, and at its end
 /// nobody can be granted the gun. Bots that keep changing seats must not use
 /// up the players' share of a round.
@@ -333,15 +333,19 @@ impl Runtime {
     pub(crate) fn mount(
         &self,
         actor: &Active,
+        v212: bool,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
         let CharacterLife::Alive { generation, .. } = actor.life else {
             return Err("hospital_turret_requires_living_owner");
         };
-        self.grant_to(Gunner::Player {
-            reservation: actor.reservation.id.clone(),
-            player: actor.reservation.player,
-            generation,
-        })
+        self.grant_to(
+            Gunner::Player {
+                reservation: actor.reservation.id.clone(),
+                player: actor.reservation.player,
+                generation,
+            },
+            v212,
+        )
     }
 
     /// As [`Self::mount`], for bot `index` in life `generation`, while there
@@ -350,27 +354,35 @@ impl Runtime {
         &self,
         index: u16,
         generation: u32,
+        v212: bool,
     ) -> Result<(Self, InventoryDefinition), &'static str> {
-        if self.bot_grants_exhausted() {
+        if self.bot_grants_exhausted(v212) {
             return Err("hospital_turret_bot_grants_exhausted");
         }
-        let (mut next, definition) = self.grant_to(Gunner::Bot { index, generation })?;
+        let (mut next, definition) = self.grant_to(Gunner::Bot { index, generation }, v212)?;
         // A bot reports no heat, and the last player's is not its gun's.
         next.aim.overheat_info = None;
         Ok((next, definition))
     }
 
     /// Whether bots are refused the turret until its next [`Self::reset`].
-    pub(crate) fn bot_grants_exhausted(&self) -> bool {
-        self.version >= PLAYERS_ONLY_FROM_VERSION
+    pub(crate) fn bot_grants_exhausted(&self, v212: bool) -> bool {
+        !v212 && self.version >= PLAYERS_ONLY_FROM_VERSION
     }
 
-    fn grant_to(&self, gunner: Gunner) -> Result<(Self, InventoryDefinition), &'static str> {
+    fn grant_to(
+        &self,
+        gunner: Gunner,
+        v212: bool,
+    ) -> Result<(Self, InventoryDefinition), &'static str> {
         let mut next = self.clone();
-        next.version = self
-            .version
-            .checked_add(1)
-            .ok_or("hospital_turret_grants_exhausted")?;
+        // The 2.12 item reports echo this byte and compare for equality.
+        // The native turret inventory advances 255 to 1, reserving zero.
+        next.version = match self.version.checked_add(1) {
+            Some(version) => version,
+            None if v212 => 1,
+            None => return Err("hospital_turret_grants_exhausted"),
+        };
         next.grant = Some(Grant {
             gunner,
             primary: None,
@@ -868,6 +880,21 @@ impl<W: Write> Engine<W> {
             return Err("hospital_turret_late_join_budget_exceeded");
         }
         Ok(packets)
+    }
+
+    /// A slow observer must not veto another player's mount. On 1793
+    /// queue_shared marks only that recipient for normal backlog cleanup.
+    pub(crate) fn check_player_gun_queue(&self, packets: usize) -> Result<(), &'static str> {
+        if self.v212.is_some() {
+            return Ok(());
+        }
+        self.check_hospital_turret_queue(
+            self.peers
+                .values()
+                .filter(|peer| peer.initial_objects.is_some()),
+            packets,
+            |_| 0,
+        )
     }
 
     pub(crate) fn check_hospital_turret_queue<'a>(

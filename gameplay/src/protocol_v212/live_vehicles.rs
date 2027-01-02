@@ -632,6 +632,19 @@ impl Pending {
                 *out_mask |= 1 << TURRET;
                 let allowed = cx.fields.allowed(TURRET);
                 let mut list = BitOut::new();
+                // The engine releases the old gun first. Slot order alone
+                // would grant a lower-numbered gun before that release.
+                if self.turrets.len() == 2
+                    && cx.map.vehicles().gunports != 0
+                    && self.turrets.last_key_value().is_some_and(|(_, fields)| {
+                        fields[2]
+                            .as_ref()
+                            .is_some_and(|owner| owner.reader().read(16) == Ok(NO_OWNER))
+                    })
+                    && let Some((slot, mut release)) = self.turrets.pop_last()
+                {
+                    write_object(&mut list, slot, &mut release, allowed, notes)?;
+                }
                 for (slot, fields) in &mut self.turrets {
                     write_object(&mut list, *slot, fields, allowed, notes)?;
                 }

@@ -1638,3 +1638,49 @@ fn gunport_pool_and_owner_reports_round_trip_without_aliasing_other_guns() {
         assert_eq!(n, mask.count_ones() as u16 * 3);
     }
 }
+
+#[test]
+fn gunport_releases_before_roof_grant_on_wire() {
+    use super::super::live_vehicles::Vehicles;
+    use crate::{
+        ground_seats::{PassengerSeat, transition_guns},
+        ground_vehicles::TurretUpdate,
+    };
+    let vehicles = Vehicles::parse(Some("ground,turret"), Some("3"))
+        .unwrap()
+        .with_gunports(1)
+        .unwrap();
+    let map = IndexMap::default().with_vehicles(vehicles);
+    let seat = PassengerSeat {
+        vehicle_index: 0,
+        seat: 1,
+    };
+    let grant = TurretUpdate {
+        index: 0,
+        turret_owner: Some(9),
+        ..Default::default()
+    };
+    let update = transition_guns(
+        20,
+        5,
+        9,
+        seat.character_state(),
+        None,
+        (None, Some(grant), Some(32)),
+        retail(),
+    )
+    .unwrap();
+    let done = to_v212(&update, 1, u32::MAX, &map);
+    let (mut b, _, mask) = header_212(&done.bytes);
+    assert_eq!(mask, 1 << 1 | 1 << 3 | 1 << 21);
+    assert_eq!(b.read(17), Ok(65536));
+    assert_eq!(b.read(22), Ok(0));
+    skip(&mut b, 17 + 23 + 32 + 1);
+    for (slot, owner) in [(48, 65535), (32, 9)] {
+        assert_eq!(b.read(17), Ok(65536 + slot));
+        assert_eq!(b.read(3), Ok(1));
+        assert_eq!(b.read(16), Ok(owner));
+        assert_eq!(b.read(6), Ok(0));
+    }
+    assert_eq!(b.read(1), Ok(0));
+}

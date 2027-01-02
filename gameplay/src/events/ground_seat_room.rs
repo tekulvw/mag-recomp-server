@@ -90,7 +90,7 @@ impl<W: Write> Engine<W> {
         let index = request.vehicle_id as u16;
         // As `ground_mount` reads it.
         let seat = self
-            .ground_gunport_substitute(active, index, request.seat_id)
+            .ground_gunport_substitute(active, index, request.seat_id, now)
             .map_or(request.seat_id, u32::from);
         let request = seats::GroundMountRequest::new(
             protocol::MountSeat {
@@ -255,19 +255,12 @@ impl<W: Write> Engine<W> {
     }
 
     /// Whether the gun can be granted to the active player once its bot is out
-    /// of the way: every other client's queue takes the updates of two bots
-    /// that move and then the grant.
+    /// of the way. Legacy clients also need room for both bots and the grant.
     fn room_for_ground_gun_updates(&self, vehicle: u16) -> Result<(), &'static str> {
         if let (Some(active), Some(_)) = (&self.active, self.ground_turret_policy(vehicle)) {
             self.ground_turret_seat_change(active, vehicle, true)?;
         }
-        self.check_hospital_turret_queue(
-            self.peers
-                .values()
-                .filter(|peer| peer.initial_objects.is_some()),
-            3,
-            |_| 0,
-        )
+        self.check_player_gun_queue(3)
     }
 
     /// Record why `bot` cannot make room for the player who asked.

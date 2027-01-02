@@ -1243,9 +1243,7 @@ gun request the bot's `generation`. An applied request is followed by a
   `bot_gun_bunker_full`;
 - a release of a bot in a bunker seat: `bot_not_alive` (dead or downed) and
   `bot_seat_exit_unavailable` (the server knows no position to put it at);
-- turret: `hospital_turret_bot_grants_exhausted` (bots have taken this turret so
-  often in this match that the rest is kept for players) and
-  `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
+- turret: `hospital_turret_publication_budget_exceeded` (a client is too far behind to be
   sent its new owner; try again).
 
 One 2.12 client on one map has confirmed that it frees the gun when the bot leaves

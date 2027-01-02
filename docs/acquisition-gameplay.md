@@ -299,8 +299,11 @@ to enable seats 2–4 and raise the total capacity to 16.
 Moving exits use the current pose and collision checks. Destruction ejects
 occupants and revokes grants before the existing Ground reinforcement cycle.
 The stock infantry rocket and ordinary frag paths can damage operational APCs
-when their source-backed resources are active. A 2.12 port gun can hit an
-Escort or a crewed truck through the existing vehicle damage policy.
+when their source-backed resources are active. In all six 2.12 profiles the APCs
+and Escorts belong to team 0 and the trucks to team 1. The only Ground
+target allowed for a port gun is a truck with crew support enabled.
+A full-penetration hit on an enemy truck does
+[0.8 HP before quantization](ground-vehicles.md#212-apc-gunports).
 
 ## Field hospitals
 

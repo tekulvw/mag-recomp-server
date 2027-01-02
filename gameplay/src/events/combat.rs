@@ -32,7 +32,10 @@ pub(super) fn hit<W: Write>(
                 PolicyKind::Truck => "ground_truck_primary_requires_active_round",
             })
         } else if request.defender >> 16 != 0x0380
-            && !(ground_target && ctx.engine.ground_gunner_accepts_ground_target(ctx.active))
+            && !(ground_target
+                && ctx
+                    .engine
+                    .ground_gunner_accepts_ground_target(ctx.active, request.defender as u16))
             && !vehicle_helo_primary
         {
             Some(match kind {

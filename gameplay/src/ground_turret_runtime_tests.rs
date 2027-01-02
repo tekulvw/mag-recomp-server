@@ -1159,6 +1159,7 @@ pub(crate) fn port_policies(index: u16) -> BTreeMap<u16, Policy> {
 
 pub(crate) fn port_engine() -> Engine<Vec<u8>> {
     let mut engine = v212_apc();
+    engine.match_started = true;
     let grounds = engine.ground_vehicles.as_mut().unwrap();
     grounds.set_turret_policies(port_policies(8));
     engine
@@ -1297,17 +1298,14 @@ fn gunport_reports_stay_with_their_grant_and_leave_together() {
     );
 }
 
-/// Synthetic saturation, independent of a map's admission or squad limits.
-/// Construct seats directly so there is no matchmaking cost in the measurement.
-#[test]
-fn gunport_full_fleet_snapshots_and_world_ticks() {
+/// A synthetic Interdiction-sized fleet. Seat actors directly to exclude admission.
+fn fleet(ports: bool, players: u16, place: impl Fn(u16) -> (u16, u8)) -> Engine<Vec<u8>> {
     use crate::{
         ground_seats::PassengerSeat,
         hospital_turret_wire::{Fields, Pitch, Yaw},
         protocol_v212::{
             OptIn,
             live::{Dialect, LiveConfig},
-            live_objects::{BitIn, to_v212},
         },
     };
     let mut engine = driver_engine(0);
@@ -1325,10 +1323,16 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
     for i in 0..16 {
         catalog.set_spawn_type(i, 3);
     }
-    catalog.set_turret_policies((0..16).flat_map(port_policies).collect());
+    catalog.set_turret_policies(
+        (0..16)
+            .flat_map(port_policies)
+            .filter(|(key, _)| ports || *key < 32)
+            .collect(),
+    );
     engine.ground_runtime =
         Some(crate::acquisition_ground_runtime::Runtime::from_catalog(catalog).unwrap());
-    assert_eq!(catalog.batch_count(), 2);
+    let batches = catalog.batch_count();
+    assert_eq!(batches, if ports { 2 } else { 1 });
     let mut config = LiveConfig::default()
         .with_vehicles(Some("ground,turret"), Some("3"), None)
         .unwrap();
@@ -1339,16 +1343,17 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
             .with_gunports(catalog.gunport_mask())
             .unwrap(),
     );
-    for player in 0..256u16 {
+    for player in 0..players {
         let mut fixture = driver_engine(0);
         ready_on_foot(&mut fixture, 0, 10);
         let mut actor = fixture.active.take().unwrap();
         actor.reservation.id = format!("synthetic-reservation-{player:04}");
         actor.reservation.player = player;
-        actor.ground_vehicle_batch = 2;
+        actor.ground_vehicle_batch = batches;
+        let (vehicle_index, seat) = place(player);
         let seat = PassengerSeat {
-            vehicle_index: player / 16,
-            seat: (player % 16) as u8,
+            vehicle_index,
+            seat,
         };
         actor.ground_seat = Some(seat);
         actor.owner_fields.state = Some(seat.character_state());
@@ -1356,7 +1361,10 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
             let (gun, _) = engine.ground_turret_seat_change(&actor, key, true).unwrap();
             let (gun, _) = gun
                 .report(Fields {
-                    primary: Some(primary(3)),
+                    primary: Some(InventoryItem {
+                        ammo_count: 201,
+                        ..primary(3)
+                    }),
                     secondary: Some(InventoryItem {
                         gear_slot: 1,
                         ammo_count: 0,
@@ -1376,6 +1384,16 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
         engine.peers.insert(actor.reservation.id.clone(), actor);
     }
     engine.active = engine.peers.remove("synthetic-reservation-0000");
+    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
+    engine.enable_world_ticks();
+    engine
+}
+
+#[test]
+fn gunport_full_fleet_snapshots_and_world_ticks() {
+    use crate::protocol_v212::live_objects::{BitIn, to_v212};
+    let mut engine = fleet(true, 256, |player| (player / 16, (player % 16) as u8));
+    let config = engine.v212.unwrap().config();
     assert_eq!(engine.active_ground_gunners().len(), 64);
     let mut slots = BTreeSet::new();
     let start = std::time::Instant::now();
@@ -1439,8 +1457,7 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
     }
     eprintln!("gunport fleet checked snapshot {:?}", start.elapsed());
     assert_eq!(slots.len(), 64);
-    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
-    engine.enable_world_ticks();
+
     let mut micros = Vec::new();
     for tick in 1..=100 {
         let start = std::time::Instant::now();
@@ -1455,4 +1472,233 @@ fn gunport_full_fleet_snapshots_and_world_ticks() {
         "gunport fleet 100 idle ticks us median={} p95={} max={}",
         micros[49], micros[94], micros[99]
     );
+}
+
+fn live_ports() -> Engine<Vec<u8>> {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{Dialect, LiveConfig},
+    };
+    let mut engine = port_engine();
+    mount(&mut engine, 8, 0, 15).unwrap();
+    assert_eq!(own_seat(&engine), Some(0));
+    let mut config = LiveConfig::default()
+        .with_vehicles(Some("ground,turret"), Some("3"), None)
+        .unwrap();
+    config.indices = config
+        .indices
+        .with_vehicles(config.indices.vehicles().with_gunports(1 << 8).unwrap());
+    engine.v212 = Some(Dialect::new(OptIn::from_value(Some("1")).unwrap(), config));
+    engine
+}
+
+#[test]
+fn gunport_before_combat_moves_driver_to_passenger() {
+    let mut engine = live_ports();
+    engine.match_started = false;
+    assert_eq!(own_seat(&engine), Some(0));
+    mount(&mut engine, 8, 2, 30).unwrap();
+    assert_eq!(logged_mount(&engine), (json!(2), json!(5), Value::Null));
+    assert_eq!(own_seat(&engine), Some(5));
+    assert_eq!(engine.ground_driver_owner(8), None);
+    assert!(!engine.ground_turret(40).unwrap().has_grant());
+    engine.match_started = true;
+    mount(&mut engine, 8, 2, 40).unwrap();
+    assert_eq!(own_seat(&engine), Some(2));
+}
+
+#[test]
+fn gunport_and_roof_wrap_without_reusing_equipped_state() {
+    let mut engine = live_ports();
+    for seat in 1..=4 {
+        let key = gun_key(8, seat).unwrap();
+        for version in (3..=255).chain(1..=3) {
+            let (gun, definition) = engine
+                .ground_turret_seat_change(engine.active.as_ref().unwrap(), key, true)
+                .unwrap();
+            assert_eq!(definition.unwrap().version, version);
+            assert!(gun.shown().primary.is_none());
+            let item = |v| crate::hospital_turret_wire::Fields {
+                primary: Some(primary(v)),
+                ..Default::default()
+            };
+            assert!(
+                gun.report(item(if version == 1 { 255 } else { version - 1 }))
+                    .is_err()
+            );
+            let (gun, _) = gun.report(item(version)).unwrap();
+            engine
+                .ground_runtime
+                .as_mut()
+                .unwrap()
+                .install_turret(key, gun);
+        }
+    }
+}
+
+#[test]
+fn gunport_slow_observer_cannot_veto_mount_or_aim() {
+    use crate::hospital_turret_wire::{Fields, Yaw};
+    for aim in [false, true] {
+        let mut engine = live_ports();
+        if aim {
+            mount(&mut engine, 8, 2, 20).unwrap();
+        }
+        let live = engine.v212.take();
+        ready_on_foot(&mut engine, 1, 25);
+        ready_on_foot(&mut engine, 2, 30);
+        focus(&mut engine, 0);
+        engine.v212 = live;
+        engine.enable_world_ticks();
+        let slow = engine.peers.get_mut("synthetic-reservation-0001").unwrap();
+        slow.ready_for_updates = false;
+        slow.queue_shared(vec![0]);
+        slow.shared_queue_limit = slow.ordinary_shared_len();
+        let other = "synthetic-reservation-0002";
+        engine.peers.get_mut(other).unwrap().ready_for_updates = false;
+        let before = engine.peers[other].pending_shared.len();
+        if aim {
+            let fields = Fields {
+                primary: Some(primary(3)),
+                yaw: Some(Yaw::new(19).unwrap()),
+                ..Default::default()
+            };
+            report(
+                &mut engine,
+                20,
+                TurretUpdate {
+                    index: 40,
+                    fields,
+                    ..Default::default()
+                },
+                None,
+                40,
+            )
+            .unwrap();
+            assert_eq!(engine.ground_turret_snapshot(40).unwrap().fields, fields);
+        } else {
+            let mut bytes = 0x0228u16.to_be_bytes().to_vec();
+            for word in [0x0100_0008u32, 2, 0x0380_0000] {
+                bytes.extend(word.to_be_bytes());
+            }
+            let result = engine.handle(client_event(0, 40, &bytes), Duration::from_millis(40), 1);
+            assert!(result.ok, "{:?}", result.error);
+            assert_eq!(own_seat(&engine), Some(2));
+        }
+        assert!(engine.peers["synthetic-reservation-0001"].replication_backlogged);
+        assert!(!engine.peers[other].replication_backlogged);
+        assert!(engine.peers[other].pending_shared.len() > before);
+    }
+}
+
+fn client_event(player: u16, tick: u32, bytes: &[u8]) -> crate::Request {
+    crate::Request::Event {
+        v: crate::BRIDGE_VERSION,
+        request_id: format!("gun-{tick}-{player}"),
+        reservation_id: format!("synthetic-reservation-{player:04}"),
+        world_id: 1,
+        player_id: player,
+        transport: crate::Transport::Udp,
+        direction: crate::Direction::ClientToServer,
+        rt_type: 0x3d,
+        plugin_id: Some(1),
+        payload_hex: protocol::encode_hex(bytes),
+    }
+}
+
+/// Hold fanout at 32 clients. Each gunner fires a round every 100 ms.
+/// Include the inbound and outbound 1793 conversions, not client packet construction.
+#[test]
+fn gunport_firing_tick_cost() {
+    use crate::{
+        hospital_turret_wire::{Fields, Yaw},
+        protocol_v212::live_objects::to_v212,
+    };
+    use std::time::Instant;
+    for ports in [false, true] {
+        let mut engine = fleet(ports, 32, |player| {
+            (
+                player % 16,
+                if player < 16 {
+                    1
+                } else if ports {
+                    2
+                } else {
+                    5
+                },
+            )
+        })
+        .with_per_recipient_reply_budget();
+        let gunners = if ports { 32 } else { 16 };
+        assert_eq!(engine.active_ground_gunners().len(), usize::from(gunners));
+        engine.max_log = u64::MAX;
+        engine.match_started = true;
+        let map = engine.v212.unwrap().config().indices;
+        let mut world = Vec::new();
+        let mut total = Vec::new();
+        let mut relays = 0;
+        for tick in 1..=200u32 {
+            let now = Duration::from_millis(u64::from(tick) * 50);
+            // Measure only the busy frames, with every shot arriving together.
+            if tick % 2 == 1 {
+                let idle = engine.tick_world(now, 1, format!("tick-{tick}"));
+                assert!(idle.ok, "{:?}", idle.error);
+                continue;
+            }
+            let mut elapsed = Duration::ZERO;
+            for player in 0..gunners {
+                let key = player % 16 + 32 * (player / 16);
+                let fields = Fields {
+                    primary: Some(InventoryItem {
+                        ammo_count: 201 - (tick / 2) as u8,
+                        ..primary(3)
+                    }),
+                    yaw: Some(Yaw::new(tick as u16).unwrap()),
+                    ..Default::default()
+                };
+                let row = TurretUpdate {
+                    index: key,
+                    fields,
+                    ..Default::default()
+                };
+                let packet = TurretUpdate::encode_gun_rows(
+                    tick + 10,
+                    tick * 50,
+                    &[row],
+                    engine.wire_profile,
+                    if ports { u16::MAX } else { 0 },
+                )
+                .unwrap()
+                .remove(0);
+                let request =
+                    client_event(player, tick, &to_v212(&packet, 1, u32::MAX, &map).bytes);
+                let start = Instant::now();
+                let response = engine.handle(request, now, 1);
+                elapsed += start.elapsed();
+                assert!(response.ok, "{:?}", response.error);
+                relays += response.messages.len();
+                assert_eq!(
+                    engine.ground_turret(key).unwrap().shown().primary,
+                    fields.primary,
+                    "tick {tick} player {player}"
+                );
+            }
+            let start = Instant::now();
+            let response = engine.tick_world(now, 1, format!("tick-{tick}"));
+            let duration = start.elapsed();
+            assert!(response.ok, "{:?}", response.error);
+            relays += response.messages.len();
+            world.push(duration.as_micros());
+            total.push((elapsed + duration).as_micros());
+        }
+        assert_eq!(engine.active_ground_gunners().len(), usize::from(gunners));
+        assert!(relays >= usize::from(gunners) * 100 * 31, "{relays}");
+        for (label, mut samples) in [("world", world), ("events + world", total)] {
+            samples.sort_unstable();
+            eprintln!(
+                "{gunners} gunners, {relays} messages, {label} us median={} p95={} max={}",
+                samples[49], samples[94], samples[99]
+            );
+        }
+    }
 }

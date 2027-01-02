@@ -180,7 +180,7 @@ impl<W: Write> Engine<W> {
             let (next, items) = self
                 .ground_turret(index)
                 .ok_or("bot_seat_turret_unqualified")?
-                .mount_bot(bot, generation)?;
+                .mount_bot(bot, generation, self.v212.is_some())?;
             (Gun::Granted(next), Some(gun_owner(index, bot, Some(items))))
         } else if left.gunner {
             (Gun::Released, Some(gun_owner(index, u16::MAX, None)))

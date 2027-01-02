@@ -960,7 +960,7 @@ impl<W: Write> Engine<W> {
             .bunker_world
             .as_ref()
             .and_then(|world| world.hospital_turrets.get(&index))
-            .is_none_or(hospital_turrets::Runtime::bot_grants_exhausted);
+            .is_none_or(|gun| gun.bot_grants_exhausted(self.v212.is_some()));
         if bot.dev_held {
             Some("dev_hold")
         } else if !self.round_combat_allowed(now) {
@@ -1936,7 +1936,7 @@ impl<W: Write> Engine<W> {
         let spent = world
             .hospital_turrets
             .get(&index)
-            .is_none_or(hospital_turrets::Runtime::bot_grants_exhausted);
+            .is_none_or(|gun| gun.bot_grants_exhausted(self.v212.is_some()));
         if spent {
             *retry_at = NEVER;
             return;

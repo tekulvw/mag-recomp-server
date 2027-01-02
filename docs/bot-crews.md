@@ -101,9 +101,9 @@ crews, a bunker destroyed with a player inside, and a bot firing the gun of a ve
   and otherwise 10 seconds. **(Not confirmed.)**
 - **You ask for the gun while the bot has it:** the server gives it to you at
   once, and the bot's leaving reaches your game before your own seat does **(not
-  confirmed)**. From inside the bunker the client does not ask. While the bot has
-  the gun, every client's queue of updates needs two free places for this instead
-  of one, of 512 or more; a client that full is about to be disconnected anyway.
+  confirmed)**. From inside the bunker the client does not ask. On 1793 the two updates
+  go into each observer's queue in order. An observer that runs out of room
+  is marked for backlog cleanup without blocking the player.
 - **You have the gun.** You can aim and fire it, and the bot gets out of the
   bunker within the same second **(seen; whether your shots hit was not tested)**.
   It then goes back to its normal work, and no bot takes the gun while you have
@@ -262,8 +262,8 @@ when the turret is wrecked. That the turret is about to fall does not make it le
 A gun that lost its gunner gets another bot after **10 seconds**, one whose walker
 turned back at the next look. A wrecked turret gets one once it works again.
 
-Once a turret has been taken about 200 times, by players or bots, since it was last
-reset, bots leave it to players.
+On 1793 the [turret inventory version](ground-vehicles.md#212-apc-gunports)
+wraps for bots and players alike. Taking the gun repeatedly cannot exhaust it.
 
 A gun that wants a bot and has had none to send for **10 seconds** says why in a
 `bot_crew_unreachable` record.
@@ -459,7 +459,7 @@ but a gun no bot can fire.
     With no bots on that side, `reason` is `no_bots`. It is recorded once, and again only
     after a bot had the gun or when the `reason` is another, at most every 10 seconds. A
     gun kept free for a player, one left for a minute and one whose turret is wrecked have
-    no such record, and neither has one bots leave to players after about 200 grants.
+    no such record.
 - `bot_seat`, for every seat a bot takes, changes or leaves: `object_index` (the
   bot), `generation` (its life), `bunker_index`, `from_seat` and `to_seat` (0 is
   the gun, `null` is on foot), `reason`, `exit` and, when it boards, `ended` (the
@@ -494,7 +494,6 @@ but a gun no bot can fire.
   | `bot_seat_occupied`, `bot_seat_bunker_full` | somebody has the seat, or every place in the bunker is taken |
   | `bot_seat_turret_destroyed`, `bot_seat_bunker_not_operational` | the turret is wrecked, or the bunker destroyed |
   | `bot_seat_side_mismatch` | the bunker belongs to the other side now |
-  | `hospital_turret_bot_grants_exhausted` | the turret has been taken about 200 times and is left to players |
   | `bot_not_alive` | the bot is dead or downed |
   | `bot_seat_exit_unavailable` | the server knows no position to put the bot at |
 

@@ -1093,7 +1093,10 @@ impl<W: Write> Engine<W> {
     }
 
     fn stage_turret_aim_budget(&self, plan: &mut EventPlan) {
-        if plan.hospital_aim_packets.is_empty() && plan.ground_turret_packets.is_empty() {
+        // On 1793 queue_shared enforces the bound at each recipient.
+        if self.v212.is_some()
+            || (plan.hospital_aim_packets.is_empty() && plan.ground_turret_packets.is_empty())
+        {
             return;
         }
         // A single owner update can also finish a grenade launched before
