@@ -26,6 +26,7 @@ pub(crate) fn resolve_manifest_path(directory: &Path, child: &mut PathBuf) -> io
 /// The catalogs that can qualify an equipped item as a throwable.
 #[derive(Clone, Copy)]
 pub(crate) struct ThrowCatalogs<'a> {
+    pub depot: bool,
     pub items: &'a item_catalog::ItemCatalog,
     pub smoke: Option<&'a smoke_grenades::Catalog>,
     pub gas: Option<&'a gas_grenades::Catalog>,
@@ -50,7 +51,27 @@ pub(crate) fn grenade_parameters(
                 .variant(faction, item)
                 .map(|v| v.parameters())
         })
-        .or_else(|| catalogs.items.grenade(item).ok())
+        .or_else(|| {
+            // Unlike the special variants, combat frag metadata is keyed
+            // only by item. The 2.12 Armory supplies the faction binding.
+            if catalogs.depot && !catalogs.items.retail_armory()?.offers(faction, item) {
+                return None;
+            }
+            catalogs.items.grenade(item).ok()
+        })
+}
+
+/// Resolve the gear named by the client in the inventory published for
+/// this life, including a single inventory after a weapon exchange.
+pub(crate) fn grenade_item(
+    kit: Option<&replication::CharacterLoadout>,
+    gear: u8,
+    depot: bool,
+) -> Option<u16> {
+    if !GRENADE_GEARS.contains(&gear) || (gear == infantry_rockets::GEAR_SLOT && !depot) {
+        return None;
+    }
+    kit?.current_inventory()?.slots[usize::from(gear)]
 }
 
 /// A new life's stock for each equipment gear, from that gear's own item.
@@ -58,14 +79,11 @@ pub(crate) fn initial_grenade_counts(
     catalogs: ThrowCatalogs<'_>,
     faction: u8,
     kit: Option<&replication::CharacterLoadout>,
-) -> [u8; 2] {
+) -> [u8; GRENADE_GEARS.len()] {
     GRENADE_GEARS.map(|gear| {
-        kit.and_then(|kit| {
-            kit.current_inventory()
-                .and_then(|inventory| inventory.slots[usize::from(gear)])
-        })
-        .and_then(|item| grenade_parameters(catalogs, faction, item))
-        .map_or(0, |parameters| parameters.initial_count)
+        grenade_item(kit, gear, catalogs.depot)
+            .and_then(|item| grenade_parameters(catalogs, faction, item))
+            .map_or(0, |parameters| parameters.initial_count)
     })
 }
 
@@ -389,6 +407,10 @@ impl<W: Write> Engine<W> {
         Ok(self)
     }
 
+    pub(super) fn uses_depot_gear(&self) -> bool {
+        self.v212.is_some() && self.depot_grenades_enabled()
+    }
+
     pub(super) fn grenade_parameters(
         &self,
         faction: u8,
@@ -396,6 +418,7 @@ impl<W: Write> Engine<W> {
     ) -> Option<item_catalog::GrenadeParameters> {
         grenade_parameters(
             ThrowCatalogs {
+                depot: self.uses_depot_gear(),
                 items: &self.item_catalog,
                 smoke: self.smoke_grenades.as_deref(),
                 gas: self.gas_grenades.as_deref(),

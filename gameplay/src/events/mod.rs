@@ -1296,6 +1296,7 @@ impl<W: Write> Engine<W> {
             }
         }
         let wire_profile = self.wire_profile;
+        let depot = self.uses_depot_gear();
         let active = self.active.as_mut().unwrap();
         if let Some((update, report)) = decoded.owner_update()
             && update.header.client_index == 0
@@ -1507,6 +1508,7 @@ impl<W: Write> Engine<W> {
                         .or_else(|| active.equipped_loadout());
                     let counts = resources::initial_grenade_counts(
                         resources::ThrowCatalogs {
+                            depot,
                             items: &self.item_catalog,
                             smoke: self.smoke_grenades.as_deref(),
                             gas: self.gas_grenades.as_deref(),

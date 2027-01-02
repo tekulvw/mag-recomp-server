@@ -295,6 +295,7 @@ fn a_new_life_counts_each_equipment_gear_from_its_own_item() {
     let engine = sabotage_fixture();
     let actor = engine.active.as_ref().unwrap();
     let catalogs = resources::ThrowCatalogs {
+        depot: false,
         items: &engine.item_catalog,
         smoke: engine.smoke_grenades.as_deref(),
         gas: None,
@@ -305,21 +306,21 @@ fn a_new_life_counts_each_equipment_gear_from_its_own_item() {
     // Frag stock from the frag catalog, smoke stock from the smoke rules.
     assert_eq!(
         resources::initial_grenade_counts(catalogs, faction, Some(&kit)),
-        [1, 2]
+        [1, 2, 0]
     );
     kit.inventories[0].slots.swap(4, 5);
     assert_eq!(
         resources::initial_grenade_counts(catalogs, faction, Some(&kit)),
-        [2, 1]
+        [2, 1, 0]
     );
     kit.inventories[0].slots[4] = None;
     kit.inventories[0].slots[5] = Some(0);
     assert_eq!(
         resources::initial_grenade_counts(catalogs, faction, Some(&kit)),
-        [0, 0]
+        [0, 0, 0]
     );
     assert_eq!(
         resources::initial_grenade_counts(catalogs, faction, None),
-        [0, 0]
+        [0, 0, 0]
     );
 }

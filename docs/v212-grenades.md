@@ -48,11 +48,24 @@ only for worlds that negotiate 1793. Protocol 1740 retains its own rules.
 
 ## Runtime and live checks
 
-* Throw from gear 4 and gear 5. Check `fire_grenade` for `projectile_created`,
-  `ammo_index` and `ammo_remaining`. Each special starts at two. Check
-  `human_static_resupply_tick` for the pulse's `after` and `gear5_after`.
-  The existing soft count logs `ammo_over_budget` and accepts a valid throw
-  when the server may have missed a refill.
+* Equip smoke in Heavy (gear 3) and throw twice. The worker uses the
+  current life's equipped item to distinguish frag, smoke, flash and gas
+  from a launcher. Check `fire_grenade` for `projectile_created=true`,
+  `ammo_index=3` and `ammo_remaining` dropping from two to one to zero.
+  The independent `projectile_index` identifies the canister. A third
+  throw before refill gets `grenade_ammo_exhausted`. A refusal returns
+  the requested free projectile slot to the owner and leaves live slots
+  alone. A static supply pulse logs `gear3_item`, `gear3_before` and
+  `gear3_after` in `human_static_resupply_tick`.
+* Repeat from gears 4 and 5. Their separate counters keep the existing
+  soft limit and log `ammo_over_budget` for an unwitnessed refill. Check
+  `after` and `gear5_after` for those gears. Choosing another loadout
+  takes effect at spawn. Reviving or exchanging a primary weapon keeps
+  the remaining throws.
+* A death before detonation or a disconnect removes the flying canister.
+  The worker needs an authenticated owner terminal and position to create
+  a cloud. An existing cloud survives death until expiry. Releasing the
+  reservation removes its clouds.
 * Observe smoke from a second client and join while it is active. Check
   `smoke_terminals` for `created`, `volume_index` and a 30000 ms duration.
   Verify disappearance and index reuse. Bot sight treats the authored 8 m

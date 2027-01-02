@@ -402,9 +402,9 @@ fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
 ) -> Result<Option<[u32; 5]>, D::Error> {
     <[u32; 5]>::deserialize(deserializer).map(Some)
 }
-/// Both loadout equipment gears can hold a throwable. The client names the
-/// gear it threw from in the launch request's ammo index.
-pub(crate) const GRENADE_GEARS: [u8; 2] = [4, 5];
+/// The Depot also permits equipment in Heavy. Keep gears 4 and 5 first
+/// for the existing supply audit fields.
+pub(crate) const GRENADE_GEARS: [u8; 3] = [4, 5, infantry_rockets::GEAR_SLOT];
 
 impl Active {
     /// Whether its EnterGame counts: it claimed, reported ready and was given
@@ -414,17 +414,18 @@ impl Active {
     }
     /// Remaining throws for the item in an equipment gear.
     fn grenade_count(&self, gear: u8) -> u8 {
-        if gear == GRENADE_GEARS[1] {
-            self.gear5_grenade_remaining
-        } else {
-            self.grenade_remaining
+        match gear {
+            infantry_rockets::GEAR_SLOT => self.gear3_grenade_remaining,
+            5 => self.gear5_grenade_remaining,
+            _ => self.grenade_remaining,
         }
     }
     fn set_grenade_count(&mut self, gear: u8, remaining: u8) {
-        if gear == GRENADE_GEARS[1] {
-            self.gear5_grenade_remaining = remaining;
-        } else {
-            self.grenade_remaining = remaining;
+        match gear {
+            infantry_rockets::GEAR_SLOT => self.gear3_grenade_remaining = remaining,
+            5 => self.gear5_grenade_remaining = remaining,
+            4 => self.grenade_remaining = remaining,
+            _ => unreachable!("not a grenade gear"),
         }
     }
     /// Equipment published for this life is independent of future saved edits.
@@ -1411,6 +1412,8 @@ struct Active {
     projectile_replicas: projectile_replication::ProjectileReplicas,
     projectile_cleanup: [Option<ProjectileCleanup>; projectile::MAX_PROJECTILE_SLOTS],
     projectile_publications: Vec<ProjectilePublication>,
+    /// Heavy hand grenades have no connection to the launcher's magazine.
+    gear3_grenade_remaining: u8,
     /// Remaining throws for the item in equipment gear 4.
     grenade_remaining: u8,
     /// Remaining throws for the item in the second equipment gear, 5.

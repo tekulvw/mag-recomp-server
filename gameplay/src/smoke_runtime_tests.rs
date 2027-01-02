@@ -1193,3 +1193,6 @@ fn v212_gas_bombardment_jitter_preserves_shared_cooldown_and_legacy_timing() {
         }
     }
 }
+
+#[path = "smoke_heavy_tests.rs"]
+mod heavy;

@@ -154,8 +154,10 @@ static collision world instead:
   death notices, statistics and rewards.
 
 Vehicles, objectives, guided launchers, underbarrel launchers and static
-resupply refills are not handled in Sabotage. A gear-3 item without a launcher
-row is refused with `infantry_rocket_gear_empty` (nothing equipped),
+resupply refills are not handled in Sabotage by this launcher path.
+With [2.12 Depot grenades](v212-grenades.md) enabled, a qualified gear-3
+hand grenade goes directly to the grenade path. For requests reaching the
+launcher path, a missing launcher row is refused with `infantry_rocket_gear_empty` (nothing equipped),
 `infantry_rocket_guided_launcher_unqualified` (a guided launcher) or
 `infantry_rocket_weapon_unqualified` (anything else). Coverage outside the static
 world's verified physics regions is only as complete as that world.
