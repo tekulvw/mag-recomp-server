@@ -262,7 +262,19 @@ impl<'a> GroundBlastPlan<'a> {
             }
             let location = self.rules.location(&creation, pose, dose.origin)?;
             let friendly = self.source.team == creation.team;
-            let amount = if dose.frag_slot_and_generation.is_some() {
+            let resistance = engine.vehicle_mine_resistance(dose.projectile_id, vehicle.key);
+            let amount = if resistance != 0. {
+                // Apply the signed driver modifier after any NonImpact falloff.
+                // The policy still handles friendly scaling and armor.
+                let raw = dose.damage.amount * location.falloff(scale);
+                self.policy.classified_vehicle_blast_amount(
+                    &creation,
+                    raw.mul_add(resistance, raw),
+                    1.,
+                    location,
+                    friendly,
+                )?
+            } else if dose.frag_slot_and_generation.is_some() {
                 self.policy.classified_vehicle_blast_amount(
                     &creation,
                     dose.damage.amount,
@@ -313,6 +325,9 @@ impl<'a> GroundBlastPlan<'a> {
                 "health_before_quarter_points":health_before,
                 "health_after_quarter_points":after.get(index).unwrap().health_quarter_points,
             });
+            if resistance != 0. {
+                row["vehicle_mine_resistance"] = json!(resistance);
+            }
             if let Some((slot, generation)) = dose.frag_slot_and_generation {
                 row["slot"] = json!(slot);
                 row["generation"] = json!(generation);

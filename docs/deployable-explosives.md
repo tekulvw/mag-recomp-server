@@ -248,3 +248,30 @@ passing behind cover, a moving hostile vehicle, shooting, interaction,
 remote byte, kill feed, XP, persistence through death and round cleanup
 on a real 1793 client.
 Synthetic tests cannot establish client compatibility.
+
+## Driver resistance to vehicle mines
+
+On 1793, the worker reads the current driver's owned
+`kCharModVehicleMineResistance` from the ordinary `--skill-catalog` input.
+No extra resource or switch is needed. Include `ground` in
+`MAG_GAMEPLAY_V212_VEHICLES` for drivable targets. The 2.12
+`character_skills.zpr` lists −0.1 each for rows 127–129. The skill loop
+at 0x6fa8e0–0x6fa9b0 adds each owned row through 0x36f6f0. The leadership
+table has no entry for this modifier.
+
+In the 2.12 ELF above, the check at 0xdcf78c–0xdcf79c accepts triggers
+2 and 3. Registration at 0x413410–0x413550 identifies these as Vehicle
+and CharacterAndVehicle. Remote ammo 28 uses Player (4), so C4 gets no
+reduction. Only the AT mines qualify among supported explosives.
+The driver lookup at 0x6d6890 stops at role 0 (VehicleOperatorSeat,
+0x43e41c–0x43e428), even when empty. After any NonImpact falloff,
+0xdcfd20–0xdcfd24 adds damage times modifier 105, before friendly
+scaling and armour.
+
+For each vehicle and generation hit, use the live seat just before
+applying that blast. An exit or death already processed in the same
+tick removes the benefit. A later change cannot alter that hit.
+Passengers, bots and missing modifiers give no reduction. Only a
+nonzero adjustment adds `vehicle_mine_resistance` to that vehicle's
+`deployable_blast.ground` entry. Compare `location`, `radial_scale`
+and `amount_hp` at the same point with and without a skilled driver.

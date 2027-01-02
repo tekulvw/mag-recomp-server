@@ -93,6 +93,44 @@ impl<W: Write> Engine<W> {
             .is_some_and(|m| m.source.projectile_id == id && m.cone(offset, m.rule.blast_cos))
     }
 
+    // Read the live seat before committing any effects of this blast. A latched
+    // contact remembers a position, never a driver. Bots have no owned skills.
+    pub(crate) fn vehicle_mine_resistance(
+        &self,
+        id: u32,
+        key: crate::acquisition_ground_runtime::Key,
+    ) -> f32 {
+        if self.v212.is_none() || id >> 24 != 4 {
+            return 0.;
+        }
+        let Some(mine) = self
+            .deployables
+            .as_ref()
+            .and_then(|s| s.live.get(&(id as u16)))
+        else {
+            return 0.;
+        };
+        // 2.12 accepts Vehicle and CharacterAndVehicle. Remote uses Player (4).
+        if mine.source.projectile_id != id
+            || mine.rule.kind != Kind::Vehicle
+            || self
+                .ground_runtime
+                .as_ref()
+                .and_then(|g| g.get(key.index))
+                .is_none_or(|v| v.key != key)
+        {
+            return 0.;
+        }
+        self.peers
+            .values()
+            .chain(self.active.iter())
+            .find(|a| {
+                a.reservation.world == mine.source.world
+                    && self.ground_driver_authority(a, key.index)
+            })
+            .map_or(0., |a| a.modifiers.value("kCharModVehicleMineResistance"))
+    }
+
     fn sample_mine_targets(&mut self, now: Duration) -> Vec<Target> {
         let state = self.deployables.as_ref().unwrap();
         let elapsed = state.sampled.map_or(CHECK, |t| now.saturating_sub(t));

@@ -18,7 +18,7 @@ pub(crate) fn fixture(target: u16, team: u8, enabled: bool) -> Engine<Vec<u8>> {
     fixture_with_drivers(target, team, enabled, false)
 }
 
-fn fixture_with_drivers(
+pub(crate) fn fixture_with_drivers(
     target: u16,
     team: u8,
     enabled: bool,

@@ -1303,3 +1303,6 @@ fn stationary_placement_reports_each_live_player_gate() {
         assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
     }
 }
+
+#[path = "resistance_tests.rs"]
+mod resistance;
