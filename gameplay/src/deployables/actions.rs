@@ -4,8 +4,8 @@ use crate::{
 };
 
 enum Change {
-    Place(Box<Mine>, Vec<u8>),
-    Remove(u16, bool),
+    Place(Box<Mine>, Option<u16>),
+    Remove(u16),
     Remote(Vec<u16>),
     Hit(u16, f32),
 }
@@ -25,6 +25,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<bool> {
         let a = self.active.as_ref().ok_or("no_reservation")?;
         let state = self.deployables.as_ref().ok_or("deployables_disabled")?;
+        let mut cleanup = None;
         let (action, detail, change) = match &event.message {
             Ok(GameMessage::FireGrenade(req)) => {
                 let gear = req.ammo_index;
@@ -38,10 +39,30 @@ impl<W: Write> Engine<W> {
                 else {
                     return Ok(false);
                 };
+                // A placement never creates a flying projectile, even on success.
+                // Return only the sender's free, authenticated prediction slot.
+                cleanup = self
+                    .free_owner_projectile_slot(a, req)
+                    .map(|slot| {
+                        crate::projectile_replication::ProjectileRemoval {
+                            slot,
+                            object_index: a.reservation.player,
+                        }
+                        .encode_with_profile(
+                            1,
+                            now.as_millis() as u32,
+                            self.wire_profile,
+                        )
+                    })
+                    .transpose()?;
                 (
                     "place",
                     json!({"gear":gear,"item":item,"slot":req.projectile_index,"position":req.position,"target":req.target_id}),
-                    self.plan_placement(a, state, req, (item, *rule), now),
+                    if cleanup.is_some() {
+                        self.plan_placement(a, state, req, (item, *rule), now)
+                    } else {
+                        Err("mine_invalid_or_busy_projectile_slot")
+                    },
                 )
             }
             Ok(GameMessage::Hit(hit)) if hit.defender >> 24 == 4 => (
@@ -97,17 +118,14 @@ impl<W: Write> Engine<W> {
             || a.initial_objects.is_none()
         {
             Err("mine_requires_live_on_foot_player")
-        } else if state.last.get(&allocation).is_some_and(|(time, bytes)| {
-            now.saturating_sub(*time) < Duration::from_millis(100)
-                || (bytes == event.bytes && now.saturating_sub(*time) < Duration::from_secs(1))
-        }) {
-            Err("mine_duplicate_or_too_fast")
         } else {
             change
         };
         let outcome = match &change {
-            Ok(Change::Place(m, _)) => json!({"index":m.index(),"source":m.source,"squad":m.squad}),
-            Ok(Change::Remove(_, pickup)) => json!({"pickup":pickup}),
+            Ok(Change::Place(m, retired)) => {
+                json!({"index":m.index(),"source":m.source,"replaced":retired})
+            }
+            Ok(Change::Remove(index)) => json!({"disarmed":index}),
             Ok(Change::Hit(_, hp)) => json!({"damage":hp}),
             _ => Value::Null,
         };
@@ -118,32 +136,31 @@ impl<W: Write> Engine<W> {
             }),
             wall,
         )?;
+        if let Some(packet) = cleanup {
+            self.active.as_mut().unwrap().queue_shared(packet);
+        }
         let Ok(change) = change else { return Ok(true) };
         let state = self.deployables.as_mut().unwrap();
-        state.last.insert(allocation, (now, event.bytes.to_vec()));
         match change {
-            Change::Place(m, cleanup) => {
+            Change::Place(m, retired) => {
+                state.last.insert(allocation, now);
+                if let Some(index) = retired {
+                    state.live.remove(&index);
+                }
+                state.dirty = true;
                 let key = (allocation, m.source.life_generation, m.source.item);
                 *state.spent.entry(key).or_default() += 1;
                 state.cursor = (m.index() + 1) % CAP;
                 state.live.insert(m.index(), *m);
-                self.active.as_mut().unwrap().queue_shared(cleanup);
             }
             Change::Remote(indices) => {
                 for index in indices {
                     state.live.get_mut(&index).unwrap().fired = true
                 }
             }
-            Change::Remove(index, pickup) => {
-                let m = state.live.remove(&index).unwrap();
-                if pickup
-                    && let Some(count) =
-                        state
-                            .spent
-                            .get_mut(&(allocation, m.source.life_generation, m.source.item))
-                {
-                    *count = count.saturating_sub(1);
-                }
+            Change::Remove(index) => {
+                state.live.remove(&index);
+                state.dirty = true;
             }
             Change::Hit(index, hp) => {
                 let mine = state.live.get_mut(&index).unwrap();
@@ -165,29 +182,13 @@ impl<W: Write> Engine<W> {
         let CharacterLife::Alive { generation, .. } = a.life else {
             return Err("mine_life_required");
         };
-        if req.shooter_client_index != a.reservation.player
-            || req.shooter_id != 0x0380_0000 | u32::from(a.reservation.player)
-        {
-            return Err("mine_unowned_shooter");
-        }
         let allowed_gear = if rule.kind == Kind::Remote {
             req.ammo_index == 7
         } else {
             crate::GRENADE_GEARS.contains(&req.ammo_index)
         };
-        if !allowed_gear
-            || req.projectile_index
-                >= u16::from(crate::projectile::projectile_slot_count(self.wire_profile))
-        {
-            return Err("invalid_mine_gear_or_slot");
-        }
-        let slot = req.projectile_index as u8;
-        if a.hospital_rocket_flights.occupies(slot)
-            || a.infantry_rocket_state.occupies(slot)
-            || a.projectiles.get(slot).is_some_and(|f| !f.completed)
-            || self.projectile_cleanup_pending(a, slot)
-        {
-            return Err("mine_projectile_slot_busy");
+        if !allowed_gear {
+            return Err("invalid_mine_gear");
         }
         if state
             .spent
@@ -201,17 +202,29 @@ impl<W: Write> Engine<W> {
         if state
             .last
             .get(&a.allocation_sequence)
-            .is_some_and(|(t, _)| now.saturating_sub(*t) < Duration::from_secs(1))
+            .is_some_and(|t| now.saturating_sub(*t) < Duration::from_secs(1))
         {
             return Err("mine_refire");
         }
+        // The active limit spans lives and refills. A triggered blast is
+        // committed and must finish, even if the owner places another mine.
+        let owned = state
+            .live
+            .values()
+            .filter(|m| m.current(a, self.round_number) && m.source.item == item && !m.fired);
+        let retired = if owned.clone().count() >= usize::from(rule.count) {
+            owned.min_by_key(|m| m.placed).map(Mine::index)
+        } else {
+            None
+        };
         let index = (0..CAP)
             .map(|i| (i + state.cursor) % CAP)
             .find(|i| !state.live.contains_key(i))
+            .or(retired)
             .ok_or("mine_pool_full")?;
         let feet = point(a.tracking.sample.ok_or("mine_pose_required")?.position);
         let mut origin = req.position;
-        if length(delta(feet, origin)) > 2.5 || (feet[1] - origin[1]).abs() > 1.5 {
+        if length(delta(feet, origin)) > 2.5 || origin[1] < feet[1] - 1.5 {
             return Err("mine_out_of_reach");
         }
         // The reported point must have support. Lift the blast a little clear of the surface.
@@ -220,7 +233,7 @@ impl<W: Write> Engine<W> {
         let floor = world
             .raycast_row_bounded(
                 [x, y + 0.25, z],
-                [x, y - 2., z],
+                [x, f64::from(feet[1]) - 1.5, z],
                 world.query_row(collision::PROJECTILE_QUERY_LAYER),
                 &mut 50000,
             )
@@ -230,7 +243,10 @@ impl<W: Write> Engine<W> {
         origin[1] = floor.position[1] as f32 + 0.08;
         let mut eye = feet;
         eye[1] += 1.;
-        if (origin[1] - feet[1]).abs() > 1.5 || !self.mine_visible(eye, origin)? {
+        if length(delta(feet, origin)) > 2.5
+            || (origin[1] - feet[1]).abs() > 1.5
+            || !self.mine_visible(eye, origin)?
+        {
             return Err("mine_placement_obstructed");
         }
         let [x, y, z, w] = req.rotation_xyzw;
@@ -258,7 +274,7 @@ impl<W: Write> Engine<W> {
         };
         let m = Mine {
             source,
-            squad: a.squad_catalog.squad_index(),
+            spawn_index: a.spawn_inventory_index,
             rule,
             origin,
             forward: dir.map(|x| x / magnitude),
@@ -266,30 +282,30 @@ impl<W: Write> Engine<W> {
             placed: now,
             damage: 0.,
             fired: false,
+            exploded: None,
         };
         m.packet(0, now, self.wire_profile)?;
-        let cleanup = crate::projectile_replication::ProjectileRemoval {
-            slot,
-            object_index: a.reservation.player,
-        }
-        .encode_with_profile(1, now.as_millis() as u32, self.wire_profile)?;
-        Ok(Change::Place(Box::new(m), cleanup))
+        Ok(Change::Place(Box::new(m), retired))
     }
 
     fn plan_mine_interaction(&self, a: &Active, state: &State, index: u16) -> Result<Change> {
         let m = state.live.get(&index).ok_or("mine_missing")?;
-        let owner = m.current(a, self.round_number);
+        let detector = a.equipped_loadout().is_some_and(|kit| {
+            kit.current_inventory()
+                .is_some_and(|inv| inv.slots.contains(&Some(DETECTOR)))
+        });
         let mut eye = point(a.tracking.sample.ok_or("mine_pose_required")?.position);
         eye[1] += 1.;
         if m.fired
             || m.source.world != a.reservation.world
-            || (!owner && m.source.team == a.team())
+            || !detector
+            || (m.source.team == a.team() && !m.current(a, self.round_number))
             || length(delta(eye, m.origin)) > 2.5
             || !self.mine_visible(eye, m.origin)?
         {
             return Err("mine_interaction_denied");
         }
-        Ok(Change::Remove(index, owner))
+        Ok(Change::Remove(index))
     }
 
     fn plan_mine_hit(

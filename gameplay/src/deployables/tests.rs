@@ -41,6 +41,7 @@ fn world(wall: Option<f32>) -> World {
     ));
     let a = e.active.as_mut().unwrap();
     place(a, [100., 3., 99.]);
+    a.spawn_inventory_index = Some(0);
     let kit = &mut a.spawned_loadout.as_mut().unwrap().inventories[0];
     kit.slots[4] = Some(44);
     kit.slots[5] = Some(45);
@@ -116,10 +117,13 @@ fn placement_ownership_reach_and_life_limit() {
     let mut foreign = wire(42, 4, 100., e.wire_profile);
     foreign[1] = 0x10;
     dispatch(&mut e, &foreign, 1000).unwrap();
+    assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
     fire(&mut e, 4, 115., 1100);
     assert!(state(&e).live.is_empty());
+    e.drain_shared(Vec::new(), 1).unwrap();
     fire(&mut e, 4, 100., 1200);
     fire(&mut e, 4, 100., 1201);
+    assert_eq!(e.active.as_ref().unwrap().pending_shared.len(), 1);
     assert_eq!(state(&e).live.len(), 1);
     e.active.as_mut().unwrap().pending_shared.clear();
     fire(&mut e, 4, 100., 2300);
@@ -129,20 +133,31 @@ fn placement_ownership_reach_and_life_limit() {
     assert!(logs(&e).contains("mine_stock_exhausted"));
     e.active.as_mut().unwrap().life = CharacterLife::AwaitingRespawn { generation: 4 };
     e.tick_deployables(ms(3500), 1).unwrap();
-    assert!(state(&e).live.is_empty());
+    assert_eq!(state(&e).live.len(), 2);
+}
+fn detector(e: &mut World) {
+    e.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[5] = Some(7);
 }
 #[test]
-fn late_join_and_recovery_replay_native_objects() {
+fn late_join_and_disarm_replay_native_objects() {
     let mut e = planted(4, None);
     let id = victim(&e).allocation_sequence;
     e.deployables.as_mut().unwrap().recipients.remove(&id);
     e.tick_deployables(ms(1300), 1).unwrap();
-    assert_eq!(state(&e).recipients[&id][&0], ms(1000));
+    assert_eq!(state(&e).recipients[&id].known[&0], (ms(1000), false));
     let creation = victim(&e).pending_shared.back().unwrap().clone();
+    detector(&mut e);
     dispatch(&mut e, &[2, 0x39, 0, 0], 1400).unwrap();
     e.tick_deployables(ms(1400), 1).unwrap();
     assert!(state(&e).live.is_empty());
-    assert_eq!(state(&e).spent.values().sum::<u8>(), 0);
+    assert_eq!(state(&e).spent.values().sum::<u8>(), 1);
     let removal = victim(&e).pending_shared.back().unwrap().clone();
     assert!(creation.len() > removal.len());
     for packet in [creation, removal] {
@@ -168,7 +183,7 @@ fn moving_enemy_arms_then_takes_one_directional_blast() {
         e.active.as_ref().unwrap().last_damage.health_quarter_points,
         400
     );
-    assert!(state(&e).live.is_empty());
+    assert!(state(&e).live[&0].fired);
     e.tick_deployables(ms(1700), 1).unwrap();
     assert_eq!(victim(&e).last_damage.health_quarter_points, health);
 }
@@ -210,7 +225,7 @@ fn remote_requires_armed_owned_gear_and_applies_cover() {
             "{}",
             logs(&e)
         );
-        assert!(state(&e).live.is_empty());
+        assert!(state(&e).live[&0].fired);
     }
 }
 #[test]
@@ -277,7 +292,7 @@ fn shots_need_an_equipped_firearm_and_accumulate_authored_damage() {
     dispatch(&mut e, &hit, 1500).unwrap();
     assert_eq!(state(&e).live[&0].damage, 6., "{}", logs(&e));
     hit[8] = 2;
-    dispatch(&mut e, &hit, 1800).unwrap();
+    dispatch(&mut e, &hit, 1501).unwrap();
     assert!(state(&e).live[&0].fired);
     e.tick_deployables(ms(1850), 1).unwrap();
     assert!(logs(&e).contains("deployable_blast"));
@@ -289,9 +304,21 @@ fn enemy_disarm_is_range_checked_and_does_not_refund_the_owner() {
     let peer = e.peers.remove("synthetic-reservation-0000").unwrap();
     let owner = e.active.replace(peer).unwrap();
     e.peers.insert(owner.reservation.id.clone(), owner);
+    detector(&mut e);
     dispatch(&mut e, &[2, 0x39, 0, 0], 1200).unwrap();
     assert_eq!(state(&e).live.len(), 1);
+    e.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[5] = None;
     place(e.active.as_mut().unwrap(), [100., 3., 101.]);
+    dispatch(&mut e, &[2, 0x39, 0, 0], 1300).unwrap();
+    assert_eq!(state(&e).live.len(), 1);
+    detector(&mut e);
     dispatch(&mut e, &[2, 0x39, 0, 0], 1450).unwrap();
     assert!(state(&e).live.is_empty());
     assert_eq!(state(&e).spent.values().sum::<u8>(), 1);
@@ -309,7 +336,7 @@ fn seed(e: &mut World, kind: Kind, origin: Point) {
     m.source.match_id = a.reward_match_id.clone();
     m.source.life_generation = a.life.damage_health().unwrap().0;
     m.source.round = e.round_number;
-    m.squad = a.squad_catalog.squad_index();
+    m.spawn_index = a.spawn_inventory_index;
     m.rule = rule(kind);
     m.origin = origin;
     e.enable_deployables(Catalog::default());
@@ -377,15 +404,47 @@ fn remote_command_survives_the_real_1793_event_adapter_and_checks_the_sender() {
     assert!(state(&e).live[&0].fired);
 }
 #[test]
-fn a_1740_world_never_uses_the_installed_1793_rules() {
-    let mut e = world(None);
-    e.v212 = None;
-    let mut bytes = wire(1, 4, 100., e.wire_profile);
-    bytes[1] = 0x10;
-    dispatch(&mut e, &bytes, 1000).unwrap();
-    assert!(state(&e).live.is_empty());
-    assert!(!logs(&e).contains("\"op\":\"deployable\""));
+fn placement_is_exclusive_to_enabled_1793_and_otherwise_reaches_grenade_handler() {
+    for (retail, enabled) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut e = world(None);
+        if !retail {
+            e.v212 = None;
+        }
+        if !enabled {
+            e.deployables = None;
+        }
+        let mut bytes = wire(1, 4, 100., e.wire_profile);
+        bytes[1] = 0x10;
+        dispatch(&mut e, &bytes, 1000).unwrap();
+        if retail && enabled {
+            assert_eq!(state(&e).live.len(), 1);
+            assert!(!logs(&e).contains("unsupported_projectile_item_or_slot"));
+        } else {
+            assert!(logs(&e).contains("unsupported_projectile_item_or_slot"));
+            assert!(!logs(&e).contains("\"op\":\"deployable\""));
+        }
+    }
 }
+
+#[test]
+fn supply_pulse_restores_finite_stock_without_retiring_active_mines() {
+    let mut e = planted(4, None);
+    let (catalog, supply) =
+        crate::human_static_resupply::tests::sabotage_supply_at([100., 3., 99.]);
+    e.profile_static_resupply = Some(catalog);
+    dispatch(&mut e, &supply(0), 1100).unwrap();
+    e.tick_human_static_resupply(ms(2099), 1).unwrap();
+    assert_eq!(state(&e).spent.values().sum::<u8>(), 1);
+    e.tick_human_static_resupply(ms(2100), 1).unwrap();
+    assert_eq!(state(&e).spent.values().sum::<u8>(), 0);
+    assert_eq!(state(&e).live.len(), 1);
+    for t in [2400, 3500] {
+        e.active.as_mut().unwrap().pending_shared.clear();
+        fire(&mut e, 4, 100., t);
+    }
+    assert_eq!(state(&e).live.keys().copied().collect::<Vec<_>>(), [1, 2]);
+}
+
 #[test]
 fn friendly_fire_zero_spares_a_teammate_inside_a_remote_blast() {
     let mut e = world(None);
@@ -395,4 +454,307 @@ fn friendly_fire_zero_spares_a_teammate_inside_a_remote_blast() {
     e.tick_deployables(ms(1500), 1).unwrap();
     assert!(logs(&e).contains("deployable_blast"));
     assert_eq!(victim(&e).last_damage.health_quarter_points, 400);
+}
+
+fn deny_ten(e: &mut World) {
+    for i in 0..10 {
+        let t = 1000 + i * 100;
+        fire(e, 4, 150., t);
+        let a = e.active.as_ref().unwrap();
+        let removal = crate::projectile_replication::ProjectileRemoval {
+            slot: 0,
+            object_index: a.reservation.player,
+        }
+        .encode_with_profile(1, t as u32, e.wire_profile)
+        .unwrap();
+        assert_eq!(a.pending_shared.back(), Some(&removal), "denial {i}");
+        assert!(
+            e.peers
+                .values()
+                .all(|p| !p.pending_shared.contains(&removal))
+        );
+        e.drain_shared(Vec::new(), 1).unwrap();
+    }
+    assert!(state(e).live.is_empty());
+}
+
+#[test]
+fn ten_denials_return_the_owner_slot_for_frag_and_launcher() {
+    use crate::infantry_rocket_runtime::tests as rockets;
+    let mut e = world(None);
+    deny_ten(&mut e);
+    e.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[4] = Some(4);
+    fire(&mut e, 4, 100., 3000);
+    assert!(
+        e.active.as_ref().unwrap().projectiles.get(0).is_some(),
+        "{}",
+        logs(&e)
+    );
+
+    let mut launcher = rockets::fixture();
+    launcher.v212 = e.v212;
+    let a = launcher.active.as_mut().unwrap();
+    a.spawned_loadout.as_mut().unwrap().inventories[0].slots[4] = Some(44);
+    let faction = a.reservation.character.faction;
+    launcher.enable_deployables(Catalog(BTreeMap::from([(
+        (faction, 44),
+        rule(Kind::Personnel),
+    )])));
+    deny_ten(&mut launcher);
+    rockets::launch(&mut launcher, 0, 511, 3000);
+    fire(&mut launcher, 4, 150., 3200);
+    assert!(
+        launcher
+            .active
+            .as_ref()
+            .unwrap()
+            .infantry_rocket_state
+            .occupies(0)
+    );
+    assert!(!launcher.projectile_cleanup_pending(launcher.active.as_ref().unwrap(), 0));
+}
+
+#[test]
+fn standing_release_projects_to_nearby_visible_floor() {
+    let mut e = world(None);
+    let mut bytes = wire(1, 4, 100., e.wire_profile);
+    bytes[1] = 0x10;
+    bytes[6..10].copy_from_slice(&4.8f32.to_be_bytes());
+    dispatch(&mut e, &bytes, 1000).unwrap();
+    assert_eq!(state(&e).live[&0].origin, [100., 3.08, 100.]);
+}
+
+#[test]
+fn downed_revived_dead_and_same_loadout_owner_keeps_mines() {
+    let mut e = planted(4, None);
+    for (t, life) in [
+        (
+            1100,
+            CharacterLife::Incapacitated {
+                generation: 4,
+                downed: crate::incapacitation::Downed {
+                    deadline: ms(9000),
+                    accumulated_damage_hp: 0.,
+                },
+            },
+        ),
+        (
+            1200,
+            CharacterLife::Alive {
+                generation: 4,
+                health_quarter_points: 300,
+            },
+        ),
+        (1300, CharacterLife::AwaitingRespawn { generation: 4 }),
+        (
+            1400,
+            CharacterLife::Alive {
+                generation: 5,
+                health_quarter_points: 400,
+            },
+        ),
+    ] {
+        e.active.as_mut().unwrap().life = life;
+        e.tick_deployables(ms(t), 1).unwrap();
+        assert_eq!(state(&e).live.len(), 1, "{t}");
+    }
+    assert!(state(&e).spent.is_empty());
+    let a = e.active.as_mut().unwrap();
+    a.current_inventory_handle.as_mut().unwrap().inventory_index = 1;
+    a.spawn_inventory_index = Some(1);
+    a.life = CharacterLife::Alive {
+        generation: 6,
+        health_quarter_points: 400,
+    };
+    e.tick_deployables(ms(1600), 1).unwrap();
+    assert!(state(&e).live.is_empty());
+}
+
+#[test]
+fn fresh_life_replaces_oldest_at_active_limit() {
+    let mut e = world(None);
+    // Force the oldest entry to have the largest index.
+    e.deployables.as_mut().unwrap().cursor = CAP - 1;
+    fire(&mut e, 4, 100., 1000);
+    e.active.as_mut().unwrap().pending_shared.clear();
+    fire(&mut e, 4, 100., 2100);
+    let a = e.active.as_mut().unwrap();
+    a.life = CharacterLife::Alive {
+        generation: 5,
+        health_quarter_points: 400,
+    };
+    a.pending_shared.clear();
+    e.tick_deployables(ms(2500), 1).unwrap();
+    fire(&mut e, 4, 100., 3200);
+    assert_eq!(state(&e).live.keys().copied().collect::<Vec<_>>(), [0, 1]);
+}
+
+#[test]
+fn no_detector_no_owner_pickup() {
+    let mut e = planted(4, None);
+    dispatch(&mut e, &[2, 0x39, 0, 0], 1200).unwrap();
+    assert_eq!(state(&e).live.len(), 1);
+    assert_eq!(state(&e).spent.values().sum::<u8>(), 1);
+}
+
+#[test]
+fn loading_and_full_recipients_cannot_block_a_blast() {
+    let mut e = world(None);
+    let a = e.active.as_mut().unwrap();
+    a.pending_shared.clear();
+    a.ready_for_updates = false;
+    seed(&mut e, Kind::Personnel, [100., 3.08, 100.]);
+    e.tick_deployables(ms(1000), 1).unwrap();
+    let a = e.active.as_mut().unwrap();
+    assert!(a.pending_shared.is_empty());
+    a.ready_for_updates = true;
+    a.shared_queue_limit = 4;
+    a.queue_shared(vec![1]);
+    e.tick_deployables(ms(1100), 1).unwrap();
+    let a = e.active.as_mut().unwrap();
+    assert_eq!(a.pending_shared.len(), 1);
+    for _ in 0..3 {
+        a.queue_shared(vec![1]);
+    }
+    place_victim(&mut e, [100., 3., 102.]);
+    e.tick_deployables(ms(1300), 1).unwrap();
+    assert!(
+        victim(&e).last_damage.health_quarter_points < 400,
+        "{}",
+        logs(&e)
+    );
+    assert!(logs(&e).contains("deployable_blast"));
+}
+
+#[test]
+fn exploded_index_and_visual_survive_two_seconds() {
+    let mut e = planted(4, None);
+    place_victim(&mut e, [100., 3., 102.]);
+    e.tick_deployables(ms(1300), 1).unwrap();
+    let explosion = state(&e).live[&0]
+        .packet(2, ms(1300), e.wire_profile)
+        .unwrap();
+    assert_eq!(victim(&e).pending_shared.back(), Some(&explosion));
+    e.tick_deployables(ms(3299), 1).unwrap();
+    assert!(state(&e).live.contains_key(&0));
+    assert_eq!(victim(&e).pending_shared.back(), Some(&explosion));
+    e.tick_deployables(ms(3300), 1).unwrap();
+    assert!(state(&e).live.is_empty());
+    assert_eq!(
+        victim(&e).pending_shared.back(),
+        Some(&tick::inactive(0, ms(3300), e.wire_profile).unwrap())
+    );
+    assert_eq!(logs(&e).matches("deployable_blast").count(), 1);
+}
+
+#[test]
+fn vehicle_sweeps_across_three_metre_trigger() {
+    use crate::domination_structural_world::acquisition_frag_ground_damage::domination_tests;
+    for speed in [20., 25., 40.] {
+        let mut e = domination_tests::fixture(0, 1, true);
+        e.match_started = true;
+        let v = e.ground_runtime.as_ref().unwrap().get(0).unwrap();
+        let (key, mut pose) = (v.key, v.pose);
+        let mut origin = point(pose.position);
+        origin[2] += speed * 0.15;
+        origin[0] += 0.5;
+        seed(&mut e, Kind::Vehicle, origin);
+        e.deployables
+            .as_mut()
+            .unwrap()
+            .live
+            .get_mut(&0)
+            .unwrap()
+            .rule
+            .radius = 3.;
+        e.tick_deployables(ms(1000), 1).unwrap();
+        pose.position.z += speed * 0.3;
+        e.ground_runtime
+            .as_mut()
+            .unwrap()
+            .force_pose(key, pose)
+            .unwrap();
+        e.tick_deployables(ms(1300), 1).unwrap();
+        assert!(
+            logs(&e).contains("deployable_blast"),
+            "{speed} m/s {}",
+            logs(&e)
+        );
+    }
+}
+
+#[test]
+fn squad_move_and_scavenge_keep_a_mine_but_team_change_retires_it() {
+    let mut e = planted(4, None);
+    let a = e.active.as_mut().unwrap();
+    a.squad_catalog = std::sync::Arc::new(a.squad_catalog.for_squad(17).unwrap());
+    a.current_inventory_handle.as_mut().unwrap().inventory_index =
+        crate::replication::SINGLE_INVENTORY_INDEX;
+    e.tick_deployables(ms(1100), 1).unwrap();
+    assert_eq!(state(&e).live.len(), 1);
+    same_team(&mut e);
+    e.tick_deployables(ms(1200), 1).unwrap();
+    assert!(state(&e).live.is_empty());
+}
+
+#[test]
+fn mine_still_damages_an_enemy_after_planter_death() {
+    let mut e = planted(4, None);
+    e.active.as_mut().unwrap().life = CharacterLife::AwaitingRespawn { generation: 4 };
+    place_victim(&mut e, [100., 3., 102.]);
+    e.tick_deployables(ms(1300), 1).unwrap();
+    let hit = victim(&e).last_damage;
+    assert!(hit.health_quarter_points < 400);
+    assert_eq!(hit.last_attacker, 0x0380_0001);
+}
+
+#[test]
+fn loading_peer_catches_up_once_without_republishing_to_the_owner() {
+    let mut e = world(None);
+    let peer = e.peers.values_mut().next().unwrap();
+    let id = peer.allocation_sequence;
+    peer.ready_for_updates = false;
+    fire(&mut e, 4, 100., 1000);
+    e.tick_deployables(ms(1000), 1).unwrap();
+    assert!(victim(&e).pending_shared.is_empty());
+    assert_eq!(state(&e).pending.keys().copied().collect::<Vec<_>>(), [id]);
+    e.active.as_mut().unwrap().pending_shared.clear();
+    e.peers.values_mut().next().unwrap().ready_for_updates = true;
+    e.tick_deployables(ms(1100), 1).unwrap();
+    assert_eq!(victim(&e).pending_shared.len(), 1);
+    assert!(state(&e).pending.is_empty());
+    e.tick_deployables(ms(1200), 1).unwrap();
+    assert_eq!(victim(&e).pending_shared.len(), 1);
+    assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
+}
+
+#[test]
+fn family_five_creation_keeps_its_compressed_position() {
+    let e = world(None);
+    let raw = crate::smoke_volume_replication::VolumeCreation {
+        object_index: 3,
+        position: CharacterPosition {
+            x: 12.25,
+            y: -1.5,
+            z: 22.,
+        },
+    }
+    .encode_with_profile(1, 2000, e.wire_profile)
+    .unwrap();
+    let map = live_objects::IndexMap::default();
+    let converted = live_objects::to_v212(&raw, 1, u32::MAX, &map);
+    assert!(converted.notes.is_empty());
+    assert_eq!(
+        live_objects::to_v1(&converted.bytes, 1, &map)
+            .unwrap()
+            .bytes,
+        raw
+    );
 }

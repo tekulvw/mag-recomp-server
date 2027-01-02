@@ -1653,6 +1653,8 @@ impl<W: Write> Engine<W> {
             active.owner_fields.yaw = Some(yaw);
         }
         if plan.session.new_inventory_handle.is_some() {
+            active.spawn_inventory_index =
+                plan.session.new_inventory_handle.map(|h| h.inventory_index);
             active.current_inventory_handle = plan.session.new_inventory_handle;
             active.spawned_loadout = plan.session.new_spawned_loadout;
         }

@@ -24,6 +24,7 @@ const ITEMS: &str = "2ab9706c8a74ade3af109cec40f40fc27ee08d366f92478952ba6e99de8
 const CAP: u16 = 256;
 const CHECK: Duration = Duration::from_millis(300);
 const REMOTE: u16 = 13;
+const DETECTOR: u16 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -141,6 +142,14 @@ impl Catalog {
         let armory = items.retail_armory().ok_or("deployables_require_armory")?;
         let data = items.raw();
         let defs = &data["definitions"];
+        if items.retail_authored_ref(DETECTOR) != Some("FactionItemList0:7")
+            || data["items"]["FactionItemList0:7"]["name"] != "explosive_detector"
+            || defs["passive_items"]["explosive_detector"]["parameters"]["passiveitem_type"]
+                != "kPassiveItemExplosiveDetector"
+            || !(0..3).all(|f| armory.offers(f, DETECTOR))
+        {
+            return Err("mine_detector_binding_mismatch");
+        }
         let mut rows = Self::default();
         for (faction, personnel, vehicle) in [(0, 1100, 1101), (1, 2124, 2123), (2, 3150, 3149)] {
             for (item, kind) in [
@@ -179,7 +188,7 @@ impl Catalog {
 #[derive(Clone, Debug)]
 struct Mine {
     source: LaunchSource,
-    squad: u16,
+    spawn_index: Option<u8>,
     rule: Rule,
     origin: Point,
     rotation: [f32; 4],
@@ -187,6 +196,7 @@ struct Mine {
     placed: Duration,
     damage: f32,
     fired: bool,
+    exploded: Option<Duration>,
 }
 
 fn point(p: CharacterPosition) -> Point {
@@ -211,8 +221,7 @@ impl Mine {
             && a.reservation.player == s.player
             && a.allocation_sequence == s.allocation_sequence
             && a.team() == s.team
-            && a.squad_catalog.squad_index() == self.squad
-            && matches!(a.life, CharacterLife::Alive { generation, .. } if generation == s.life_generation)
+            && a.spawn_inventory_index == self.spawn_index
     }
     fn cone(&self, offset: Point, cos: f32) -> bool {
         let horizontal = offset[0].hypot(offset[2]);
@@ -262,11 +271,18 @@ pub(crate) struct State {
     scan_start: u16,
     // Allocation, life and item. A spent charge stays spent after detonation.
     spent: BTreeMap<(u64, u32, u16), u8>,
-    last: BTreeMap<u64, (Duration, Vec<u8>)>,
+    last: BTreeMap<u64, Duration>,
     // Last sampled position, keyed by family, index and incarnation.
     previous: BTreeMap<(u32, u32), Point>,
     sampled: Option<Duration>,
-    recipients: BTreeMap<u64, BTreeMap<u16, Duration>>,
+    recipients: BTreeMap<u64, Replica>,
+    dirty: bool,
+    pending: BTreeMap<u64, String>,
+}
+
+#[derive(Default)]
+struct Replica {
+    known: BTreeMap<u16, (Duration, bool)>,
 }
 
 impl<W: Write> Engine<W> {
@@ -291,5 +307,41 @@ impl<W: Write> Engine<W> {
             )
             .map_err(|_| "mine_visibility_query_failed")?;
         Ok(hit.nearest.is_none_or(|h| h.fraction >= 0.995))
+    }
+}
+
+impl State {
+    pub(crate) fn supply_items(&self, actor: &Active) -> Vec<u16> {
+        let Some(kit) = actor.equipped_loadout() else {
+            return Vec::new();
+        };
+        let Some(inventory) = kit.current_inventory() else {
+            return Vec::new();
+        };
+        crate::GRENADE_GEARS
+            .into_iter()
+            .filter_map(|gear| inventory.slots[usize::from(gear)])
+            .filter(|item| {
+                self.catalog
+                    .0
+                    .get(&(actor.reservation.character.faction, *item))
+                    .is_some_and(|r| r.kind != Kind::Remote)
+            })
+            .collect()
+    }
+
+    pub(crate) fn refill(&mut self, allocation: u64, generation: u32, items: &[u16]) {
+        for &item in items {
+            self.spent.remove(&(allocation, generation, item));
+        }
+    }
+}
+
+impl<W: Write> Engine<W> {
+    pub(crate) fn mine_supply_items(&self, actor: &Active) -> Vec<u16> {
+        self.deployables
+            .as_ref()
+            .filter(|_| self.v212.is_some())
+            .map_or_else(Vec::new, |state| state.supply_items(actor))
     }
 }

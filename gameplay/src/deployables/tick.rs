@@ -5,27 +5,47 @@ struct Target {
     vehicle: bool,
     team: u8,
     position: Point,
+    previous: Point,
     speed: f32,
 }
 
+impl Target {
+    fn closest_to(&self, origin: Point) -> Point {
+        let path = delta(self.position, self.previous);
+        let dot = |p: Point| (0..3).map(|i| path[i] * p[i]).sum::<f32>();
+        let squared = dot(path);
+        if squared == 0. {
+            return self.position;
+        }
+        let t = (dot(delta(origin, self.previous)) / squared).clamp(0., 1.);
+        std::array::from_fn(|i| self.previous[i] + t * path[i])
+    }
+}
+
 impl Mine {
-    fn triggers(&self, target: &Target) -> bool {
+    fn trigger_point(&self, target: &Target) -> Option<Point> {
         let r = self.rule;
         if r.kind == Kind::Remote
             || (r.kind == Kind::Vehicle) != target.vehicle
             || self.source.team == target.team
             || target.speed < r.speed
         {
-            return false;
+            return None;
         }
-        let offset = delta(target.position, self.origin);
-        offset[1].abs() <= r.height
+        let position = if target.vehicle {
+            target.closest_to(self.origin)
+        } else {
+            target.position
+        };
+        let offset = delta(position, self.origin);
+        (offset[1].abs() <= r.height
             && length(offset) <= r.radius
-            && self.cone(offset, r.trigger_cos)
+            && self.cone(offset, r.trigger_cos))
+        .then_some(position)
     }
 }
 
-fn inactive(index: u16, now: Duration, profile: WireProfile) -> Result<Vec<u8>> {
+pub(super) fn inactive(index: u16, now: Duration, profile: WireProfile) -> Result<Vec<u8>> {
     let mut bits = BitWriter::with_profile(profile);
     UpdateHeader {
         sequence: 1,
@@ -71,15 +91,15 @@ impl<W: Write> Engine<W> {
         let mut positions = BTreeMap::new();
         let mut targets = Vec::new();
         let mut add = |key: (u32, u32), vehicle, team, position| {
-            let speed = state.previous.get(&key).map_or(0., |&old| {
-                length(delta(position, old)) / elapsed.as_secs_f32()
-            });
+            let previous = state.previous.get(&key).copied().unwrap_or(position);
+            let speed = length(delta(position, previous)) / elapsed.as_secs_f32();
             positions.insert(key, position);
             targets.push(Target {
                 id: key.0,
                 vehicle,
                 team,
                 position,
+                previous,
                 speed,
             });
         };
@@ -141,7 +161,8 @@ impl<W: Write> Engine<W> {
         if state.live.is_empty()
             && state.spent.is_empty()
             && state.last.is_empty()
-            && state.recipients.values().all(BTreeMap::is_empty)
+            && !state.dirty
+            && state.pending.is_empty()
         {
             return Ok(Vec::new());
         }
@@ -159,14 +180,32 @@ impl<W: Write> Engine<W> {
                     .get(id)
                     .is_some_and(|a| a.life.damage_health().is_some_and(|(g, _)| g == *life))
         });
-        state
-            .last
-            .retain(|id, _| fighting && actors.contains_key(id));
+        state.last.retain(|id, time| {
+            fighting
+                && actors.contains_key(id)
+                && now.saturating_sub(*time) < Duration::from_secs(1)
+        });
         state.recipients.retain(|id, _| actors.contains_key(id));
+        state.pending.retain(|id, _| actors.contains_key(id));
+        if !state.live.is_empty() {
+            for (&id, a) in &actors {
+                if a.initial_objects.is_some()
+                    && let std::collections::btree_map::Entry::Vacant(slot) =
+                        state.recipients.entry(id)
+                {
+                    slot.insert(Replica::default());
+                    state.pending.insert(id, a.reservation.id.clone());
+                }
+            }
+        }
         let stale: Vec<_> = state
             .live
             .values()
             .filter(|m| {
+                if let Some(t) = m.exploded {
+                    return m.source.round != self.round_number
+                        || now.saturating_sub(t) >= Duration::from_secs(2);
+                }
                 !fighting
                     || !actors
                         .get(&m.source.allocation_sequence)
@@ -176,6 +215,7 @@ impl<W: Write> Engine<W> {
             .collect();
         if !stale.is_empty() {
             self.record(json!({"op":"deployable_retire","indices":stale}), wall)?;
+            self.deployables.as_mut().unwrap().dirty = true;
             for i in stale {
                 self.deployables.as_mut().unwrap().live.remove(&i);
             }
@@ -200,6 +240,9 @@ impl<W: Write> Engine<W> {
             .range(state.scan_start..)
             .chain(state.live.range(..state.scan_start))
         {
+            if m.exploded.is_some() {
+                continue;
+            }
             if m.fired {
                 due.push(m.clone());
                 continue;
@@ -207,16 +250,21 @@ impl<W: Write> Engine<W> {
             if !m.armed(now) {
                 continue;
             }
-            for t in targets.iter().filter(|t| m.triggers(t)) {
+            for t in &targets {
+                let Some(position) = m.trigger_point(t) else {
+                    continue;
+                };
                 if queries == 0 {
                     break;
                 }
                 queries -= 1;
                 next = (m.index() + 1) % CAP;
-                let mut anchor = t.position;
-                anchor[1] += 0.6;
+                let mut anchor = position;
+                if !t.vehicle {
+                    anchor[1] += 0.6;
+                }
                 if self.mine_visible(m.origin, anchor).unwrap_or(false) {
-                    triggers.push(json!({"index":m.index(),"target":t.id,"position":t.position,"speed":t.speed}));
+                    triggers.push(json!({"index":m.index(),"target":t.id,"position":position,"speed":t.speed}));
                     due.push(m.clone());
                     break;
                 }
@@ -248,46 +296,76 @@ impl<W: Write> Engine<W> {
             }
             messages.extend(self.explode_mine(&m, now, wall)?);
         }
-        self.publish_mines(now)?;
+        let state = self.deployables.as_ref().unwrap();
+        if state.dirty || !state.pending.is_empty() {
+            self.publish_mines(now)?;
+        }
         Ok(messages)
     }
 
     // Reconcile each recipient independently, including late joiners. Removals
     // precede reuse. Slow recipients resume from their own reliable FIFO.
     fn publish_mines(&mut self, now: Duration) -> Result<()> {
+        let gate = self.shared_drain_gate();
         let state = self.deployables.as_mut().unwrap();
-        for a in self
-            .active
-            .iter_mut()
-            .chain(self.peers.values_mut())
-            .filter(|a| a.initial_objects.is_some() && !a.replication_backlogged)
-        {
-            let known = state.recipients.entry(a.allocation_sequence).or_default();
-            let mut room = a
-                .shared_queue_limit
-                .saturating_sub(a.ordinary_shared_len())
-                .min(8);
+        if std::mem::take(&mut state.dirty) {
+            for a in self
+                .active
+                .iter()
+                .chain(self.peers.values())
+                .filter(|a| a.initial_objects.is_some())
+            {
+                state
+                    .pending
+                    .entry(a.allocation_sequence)
+                    .or_insert_with(|| a.reservation.id.clone());
+            }
+        }
+        for (id, reservation) in std::mem::take(&mut state.pending) {
+            let Some(a) = self
+                .active
+                .as_mut()
+                .filter(|a| a.allocation_sequence == id)
+                .or_else(|| self.peers.get_mut(&reservation))
+            else {
+                continue;
+            };
+            if a.allocation_sequence != id || a.replication_backlogged {
+                continue;
+            }
+            let mut room = a.bot_snapshot_room().min(8);
+            if a.initial_objects.is_none() || !gate.admits(a) || room == 0 {
+                state.pending.insert(id, reservation);
+                continue;
+            }
+            let known = &mut state.recipients.entry(id).or_default().known;
             let gone = known
                 .iter()
-                .filter(|(i, placed)| state.live.get(i).is_none_or(|m| m.placed != **placed))
+                .filter(|(i, (placed, _))| state.live.get(i).is_none_or(|m| m.placed != *placed))
                 .map(|(&i, _)| i)
-                .take(room)
+                .take(room + 1)
                 .collect::<Vec<_>>();
-            for i in gone {
+            let mut more = gone.len() > room;
+            for i in gone.into_iter().take(room) {
                 a.queue_shared(inactive(i, now, self.wire_profile)?);
                 known.remove(&i);
                 room -= 1;
             }
             for (&i, m) in &state.live {
-                if room == 0 {
-                    break;
-                }
-                // State zero runs the native proximity strategy. Arming is local.
-                if m.source.world == a.reservation.world && known.get(&i) != Some(&m.placed) {
-                    a.queue_shared(m.packet(0, now, self.wire_profile)?);
-                    known.insert(i, m.placed);
+                let snapshot = (m.placed, m.exploded.is_some());
+                if m.source.world == a.reservation.world && known.get(&i) != Some(&snapshot) {
+                    if room == 0 {
+                        more = true;
+                        break;
+                    }
+                    let code = if snapshot.1 { 2 } else { 0 };
+                    a.queue_shared(m.packet(code, now, self.wire_profile)?);
+                    known.insert(i, snapshot);
                     room -= 1;
                 }
+            }
+            if more {
+                state.pending.insert(id, reservation);
             }
         }
         Ok(())
@@ -350,8 +428,6 @@ impl<W: Write> Engine<W> {
     }
 
     fn explode_mine(&mut self, m: &Mine, now: Duration, wall: u64) -> Result<Vec<OutboundMessage>> {
-        let world = m.source.world;
-        let packet = m.packet(2, now, self.wire_profile)?;
         let prepare = (|| {
             let doses = self.mine_doses(m)?;
             let native = self.owned_acquisition_characters();
@@ -372,7 +448,6 @@ impl<W: Write> Engine<W> {
                 })
                 .transpose()?;
             self.check_acquisition_character_effects(&effects, &native)?;
-            effects.check_extra_shared(self, world, 2)?;
             Ok::<_, &'static str>((effects, native, ground))
         })();
         let (effects, mut native, ground) = match prepare {
@@ -385,7 +460,9 @@ impl<W: Write> Engine<W> {
                     json!({"op":"deployable_failed","index":m.index(),"reason":reason}),
                     wall,
                 )?;
-                self.deployables.as_mut().unwrap().live.remove(&m.index());
+                let state = self.deployables.as_mut().unwrap();
+                state.live.remove(&m.index());
+                state.dirty = true;
                 return Ok(Vec::new());
             }
         };
@@ -395,32 +472,18 @@ impl<W: Write> Engine<W> {
             wall,
         )?;
         let messages = self.install_character_effects_after_record(effects, &mut native);
-        let mut damage = None;
         if let Some(g) = ground {
             if let Some(after) = g.after {
                 self.ground_runtime = Some(after);
                 self.revoke_stale_bot_ground_turrets();
             }
-            damage = g.packet;
-        }
-        let state = self.deployables.as_mut().unwrap();
-        state.live.remove(&m.index());
-        for a in self
-            .active
-            .iter_mut()
-            .chain(self.peers.values_mut())
-            .filter(|a| a.initial_objects.is_some() && a.reservation.world == world)
-        {
-            a.queue_shared(packet.clone());
-            state
-                .recipients
-                .entry(a.allocation_sequence)
-                .or_default()
-                .insert(m.index(), m.placed);
-            if let Some(p) = &damage {
-                a.queue_shared(p.clone())
+            if let Some(packet) = g.packet {
+                self.broadcast_ground_packet(packet);
             }
         }
+        let state = self.deployables.as_mut().unwrap();
+        state.live.get_mut(&m.index()).unwrap().exploded = Some(now);
+        state.dirty = true;
         Ok(messages)
     }
 }

@@ -70,8 +70,8 @@ The following SHA-256 digests identify the local sources.
 * DetonateMine 0x0238 (0x3d464c, 0x3d4eb8, 0x3d4d1c, send 0x644c7c)
   carries one byte. Interpret it as gear on the authenticated owner.
   MineInteraction 0x0239 (0x3d4344, 0x3d55c0, 0x3d5118, send 0x52072c)
-  carries one u16. Interpret it as mine index, with owner recovery or
-  enemy disarm decided by the server. No separate arming packet observed.
+  carries one u16. Interpret it as mine index, with detector disarm decided
+  by the server. No separate arming packet observed.
 * Infer shooting via Hit 0x0221 with a type-4 defender, equipped firearm,
   witnessed impact and hitscan ammo's mine damage. Neither interaction
   timing nor the exact client target encoding is confirmed.
@@ -83,27 +83,74 @@ Field 3 has byte accessors at 0x3bc3a4 and 0x3bb988. The synchronization
 path at 0x6741bc transfers state and reaches the final u32 at 0x6741ec.
 The client path at 0x5bd434 reads state and transitions on 2. On that
 evidence the server keeps state 0 through arming, publishes 2 on explosion,
-then clears active. The visual effect and transition timing remain inferred.
+then clears active. The state-2 transition at 0x679c88 loads 2.0 seconds
+from 0x16077f4 into the timer counted down at 0x67b398. The visual effect
+still needs a client check.
+
+## Ownership, interaction and supply evidence
+
+These addresses refer to the 2.12 ELF identified above.
+
+* The character destructors at 0x68a728 and 0x68b3d0 clear tracked objects
+  through 0x6e1c14. The only other direct caller found was 0x752fdc. It
+  compares the inventory selection before and after a successful change
+  (0x714758 and 0x7148e0) and clears on inequality. There is no squad or
+  health comparison here. Keep the original spawn selection through a
+  scavenged weapon exchange, incapacitation, revival and death. Fence by
+  world, allocation, team and round as server policy.
+* At 0x678870 registration looks up the equipment limit via 0x6e1e70.
+  The queue operation at 0x3fdb74 (through 0xb88964) drops from the old
+  end via 0x3f9d44 before adding at the new end when full. Distinguish
+  this cap from available ammunition. Use the initial count per item as
+  the active limit and replace the oldest untriggered charge on a valid
+  placement after refill or fresh spawn.
+* The 0x0239 dispatch at 0x665034 calls 0x688258. It checks passive type
+  3 through 0x6e1a70 before looking up the target. The SimMine removal
+  method at 0x67b9c0 receives zero delay. No owner exception or ammo
+  refund was found. The 2.12 passive_items.lua row 3, item_list.zpr
+  reference FactionItemList0:7 and armory wire ID 7 bind the explosive
+  detector. Allow a detector user to remove an enemy or own mine, with
+  no refund. Protect other friendly mines as server policy. The client
+  interaction offered to an owner still needs verification.
+* Resupply 0x021d reaches 0x65ff00 and 0x6d27fc. The supply tick at
+  0x6d2118 enters 0x685d3c. A due ammo pulse at 0x685ec0 calls 0x6866c0
+  then 0x6e1c98, restoring current counts to capacity except for entries
+  marked infinite. The finite path at 0x6a0fe0 initializes both counts
+  from magazine capacity and the same count helper, and 0x6a0d14 spends
+  one. The six mine weapons are finite in weapons.lua. Refill them on
+  an accepted static supply pulse. Simple item 13 is outside that weapon
+  evidence, so its experimental stock resets only on respawn.
+* NetObjectDmgVolume registration at 0x3c579c (vtable 0x1550568) adds
+  a position to the base fields. Parse the engine's compressed position
+  for type 5 and the complete mine list for type 4. Neither list can
+  bypass field conversion or trailing-bit validation.
 
 ## Replacement policy and live checks
 
 Use the same world clock and typed explosion effects in Sabotage, Acquisition,
 Domination, Escalation and Interdiction. Admit only the current authenticated
 on-foot life and equipped faction item. Bound charges per item per life to
-the initial count, with owner pickup returning a charge. Fence ownership by
-world, round, allocation, life, team and squad. Retire on loss of ownership
-or round end. Interpret lifetime zero as no independent expiry. Use the first
-check interval for arming, positive local Z for forward and angles as cone
+the initial count between refills. Retire on loss of ownership, different
+spawn selection or round end. Interpret lifetime zero as no independent
+expiry. Use the first check interval for arming, positive local Z for forward and angles as cone
 half widths. Check moving enemies including bots, then apply ordinary blast
 visibility, armor and friendly-fire rules. These are replacement decisions.
 
 The server requires a visible supported point within reach, uses a one-second
-placement interval and checks proximity every 300 ms. A visible interaction
-within 2.5 m is immediate. A qualifying shot can detonate a charge during
-arming. Each world has 256 slots. Rotate through at most 32 visibility rays
-per proximity sample and process up to four pending explosions per tick.
-Reconcile at most eight routine object additions and removals per recipient
-per tick. Explosions use the existing damage publication budget.
+placement interval and checks proximity every 300 ms. Check vehicle crossings
+and sight lines at the closest point between samples. Damage still uses
+current vehicle geometry. A reported release within 2.5 m may be above
+standing shoulder height. Require the supported position to be within reach
+and within 1.5 m vertically. Return the authenticated free projectile slot
+on either acceptance or denial. A visible interaction within 2.5 m is
+immediate. Each qualifying impact contributes damage even within the same
+tick. The hit message has no proven shot nonce. A shot can detonate a
+charge during arming. Each world has 256 slots. Rotate through at most
+32 visibility rays per proximity sample and process up to four pending explosions per tick.
+Queue at most eight mine updates per recipient per tick within the bot
+snapshot quarter-queue budget, after the shared drain gate opens. A slow
+recipient can miss a transient exploded state. Damage commits independently
+of mine snapshots. An exploded index remains reserved for two seconds.
 
 Enable with `MAG_GAMEPLAY_V212_DEPLOYABLES=1` for the six Depot weapons or
 `MAG_GAMEPLAY_V212_DEPLOYABLES=mines+c4` for the additional slot-7 experiment.
@@ -115,9 +162,11 @@ in Acquisition, Domination or Interdiction.
 
 Look for `deployable` records with action, request and denial, then
 `deployable_trigger` for proximity and `deployable_blast` for credited effects.
-`deployable_retire` tracks stale owners and rounds. Investigate any
+`deployable_retire` tracks expired blasts, stale owners and rounds.
+Look for `mine_items` on a `human_static_resupply_tick` pulse. Investigate any
 `deployable_failed` reason before relying on damage.
 Check both equipment slots, predicted projectile cleanup, facing, late join,
 passing behind cover, a moving hostile vehicle, shooting, interaction,
-remote byte, kill feed, XP and death/round cleanup on a real 1793 client.
+remote byte, kill feed, XP, persistence through death and round cleanup
+on a real 1793 client.
 Synthetic tests cannot establish client compatibility.

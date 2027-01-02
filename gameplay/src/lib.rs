@@ -1513,6 +1513,8 @@ struct Active {
     end_announced: bool,
     results_announced: bool,
     postgame_announced: bool,
+    // A scavenged primary changes the current handle until the next spawn.
+    spawn_inventory_index: Option<u8>,
     current_inventory_handle: Option<replication::InventoryHandle>,
     spawned_loadout: Option<replication::CharacterLoadout>,
     selected_loadout: Option<protocol::SelectLoadout>,
