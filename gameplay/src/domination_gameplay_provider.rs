@@ -1225,6 +1225,7 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         {
             return Err("domination_unimplemented_native_match_score");
         }
+        self.state.area.observe_entry(self.engine, entry);
         Ok(())
     }
 
@@ -1280,7 +1281,14 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             // 2.12: the occupants of a hospital destroyed by its objective are
             // killed by the player who completed it (kill feed and credit),
             // not by the objective, which credits each victim with itself.
-            let occupant_attacker = match completer {
+            // A bot fuse has no wire actor. The staged objective entry
+            // retains the qualified planter for both its occupants and fire.
+            let destroyer = self
+                .state
+                .area
+                .destroyer(self.engine, objective)
+                .or(completer);
+            let occupant_attacker = match destroyer {
                 Some(player)
                     if request.hook == VehicleHook::OnFspDeactivate
                         && self.engine.v212.is_some() =>

@@ -29,6 +29,12 @@ pub enum Request {
         last_attacker: u32,
         vehicle_vector: [f32; 3],
     },
+    /// A 2.12 strike disabled the vehicle with its operator or gunner aboard.
+    AirStrikeCrew {
+        ability: active_abilities::Ability,
+        last_attacker: u32,
+        vehicle_vector: [f32; 3],
+    },
     /// A qualified radial target after geometry, seat visibility and falloff.
     VehicleExplosion {
         raw_hp: f32,
@@ -51,6 +57,7 @@ pub enum Request {
     },
     /// A leadership strike target after radial falloff and occlusion.
     AirStrikeExplosion {
+        ability: active_abilities::Ability,
         raw_hp: f32,
         from_direction: [f32; 3],
         attacker: u32,
@@ -70,6 +77,7 @@ pub enum Request {
     },
     /// A qualified target in the Structural objective's periodic damage scan.
     StructuralArea {
+        attacker: u32,
         raw_hp: f32,
         from_direction: [f32; 3],
     },
@@ -360,6 +368,11 @@ impl<W: Write> Engine<W> {
             Request::VehicleDeathOccupant {
                 last_attacker,
                 vehicle_vector,
+            }
+            | Request::AirStrikeCrew {
+                last_attacker,
+                vehicle_vector,
+                ..
             } => {
                 let rules = self
                     .character_damage_rules
@@ -382,7 +395,19 @@ impl<W: Write> Engine<W> {
                     same_team,
                     rules.friendly_fire_multiplier(),
                 )?;
-                if bot_plant.is_some() {
+                // With a triggering hit the seat callback keeps the occupant
+                // dose and location, but copies the hit's type and source.
+                if let Request::AirStrikeCrew { ability, .. } = request {
+                    if self.v212.is_none() || !expected.mounted {
+                        return Err("invalid_air_strike_crew_target");
+                    }
+                    damage.damage_type = 10;
+                    damage.source_type = 4;
+                    damage.source_index = i32::from(ability.v212_code());
+                }
+                // An objective handle or missing destroyer is not the occupant.
+                // Keep the original damage calculation and legitimate self kills.
+                if bot_plant.is_some() || (self.v212.is_some() && last_attacker >> 24 != 3) {
                     damage.attacker = u32::MAX;
                 }
                 (
@@ -417,6 +442,7 @@ impl<W: Write> Engine<W> {
                 raw_hp,
                 from_direction,
                 attacker,
+                ..
             }
             | Request::AirStrikeGas {
                 raw_hp,
@@ -432,10 +458,18 @@ impl<W: Write> Engine<W> {
                 if !raw_hp.is_finite() || raw_hp <= 0. {
                     return Err("invalid_acquisition_explosion_damage");
                 }
-                let (kind, wire_damage_type) = if matches!(
-                    request,
-                    Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. }
-                ) {
+                // Only direct 2.12 blasts carry the command's wire number.
+                // A cloud or secondary explosion has its own source.
+                let (source_type, source_index) = match request {
+                    Request::AirStrikeExplosion { ability, .. } if self.v212.is_some() => {
+                        (4, i32::from(ability.v212_code()))
+                    }
+                    Request::AirStrikeExplosion { .. } => (4, -1),
+                    Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. } => (7, -1),
+                    Request::StructuralExplosion { .. } => (6, -1),
+                    _ => (5, -1),
+                };
+                let (kind, wire_damage_type) = if source_type == 7 {
                     (damage::DamageKind::Poison, 4)
                 } else {
                     (damage::DamageKind::Explosive, 10)
@@ -450,13 +484,8 @@ impl<W: Write> Engine<W> {
                     kind,
                     wire_damage_type,
                     attacker,
-                    match request {
-                        Request::AirStrikeExplosion { .. } => 4,
-                        Request::AirStrikeGas { .. } | Request::GrenadeGasPulse { .. } => 7,
-                        Request::StructuralExplosion { .. } => 6,
-                        _ => 5,
-                    },
-                    -1,
+                    source_type,
+                    source_index,
                     [0., -1., 0.],
                     explosion_direction_user_data(from_direction)?,
                     false,
@@ -485,6 +514,7 @@ impl<W: Write> Engine<W> {
                 )
             }
             Request::StructuralArea {
+                attacker,
                 raw_hp,
                 from_direction,
             } => {
@@ -503,7 +533,11 @@ impl<W: Write> Engine<W> {
                     },
                     damage::DamageKind::Bullet,
                     9,
-                    target.character_id,
+                    if self.v212.is_some() {
+                        attacker
+                    } else {
+                        target.character_id
+                    },
                     9,
                     -1,
                     from_direction,
@@ -539,7 +573,10 @@ impl<W: Write> Engine<W> {
             notice: None,
             audit: Value::Null,
             clear_healing: false,
-            vehicle_death: matches!(request, Request::VehicleDeathOccupant { .. }),
+            vehicle_death: matches!(
+                request,
+                Request::VehicleDeathOccupant { .. } | Request::AirStrikeCrew { .. }
+            ),
         };
         // OnCharacterHit precedes the native dead/protection guards. Preserve
         // every pair in the caller's outer audit, including ignored duplicates.
@@ -598,12 +635,17 @@ impl<W: Write> Engine<W> {
             };
             // No default FF tuning for a live world effect. Self source is
             // base1, and distinct resolved same-team attackers use bound rules.
-            if attacker != target.character_id {
+            // Fire was previously self-sourced. Changing its credit must not
+            // change the authored dose or apply a new friendly-fire reduction.
+            let burning = matches!(request, Request::StructuralArea { .. });
+            if !burning && attacker != target.character_id {
                 self.character_damage_rules
                     .as_ref()
                     .ok_or("acquisition_character_damage_rules_missing")?;
             }
-            let incoming_base = if let Some(origin) = bot_plant {
+            let incoming_base = if burning {
+                1.
+            } else if let Some(origin) = bot_plant {
                 let exact_self = target.character_id == 0x0380_0000 | u32::from(origin.player)
                     && target.generation == origin.life
                     && self
@@ -704,22 +746,47 @@ impl<W: Write> Engine<W> {
                 ))?;
                 audit["damage_publication_hex"] = json!(protocol::encode_hex(packets.shared()));
                 plan.packets = Some(packets);
-                if !rocket && plan.expected.health > 0 && damage.health_quarter_points == 0 {
-                    plan.notice = Some(
-                        self.plan_character_effect_notice(
-                            death_notifications::CharacterEffectNoticeRequest {
-                                world: target.world,
-                                victim: target.character_id as u16,
-                                attacker,
-                                source_type,
-                                source_index,
-                                location: raw.hit_location,
-                                mounted: native
-                                    .associated_vehicle
-                                    .ok_or("acquisition_character_vehicle_association_missing")?,
-                            },
-                        )?,
-                    );
+                // A strike can finish a patient outside the original killer's
+                // squads. Expiry and sub-threshold hits never earn a finish.
+                let finish = self.v212.is_some()
+                    && plan.expected.health == 0
+                    && matches!(plan.life, Some(CharacterLife::AwaitingRespawn { .. }))
+                    && matches!(
+                        request,
+                        Request::AirStrikeExplosion { .. }
+                            | Request::AirStrikeCrew { .. }
+                            | Request::AirStrikeGas { .. }
+                            | Request::StructuralExplosion { .. }
+                            | Request::StructuralArea { .. }
+                    )
+                    && match plan.expected.life {
+                        LifeIdentity::Incapacitated(d) => !d.is_expired(now),
+                        LifeIdentity::Bot { downed: true, .. } => self
+                            .bot_revivable(target.character_id as u16, now)
+                            .is_some(),
+                        _ => false,
+                    };
+                if !rocket
+                    && (plan.expected.health > 0 || finish)
+                    && damage.health_quarter_points == 0
+                {
+                    let mut notice = self.plan_character_effect_notice(
+                        death_notifications::CharacterEffectNoticeRequest {
+                            world: target.world,
+                            victim: target.character_id as u16,
+                            attacker,
+                            source_type,
+                            source_index,
+                            location: raw.hit_location,
+                            mounted: native
+                                .associated_vehicle
+                                .ok_or("acquisition_character_vehicle_association_missing")?,
+                        },
+                    )?;
+                    if finish {
+                        notice.exclude_notified(self);
+                    }
+                    plan.notice = Some(notice);
                 }
                 plan.consequences = Some(events::plan_character_effect_consequences(
                     self,
@@ -854,6 +921,7 @@ macro_rules! actor_effect_state {
     };
 }
 actor_effect_state! {
+    notified_collapses: std::collections::BTreeSet<u16>,
     life: CharacterLife,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     tracking: player_tracking::PlayerTracking,
@@ -878,6 +946,7 @@ actor_effect_state! {
     state_frames: std::collections::VecDeque<u64>,
     ordered_health_pending: bool,
     replication_backlogged: bool,
+    terminal_seat: Option<seated_death::SeatIdentity>,
     mounted_seat: Option<u8>,
     mounted_bunker: Option<u16>,
     ground_seat: Option<ground_seats::PassengerSeat>,

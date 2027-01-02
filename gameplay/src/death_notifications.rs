@@ -1,4 +1,4 @@
-//! Transactional retail firearm and knife notices for an on-foot victim.
+//! Transactional retail kill notices for direct hits and world effects.
 use super::*;
 use crate::{bot_gunners::GunMount, seated_death::SeatIdentity};
 
@@ -257,30 +257,18 @@ impl<W: Write> Engine<W> {
                 now,
             )?;
         }
-        // Current human members of the union of the two actual squads. Iterating
-        // actual sessions once deduplicates identical squads and excludes bots.
-        // Application publications never enter ObjectUpdate history/rebasing;
-        // the existing drain records outgoing bytes again before delivery.
-        for human in self
-            .active
-            .iter_mut()
-            .chain(self.peers.values_mut())
-            .filter(|a| {
+        self.publish_death(
+            plan.victim.id,
+            &plan.wire,
+            damage.conditions & 2 != 0,
+            |a| {
                 a.ready_for_updates
                     && a.initial_objects.is_some()
                     && a.reservation.world == plan.victim.world
                     && [plan.attacker.squad, plan.victim.squad]
                         .contains(&a.squad_catalog.squad_index())
-            })
-        {
-            if human.pending_notifications.len() >= crate::match_flow::MAX_PENDING_NOTIFICATIONS {
-                human.replication_backlogged = true;
-            } else {
-                human
-                    .pending_notifications
-                    .push_back(match_flow::Publication::Application(plan.wire.to_vec()));
-            }
-        }
+            },
+        );
         Ok(())
     }
 }
@@ -288,6 +276,7 @@ impl<W: Write> Engine<W> {
 /// Source-qualified world damage notice. Health/life mutation belongs to the
 /// consumer; this owns the pre-death recipients and literal application bytes.
 pub(crate) struct CharacterEffectNotice {
+    victim: u16,
     recipients: Vec<String>,
     wire: [u8; protocol::RetailDeathNotification::ENCODED_LEN],
 }
@@ -295,19 +284,23 @@ impl CharacterEffectNotice {
     pub(crate) fn audit(&self) -> Value {
         json!({"recipients":self.recipients,"payload_hex":protocol::encode_hex(&self.wire)})
     }
-    pub(crate) fn commit<W: Write>(self, engine: &mut Engine<W>) {
-        for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
-            if self.recipients.contains(&actor.reservation.id) {
-                if actor.pending_notifications.len() >= crate::match_flow::MAX_PENDING_NOTIFICATIONS
-                {
-                    actor.replication_backlogged = true;
-                } else {
-                    actor
-                        .pending_notifications
-                        .push_back(match_flow::Publication::Application(self.wire.to_vec()));
-                }
+    pub(crate) fn exclude_notified<W: Write>(&mut self, engine: &Engine<W>) {
+        for actor in engine.active.iter().chain(engine.peers.values()) {
+            if actor.notified_collapses.contains(&self.victim) {
+                self.recipients.retain(|id| *id != actor.reservation.id);
             }
         }
+    }
+    pub(crate) fn commit<W: Write>(self, engine: &mut Engine<W>) {
+        let downed = engine.v212.is_some()
+            && (engine.bot_is_downed(self.victim)
+                || engine.active.iter().chain(engine.peers.values()).any(|a| {
+                    a.reservation.player == self.victim
+                        && matches!(a.life, CharacterLife::Incapacitated { .. })
+                }));
+        engine.publish_death(self.victim, &self.wire, downed, |actor| {
+            self.recipients.contains(&actor.reservation.id)
+        });
     }
 }
 pub(crate) struct CharacterEffectNoticeRequest {
@@ -320,6 +313,36 @@ pub(crate) struct CharacterEffectNoticeRequest {
     pub mounted: protocol::VictimWasMounted,
 }
 impl<W: Write> Engine<W> {
+    // A new collapse replaces the recipient set even after revival in the
+    // same life. Remember only successfully queued notices, independently
+    // of when each squad member drains the reliable FIFO.
+    fn publish_death(
+        &mut self,
+        victim: u16,
+        wire: &[u8],
+        downed: bool,
+        recipient: impl Fn(&Active) -> bool,
+    ) {
+        for actor in self.active.iter_mut().chain(self.peers.values_mut()) {
+            if self.v212.is_some() {
+                actor.notified_collapses.remove(&victim);
+            }
+            if !recipient(actor) {
+                continue;
+            }
+            if actor.pending_notifications.len() >= match_flow::MAX_PENDING_NOTIFICATIONS {
+                actor.replication_backlogged = true;
+            } else {
+                if self.v212.is_some() && downed {
+                    actor.notified_collapses.insert(victim);
+                }
+                actor
+                    .pending_notifications
+                    .push_back(match_flow::Publication::Application(wire.to_vec()));
+            }
+        }
+    }
+
     /// Source0/index-1 belongs to the owned KillSelf path, not a weapon row.
     pub(super) fn plan_self_kill_death(
         &self,
@@ -419,6 +442,28 @@ impl<W: Write> Engine<W> {
         .map(Some)
     }
 
+    /// 2.12 Death uses category 2 and the signed equipment index for the
+    /// HUD weapon-category lookup. A frag is not a generic explosion.
+    pub(super) fn plan_frag_death_notice(
+        &self,
+        world: u32,
+        victim: u16,
+        attacker: u32,
+        item: u16,
+        location: u8,
+    ) -> Result<CharacterEffectNotice, &'static str> {
+        let (source_type, source_index) = weapon_source(item);
+        self.character_effect_notice(CharacterEffectNoticeRequest {
+            world,
+            victim,
+            attacker,
+            source_type: u32::from(source_type),
+            source_index,
+            location,
+            mounted: protocol::VictimWasMounted::NoAssociatedVehicle,
+        })
+    }
+
     /// A queued projectile keeps the admitted launch equipment, even after an
     /// equipment change, death or respawn of the same owning allocation.
     pub(crate) fn plan_rocket_death_notice(
@@ -473,10 +518,17 @@ impl<W: Write> Engine<W> {
         &self,
         request: CharacterEffectNoticeRequest,
     ) -> Result<CharacterEffectNotice, &'static str> {
-        if self.wire_profile.application_id() != 20231
-            || ![4, 5, 6, 7, 9, 10].contains(&request.source_type)
-            || request.source_index != -1
-        {
+        let supported = match (request.source_type, request.source_index) {
+            (4, 1 | 2 | 6 | 7) => self.v212.is_some(),
+            (4, 8) => {
+                self.v212.is_some()
+                    && request.mounted == protocol::VictimWasMounted::AssociatedVehicle
+            }
+            (4, -1) => self.v212.is_none(),
+            (5 | 6 | 7 | 9 | 10, -1) => true,
+            _ => false,
+        };
+        if self.wire_profile.application_id() != 20231 || !supported {
             return Err("unsupported_character_effect_death_source");
         }
         self.character_effect_notice(request)
@@ -540,6 +592,24 @@ impl<W: Write> Engine<W> {
             })
             .map(|a| a.reservation.id.clone())
             .collect();
-        Ok(CharacterEffectNotice { recipients, wire })
+        Ok(CharacterEffectNotice {
+            victim,
+            recipients,
+            wire,
+        })
     }
+}
+
+#[cfg(test)]
+pub(crate) fn deaths(actor: &Active) -> Vec<&[u8]> {
+    actor
+        .pending_notifications
+        .iter()
+        .filter_map(|p| match p {
+            match_flow::Publication::Application(wire) if wire.starts_with(&[1, 255]) => {
+                Some(wire.as_slice())
+            }
+            _ => None,
+        })
+        .collect()
 }

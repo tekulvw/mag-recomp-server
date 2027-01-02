@@ -644,6 +644,15 @@ mod staged {
         sequences: &SequenceCollisionState,
     ) -> Vec<Value> {
         cast(engine, ability);
+        run_armed(engine, ability, native, sequences)
+    }
+
+    fn run_armed(
+        engine: &mut Engine<Vec<u8>>,
+        ability: Ability,
+        native: &mut Native,
+        sequences: &SequenceCollisionState,
+    ) -> Vec<Value> {
         let mut rows = Vec::new();
         let mut now = 20;
         while engine.command_effect_active_for_test(ability) {
@@ -657,6 +666,61 @@ mod staged {
                 .unwrap();
         }
         rows
+    }
+
+    #[test]
+    fn direct_strikes_keep_the_212_command_number_on_hits_and_deaths() {
+        for (ability, index) in [
+            (Ability::ClusterBomb, 1),
+            (Ability::MortarBarrage, 2),
+            (Ability::GasBombardment, 6),
+            (Ability::StrafingRun, 7),
+        ] {
+            let setup = crate::active_ability_v212_tests::setup();
+            // Use the arena with an alternate spawn for the flight path.
+            let strafe = setup
+                .effects
+                .iter()
+                .find(|r| r.2 == Ability::StrafingRun)
+                .unwrap()
+                .3;
+            let mut engine = command_engine(strafe);
+            engine.v212 = crate::dev_placement::tests::v212();
+            engine.active_abilities = Some(Arc::new(setup).runtime().unwrap());
+            let bots = add_bots(&mut engine, &[(1, [100., 1., 100.], 1)]);
+            let mut native = native_states();
+            with_bots(&mut native, &bots);
+            engine
+                .arm_command_for_test(LEADER, ability, [100., 3., 100.], ms(20))
+                .unwrap();
+            let rows = run_armed(
+                &mut engine,
+                ability,
+                &mut native,
+                &SequenceCollisionState::default(),
+            );
+            let hits: Vec<_> = rows
+                .iter()
+                .filter(|r| r["on_character_hit"] == true && r["damage_type"] == 10)
+                .collect();
+            assert!(
+                hits.iter().any(|r| r["health_after_quarter_points"]
+                    .as_u64()
+                    .is_some_and(|h| h > 0)),
+                "{ability:?}"
+            );
+            for hit in hits {
+                assert_eq!(hit["damage_source_type"], 4);
+                assert_eq!(hit["damage_source_index"], index, "{ability:?}");
+            }
+            let deaths: Vec<_> = rows
+                .iter()
+                .filter_map(|row| row["death_notice"]["payload_hex"].as_str())
+                .collect();
+            assert_eq!(deaths.len(), 1, "{ability:?}");
+            assert_eq!(&deaths[0][12..22], format!("04{index:08x}"));
+            assert_eq!(engine.bot_registry.bots[&bots[0]].health, 0);
+        }
     }
 
     #[test]

@@ -673,6 +673,93 @@ fn until_over(
 }
 
 #[test]
+fn guided_artillery_credits_the_212_strike_to_crew_and_the_wreck_to_passengers() {
+    use crate::active_abilities::Ability;
+    let (mut engine, crew) = crew_under_212_abilities(|_| {});
+    engine.v212 = crate::dev_placement::tests::v212();
+    engine.vacate_bot_seat(crew[0]);
+    let passenger = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+    passenger.ground_seat = Some(ground_seats::PassengerSeat {
+        vehicle_index: 4,
+        seat: 2,
+    });
+    let caller = engine.active.as_ref().unwrap().reservation.player;
+    engine
+        .arm_command_for_test(
+            caller,
+            Ability::GuidedArtillery,
+            [1000., 2., 1000.],
+            Duration::from_millis(3400),
+        )
+        .unwrap();
+    let ended = until_over(&mut engine, Ability::GuidedArtillery, 3400);
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(ended + 50), 4)
+        .unwrap();
+    let rows = crate::command_ability_world_tests::staged_rows(&engine);
+    let vehicle = rows
+        .iter()
+        .find(|row| row["op"] == "domination_ground_radial_damage")
+        .unwrap();
+    assert_eq!(vehicle["damage_source_type"], 4);
+    assert_eq!(vehicle["damage_source_index"], 8);
+    for (slot, cause, index) in [(crew[1], 4, 8i32), (0, 5, -1)] {
+        let hits: Vec<_> = rows
+            .iter()
+            .filter(|r| {
+                r["character_id"] == 0x0380_0000 | u32::from(slot) && !r["death_notice"].is_null()
+            })
+            .collect();
+        assert_eq!(hits.len(), 1, "slot {slot}");
+        let hit = hits[0];
+        assert_eq!(hit["damage_source_type"], cause);
+        assert_eq!(hit["damage_source_index"], index);
+        let payload = hit["death_notice"]["payload_hex"].as_str().unwrap();
+        assert_eq!(&payload[12..22], format!("{cause:02x}{index:08x}"));
+        assert_ne!(u8::from_str_radix(&payload[22..], 16).unwrap() & 0x40, 0);
+    }
+}
+
+#[test]
+fn only_1793_passes_the_cluster_hit_to_crew_before_the_escort_burns_out() {
+    use crate::{active_abilities::Ability, active_ability_effects::EffectRules};
+    for retail_212 in [false, true] {
+        let (mut engine, crew) = crew_under_212_abilities(|rule| {
+            if let EffectRules::Cluster(rules) = rule {
+                rules.count = 1;
+                rules.scatter_radius = 0.001;
+                rules.damage = 140.;
+                rules.inner_radius = 15.;
+                rules.outer_radius = 20.;
+            }
+        });
+        if retail_212 {
+            engine.v212 = crate::dev_placement::tests::v212();
+        }
+        let caller = engine.active.as_ref().unwrap().reservation.player;
+        engine
+            .arm_command_for_test(
+                caller,
+                Ability::ClusterBomb,
+                [1000., 2., 1000.],
+                Duration::from_millis(3400),
+            )
+            .unwrap();
+        until_over(&mut engine, Ability::ClusterBomb, 3400);
+        let vehicle = engine.ground_runtime.as_ref().unwrap().get(4).unwrap();
+        assert!(vehicle.is_dying());
+        for id in crew {
+            let bot = &engine.bot_registry.bots[&id];
+            assert_eq!(bot.health == 0, retail_212);
+            assert_eq!(bot.seat.is_none(), retail_212);
+            if retail_212 {
+                assert_eq!(bot.damage.last_location_and_type, 0xa0);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_212_mortar_barrage_destroys_an_escort_with_its_bot_crew() {
     use crate::{
         active_abilities::Ability, active_ability_effects::EffectRules,

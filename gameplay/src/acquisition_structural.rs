@@ -911,6 +911,7 @@ impl Runtime {
             .ok_or("acquisition_structural_entry_unbound")?;
         let token = row.token;
         let hook = row.hooks.get(&(state as u8)).cloned();
+        self.area.observe_entry(frame.engine, entry);
 
         if let Some(spawn) = row.spawn
             && matches!(
@@ -1444,7 +1445,10 @@ impl Runtime {
 /// while that bot's allocation is unchanged, else the entry's wire actor. A
 /// fuse completion carries no wire actor, so before this a bot-armed hospital
 /// credited each occupant with killing itself.
-fn demolition_character<W: Write>(entry: &NativeEntry, engine: &crate::Engine<W>) -> Option<u16> {
+pub(crate) fn demolition_character<W: Write>(
+    entry: &NativeEntry,
+    engine: &crate::Engine<W>,
+) -> Option<u16> {
     let human = entry.reward_actor.filter(|actor| *actor != u16::MAX);
     let bot = entry.bot_plant.and_then(|plant| {
         engine

@@ -3,6 +3,7 @@ use crate::{
     acquisition_character_effects::{self as character, NativeState},
     acquisition_ground_damage, acquisition_ground_runtime as ground,
     acquisition_volume_damage::TargetKind,
+    active_abilities::Ability,
     active_ability_effects::{BlastFalloff, BombletSample},
     domination_projectile_collision::{
         BodyBinding, ContactBindings, SequenceBinding, SurfaceBinding,
@@ -51,6 +52,7 @@ mod mount_tests;
 #[derive(Clone, Default)]
 pub struct AreaDamageState {
     round: Option<u64>,
+    destroyers: BTreeMap<u16, Destroyer>,
     cursors: BTreeMap<u16, u16>,
     cooldowns: BTreeMap<u16, (u32, Duration)>,
 }
@@ -96,8 +98,8 @@ pub enum BlastSource {
     Ground { body_id: u32 },
     Helo { body_id: u32 },
     HeloGrenade,
-    AirStrike,
-    CommandBomblet(BlastFalloff),
+    AirStrike(Ability),
+    CommandBomblet(Ability, BlastFalloff),
     GuidedArtillery,
     GasPulse(BlastFalloff),
 }
@@ -111,7 +113,10 @@ impl BlastSource {
     fn is_command(self) -> bool {
         matches!(
             self,
-            Self::AirStrike | Self::CommandBomblet(_) | Self::GuidedArtillery | Self::GasPulse(_)
+            Self::AirStrike(_)
+                | Self::CommandBomblet(..)
+                | Self::GuidedArtillery
+                | Self::GasPulse(_)
         )
     }
 
@@ -119,12 +124,20 @@ impl BlastSource {
         !matches!(self, Self::GuidedArtillery | Self::GasPulse(_))
     }
 
+    fn strike(self) -> Option<Ability> {
+        match self {
+            Self::AirStrike(ability) | Self::CommandBomblet(ability, _) => Some(ability),
+            Self::GuidedArtillery => Some(Ability::GuidedArtillery),
+            _ => None,
+        }
+    }
+
     fn accepts_body(self, kind: TargetKind) -> bool {
         match self {
             Self::HeloGrenade => false,
             Self::GuidedArtillery => kind == TargetKind::GroundVehicle,
             Self::GasPulse(_) => kind == TargetKind::Character,
-            Self::CommandBomblet(_) => {
+            Self::CommandBomblet(..) => {
                 matches!(kind, TargetKind::Character | TargetKind::GroundVehicle)
             }
             _ => true,
@@ -138,7 +151,7 @@ impl BlastSource {
     ) -> Result<f32, &'static str> {
         match self {
             Self::GuidedArtillery => Ok(1.),
-            Self::CommandBomblet(falloff) | Self::GasPulse(falloff) => {
+            Self::CommandBomblet(_, falloff) | Self::GasPulse(falloff) => {
                 native_command_falloff(falloff, distance)
             }
             _ => blast.scale(distance),
@@ -149,8 +162,8 @@ impl BlastSource {
         match self {
             Self::Structural { .. }
             | Self::HeloGrenade
-            | Self::AirStrike
-            | Self::CommandBomblet(_)
+            | Self::AirStrike(_)
+            | Self::CommandBomblet(..)
             | Self::GuidedArtillery
             | Self::GasPulse(_) => None,
             Self::Hospital { body_id } | Self::Ground { body_id } | Self::Helo { body_id } => {
@@ -482,7 +495,74 @@ pub(crate) struct DamageCommit {
     pub helo_doses: Vec<crate::domination_helo_damage::RadialDose>,
 }
 
+/// Fire can outlive the character life that destroyed the objective, but
+/// never transfers to a new allocation reusing the slot.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destroyer {
+    Player(u16, u64),
+    Bot(u16, u32),
+}
+
+impl Destroyer {
+    fn capture<W: Write>(engine: &Engine<W>, id: u16) -> Option<Self> {
+        engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|a| a.reservation.player == id)
+            .map(|a| Self::Player(id, a.allocation_sequence))
+            .or_else(|| {
+                engine
+                    .bot_registry
+                    .bots
+                    .get(&id)
+                    .map(|b| Self::Bot(id, b.allocation_generation))
+            })
+    }
+}
+
 impl AreaDamageState {
+    fn begin_round(&mut self, round: u64) {
+        if self.round != Some(round) {
+            *self = Self {
+                round: Some(round),
+                ..Default::default()
+            };
+        }
+    }
+
+    pub(crate) fn observe_entry<W: Write>(
+        &mut self,
+        engine: &Engine<W>,
+        entry: objective_control::NativeEntry,
+    ) {
+        if engine.v212.is_none() {
+            return;
+        }
+        self.begin_round(engine.round_number);
+        let index = entry.delta.object_index;
+        match entry.delta.state_actor.state {
+            ObjectiveState::Repairing => return,
+            ObjectiveState::Completed if entry.previous == ObjectiveState::Repairing => return,
+            _ => {
+                self.destroyers.remove(&index);
+            }
+        }
+        if entry.delta.state_actor.state == ObjectiveState::Completed
+            && let Some(id) = acquisition_structural::demolition_character(&entry, engine)
+            && let Some(owner) = Destroyer::capture(engine, id)
+        {
+            self.destroyers.insert(index, owner);
+        }
+    }
+
+    pub(crate) fn destroyer<W: Write>(&self, engine: &Engine<W>, index: u16) -> Option<u16> {
+        let owner = *self.destroyers.get(&index)?;
+        let (Destroyer::Player(id, _) | Destroyer::Bot(id, _)) = owner;
+        (self.round == Some(engine.round_number) && Destroyer::capture(engine, id) == Some(owner))
+            .then_some(id)
+    }
+
     fn next_slots(
         &mut self,
         objective_index: u16,
@@ -514,13 +594,15 @@ impl<W: Write> Engine<W> {
     /// the sole origin of this blast; a qualified miss spends the slot.
     pub fn collect_air_strike_blast(
         &self,
+        ability: Ability,
         attacker: u32,
         xz: [f32; 2],
         vertical_bounds: [f32; 2],
         mut blast: InstantaneousBlast,
         collision: BlastCollision<'_>,
     ) -> Result<Option<DamageWork>, &'static str> {
-        if !BlastSource::AirStrike.supported_mode(self.match_profile().game_type)
+        let source = BlastSource::AirStrike(ability);
+        if !source.supported_mode(self.match_profile().game_type)
             || !blast.origins.is_empty()
             || blast.material_penetration != 0.
         {
@@ -530,7 +612,7 @@ impl<W: Write> Engine<W> {
             return Ok(None);
         };
         blast.origins.push(origin);
-        self.collect_domination_blast(BlastSource::AirStrike, attacker, blast, collision)
+        self.collect_domination_blast(source, attacker, blast, collision)
             .map(Some)
     }
 
@@ -539,10 +621,14 @@ impl<W: Write> Engine<W> {
         attacker: u32,
         sample: BombletSample,
         vertical_bounds: [f32; 2],
-        padded: bool,
+        ability: Ability,
         collision: BlastCollision<'_>,
     ) -> Result<Option<DamageWork>, &'static str> {
-        let pad = if padded { 100. } else { 0. };
+        let pad = if ability == Ability::GasBombardment {
+            100.
+        } else {
+            0.
+        };
         let Some(origin) = self.command_impact(sample.xz, vertical_bounds, pad, collision)? else {
             return Ok(None);
         };
@@ -554,7 +640,7 @@ impl<W: Write> Engine<W> {
             outer_scale: rule.outer_scale,
         };
         self.collect_domination_blast(
-            BlastSource::CommandBomblet(falloff),
+            BlastSource::CommandBomblet(ability, falloff),
             attacker,
             InstantaneousBlast {
                 origins: vec![origin],
@@ -973,12 +1059,7 @@ impl<W: Write> Engine<W> {
         {
             return Err("invalid_domination_structural_damage_context");
         }
-        if state.round != Some(self.round_number) {
-            *state = AreaDamageState {
-                round: Some(self.round_number),
-                ..Default::default()
-            };
-        }
+        state.begin_round(self.round_number);
         let mut output = DamageOutput {
             now,
             native,
@@ -1045,9 +1126,12 @@ impl<W: Write> Engine<W> {
             json!({"op":"domination_structural_area_scan", "objective":update.objective_index,
             "first_slot":slots.start,"end_slot":slots.end}),
         );
+        let attacker = state
+            .destroyer(self, update.objective_index)
+            .map_or(u32::MAX, |id| 0x0380_0000 | u32::from(id));
         let radius = update.properties.character_damage_over_time_radius;
         for slot in slots {
-            let Some(target) = self.structural_area_target(update.world, slot)? else {
+            let Some(target) = self.world_character_target(update.world, slot)? else {
                 continue;
             };
             if state.cooling_down(slot, target.generation, output.now) {
@@ -1082,6 +1166,7 @@ impl<W: Write> Engine<W> {
                 self,
                 target,
                 character::Request::StructuralArea {
+                    attacker,
                     raw_hp: update.properties.character_damage_over_time_value,
                     from_direction: direction(displacement, distance_squared),
                 },
@@ -1090,7 +1175,7 @@ impl<W: Write> Engine<W> {
         Ok(())
     }
 
-    fn structural_area_target(
+    fn world_character_target(
         &self,
         world: u32,
         slot: u16,
@@ -1241,7 +1326,7 @@ impl<W: Write> Engine<W> {
             let target = match observation.target {
                 BlastTarget::Character(target) => target,
                 BlastTarget::Ground(target) => {
-                    output.apply_ground(self, target, attacker, blast.damage, scale)?;
+                    output.apply_ground(self, target, source, attacker, blast.damage, scale)?;
                     continue;
                 }
                 BlastTarget::Helo { index, world } => {
@@ -1250,6 +1335,7 @@ impl<W: Write> Engine<W> {
                         .push(crate::domination_helo_damage::RadialDose {
                             index,
                             world,
+                            strike: source.strike(),
                             attacker,
                             source_team: output.bot_plant.map(|origin| origin.team),
                             damage: item_catalog::TargetDamageParameters {
@@ -1285,8 +1371,9 @@ impl<W: Write> Engine<W> {
                 BlastSource::GuidedArtillery | BlastSource::GasPulse(_) => {
                     return Err("invalid_command_blast_character_target");
                 }
-                BlastSource::AirStrike | BlastSource::CommandBomblet(_) => {
+                BlastSource::AirStrike(ability) | BlastSource::CommandBomblet(ability, _) => {
                     character::Request::AirStrikeExplosion {
+                        ability,
                         raw_hp,
                         from_direction,
                         attacker,
@@ -1338,6 +1425,7 @@ impl DamageOutput<'_> {
         &mut self,
         engine: &mut Engine<W>,
         target: GroundBlastTarget,
+        source: BlastSource,
         attacker: u32,
         raw_hp: f32,
         scale: f32,
@@ -1367,16 +1455,69 @@ impl DamageOutput<'_> {
                 scale,
                 friendly,
             )?;
-        let changes = engine
+        let ground = engine
             .ground_runtime
             .as_mut()
-            .ok_or("domination_ground_blast_runtime_missing")?
-            .apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
-        if !changes.is_empty() {
-            self.ground_changes.insert(key.index);
-            self.audit
-                .push(json!({"op":"domination_ground_radial_damage",
-                "object":key.object_id(),"actor":attacker,"amount":amount}));
+            .ok_or("domination_ground_blast_runtime_missing")?;
+        let changes = ground.apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        self.ground_changes.insert(key.index);
+        let mut hit = json!({"op":"domination_ground_radial_damage",
+            "object":key.object_id(),"actor":attacker,"amount":amount});
+        let strike = source.strike().filter(|_| engine.v212.is_some());
+        if let Some(ability) = strike {
+            hit["damage_source_type"] = json!(4);
+            hit["damage_source_index"] = json!(ability.v212_code());
+        }
+        self.audit.push(hit);
+        // Further blasts are refused once critical, including at zero HP.
+        // Pass the triggering hit to the crew only on that first transition.
+        if let Some(ability) = strike
+            && let Some(vehicle) = ground.get(key.index)
+            && (vehicle.is_dying() || vehicle.is_dead())
+        {
+            let p = vehicle.pose.position;
+            let request = character::Request::AirStrikeCrew {
+                ability,
+                last_attacker: attacker,
+                vehicle_vector: [p.x, p.y, p.z],
+            };
+            self.apply_strike_to_crew(engine, key.index, world, request)?;
+        }
+        Ok(())
+    }
+
+    fn apply_strike_to_crew<W: Write>(
+        &mut self,
+        engine: &mut Engine<W>,
+        index: u16,
+        world: u32,
+        request: character::Request,
+    ) -> Result<(), &'static str> {
+        // Use the held seat even when a bot driver is shown in a passenger
+        // seat. Passengers take the later wreck callback with its own source.
+        let players = engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .filter_map(|actor| {
+                let seat = actor.ground_seat?;
+                (actor.reservation.world == world && seat.vehicle_index == index)
+                    .then_some((actor.reservation.player, seat))
+            });
+        let crew: Vec<_> = players
+            .chain(engine.bots_aboard(index))
+            .filter_map(|(slot, seat)| {
+                let role = engine.ground_roles(index, seat.seat.into());
+                (role.driver || role.gunner).then_some(slot)
+            })
+            .collect();
+        for slot in crew {
+            if let Some(target) = engine.world_character_target(world, slot)? {
+                self.apply(engine, target, request)?;
+            }
         }
         Ok(())
     }
@@ -2904,9 +3045,9 @@ mod tests {
 
     #[test]
     fn acquisition_admits_authored_structure_blasts_and_strikes() {
-        assert!(BlastSource::AirStrike.supported_mode(1));
-        assert!(BlastSource::AirStrike.supported_mode(2));
-        assert!(!BlastSource::AirStrike.supported_mode(0));
+        assert!(BlastSource::AirStrike(Ability::ClusterBomb).supported_mode(1));
+        assert!(BlastSource::AirStrike(Ability::ClusterBomb).supported_mode(2));
+        assert!(!BlastSource::AirStrike(Ability::ClusterBomb).supported_mode(0));
         assert!(BlastSource::Structural { objective_id: 1 }.supported_mode(1));
         assert!(!BlastSource::Structural { objective_id: 1 }.supported_mode(0));
         assert!(!BlastSource::Ground { body_id: 1 }.supported_mode(1));

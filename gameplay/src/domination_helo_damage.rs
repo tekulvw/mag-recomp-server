@@ -494,6 +494,7 @@ impl<W: Write> Engine<W> {
 pub(crate) struct RadialDose {
     pub index: u16,
     pub world: u32,
+    pub strike: Option<crate::active_abilities::Ability>,
     pub attacker: u32,
     pub source_team: Option<u8>,
     pub damage: TargetDamageParameters,
@@ -547,11 +548,18 @@ impl<W: Write> Engine<W> {
                 },
             )? {
                 changed.insert(dose.index, carrier.damage.wire);
-                audit.push(serde_json::json!({
+                let mut hit = serde_json::json!({
                     "op": "domination_helo_radial_damage", "index": dose.index,
                     "attacker": dose.attacker, "amount_hp": amount,
                     "health_quarter_points": carrier.damage.wire.health_quarter_points,
-                }));
+                });
+                if self.v212.is_some()
+                    && let Some(ability) = dose.strike
+                {
+                    hit["damage_source_type"] = serde_json::json!(4);
+                    hit["damage_source_index"] = serde_json::json!(ability.v212_code());
+                }
+                audit.push(hit);
             }
         }
         let packets = changed
@@ -652,6 +660,7 @@ impl<W: Write> Engine<W> {
                 doses.push(RadialDose {
                     index,
                     world,
+                    strike: None,
                     attacker,
                     source_team: None,
                     damage,
