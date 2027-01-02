@@ -177,12 +177,17 @@ pub(crate) fn configure_ground(
     runtime: &mut Runtime,
     capabilities: &[(u16, Capabilities)],
 ) -> Result<(), &'static str> {
+    let timed = capabilities.iter().any(|(_, c)| c.wreck_fades.is_some());
     for (index, capabilities) in capabilities {
-        let key = runtime
+        let vehicle = runtime
             .get(*index)
-            .ok_or("acquisition_ground_capability_vehicle_missing")?
-            .key;
-        runtime.configure(key, capabilities.clone())?;
+            .ok_or("acquisition_ground_capability_vehicle_missing")?;
+        if capabilities.wreck_fades.is_some()
+            != (timed && matches!(vehicle.source_spawn_type, Some(3 | 7)))
+        {
+            return Err("ground_wreck_variant_coverage_mismatch");
+        }
+        runtime.configure(vehicle.key, capabilities.clone())?;
     }
     Ok(())
 }

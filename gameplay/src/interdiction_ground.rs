@@ -374,6 +374,7 @@ impl<W: Write> Engine<W> {
                     let (rows, output) = engine.stage_ground_vehicle_waves(
                         WaveFrame {
                             waves,
+                            policy: Some(&setup.ground_damage),
                             physics: setup.physics,
                             filter_rows: setup.filter_rows,
                             staged_spawns: None,

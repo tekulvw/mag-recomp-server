@@ -682,6 +682,7 @@ mod tests {
                         half_radius: 0.,
                     }),
                     hulk_template: Some("invented-hulk".into()),
+                    wreck_fades: None,
                     delivered_inert_seconds: None,
                 },
             )

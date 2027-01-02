@@ -211,10 +211,10 @@ impl<W: Write> Engine<W> {
                         ignore_team,
                         &mut budget,
                     )?;
-                    let Some((snapshot, row)) = &vehicles else {
+                    let Some((snapshot, rows)) = &vehicles else {
                         return Ok(hit);
                     };
-                    Ok(nearer(hit, vehicle_contact(snapshot, *row, sweep)?))
+                    Ok(nearer(hit, vehicle_contact(snapshot, rows, sweep)?))
                 })
             })
             .collect()
@@ -222,15 +222,12 @@ impl<W: Write> Engine<W> {
 
     /// The current vehicle bodies and the projectile query row, in a match
     /// with Interdiction ground vehicles.
-    fn static_rocket_vehicles(&self) -> Result<Option<(Snapshot, u32)>, &'static str> {
+    fn static_rocket_vehicles(&self) -> Result<Option<(Snapshot, &[u32; 32])>, &'static str> {
         let Some(runtime) = &self.interdiction_ground else {
             return Ok(None);
         };
         let rows = &runtime.setup.filter_rows;
-        Ok(Some((
-            self.dynamic_collision_snapshot(rows[6])?,
-            rows[crate::collision::PROJECTILE_QUERY_LAYER],
-        )))
+        Ok(Some((self.dynamic_collision_snapshot(rows[6])?, rows)))
     }
 
     pub(super) fn prepare_static_rocket_effects(
@@ -370,7 +367,7 @@ pub(super) fn static_contact(
 /// wheel box is a phantom to projectiles.
 fn vehicle_contact(
     snapshot: &Snapshot,
-    row: u32,
+    rows: &[u32; 32],
     sweep: CapsuleSweep,
 ) -> Result<Option<OwnedContact>, &'static str> {
     let vehicles: Vec<_> = snapshot
@@ -379,7 +376,8 @@ fn vehicle_contact(
         .filter(|body| {
             body.target.kind == TargetKind::GroundVehicle
                 && body.root != PHANTOM_VEHICLE_ROOT
-                && row & (1 << body.layer) != 0
+                && (rows[crate::collision::PROJECTILE_QUERY_LAYER] & (1 << body.layer) != 0
+                    || body.owner_hits_wreck(rows[5]))
         })
         .map(|body| ConvexObstacle {
             target: body.target,

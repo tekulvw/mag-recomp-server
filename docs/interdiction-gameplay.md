@@ -119,8 +119,9 @@ other, or either in another mode, is refused at load.
   needs `collision_filter_rows`. Without them the worker refuses to start.
   Clients are sent the APCs only with `ground` in `MAG_GAMEPLAY_V212_VEHICLES`.
 - **Lifecycle.** The stages Acquisition and Domination run, on Interdiction's
-  own clocks: criticals, destruction with its blast, the wreck, then the owning
-  team's next wave returns the APC to its insertion. After the round is decided
+  own clocks. Destruction leaves a wreck. The first wave advance queues the
+  APC for a subsequent wave. With [2.12 wreck fades](native-projectors.md#212-ground-wrecks)
+  the wreck explodes and clears before that return. After the round is decided
   no more APCs return. A squad whose APC cannot seat a player starts on foot at
   its alternate insertion.
 - **Damage.** Bullets, frags, rockets, underbarrel rounds, gunners and wreck

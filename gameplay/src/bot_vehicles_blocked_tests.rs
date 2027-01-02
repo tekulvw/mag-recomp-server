@@ -587,8 +587,12 @@ fn a_wreck_on_the_road_counts_as_a_vehicle() {
     let known = ground::Capabilities {
         destruction: Some(ground::Destruction {
             damage: 1.,
-            full_radius: 1.,
-            half_radius: 2.,
+            full_radius: 2.,
+            half_radius: 1.,
+        }),
+        wreck_fades: Some(ground::WreckFades {
+            fx_seconds: 3.,
+            hulk_seconds: 2.,
         }),
         hulk_template: Some("invented-vehicle".into()),
         ..Default::default()
@@ -615,9 +619,10 @@ fn a_wreck_on_the_road_counts_as_a_vehicle() {
     settle(&mut engine, &bots);
     // It goes on when the wreck is gone.
     let runtime = engine.ground_runtime.as_mut().unwrap();
-    let mut gone = runtime.get(APC).unwrap().pose;
-    gone.position.z = 75.;
-    runtime.force_pose(key, gone).unwrap();
+    runtime.update(key, 0., 40000).unwrap();
+    runtime.admit_queued_respawn(key).unwrap();
+    runtime.expire_wreck(key, 36000, 40000).unwrap();
+    assert_eq!(runtime.get(APC).unwrap().body, ground::Body::Inactive);
     until(&mut engine, stood + 31_000, 80_000, |engine| {
         x(engine, ESCORT) > 165.
     });

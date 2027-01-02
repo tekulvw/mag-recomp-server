@@ -59,12 +59,33 @@ pub struct Destruction {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
+    pub wreck_fades: Option<WreckFades>,
     pub destruction: Option<Destruction>,
     pub hulk_template: Option<String>,
     pub delivered_inert_seconds: Option<f32>,
 }
+
+/// Authored 2.12 DestroyFXFadeOutTime and DestroyedHulkFadeOutTime, in seconds.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WreckFades {
+    pub fx_seconds: f32,
+    pub hulk_seconds: f32,
+}
+
 impl Capabilities {
     fn validate(&self) -> Result<(), &'static str> {
+        if let Some(fades) = self.wreck_fades
+            && (![fades.fx_seconds, fades.hulk_seconds]
+                .into_iter()
+                .all(|s| s.is_finite() && s >= 0. && s * 1000. < i32::MAX as f32 - 1000.)
+                || self.hulk_template.is_none()
+                || !self.destruction.is_some_and(|b| {
+                    b.damage > 0. && b.half_radius > 0. && b.half_radius < b.full_radius
+                }))
+        {
+            return Err("invalid_ground_wreck_properties");
+        }
         if self.destruction.is_some_and(|v| {
             ![v.damage, v.full_radius, v.half_radius]
                 .iter()
@@ -112,6 +133,11 @@ pub enum Effect {
         position: CharacterPosition,
     },
     DestructionExplosion(Destruction),
+    WreckExplosion {
+        destruction: Destruction,
+        position: CharacterPosition,
+        attacker: u32,
+    },
     RequestFspDeactivation {
         objective: u32,
         attacker: u32,
@@ -154,6 +180,7 @@ pub struct Vehicle {
     pub vaporize_on_death: bool,
     pub pending_death: bool,
     pub body: Body,
+    pub(crate) wreck_cleared: bool,
     pub associated_objective: Option<u32>,
     pub spawn_cycle_enabled: bool,
     pub spawning: bool,
@@ -269,6 +296,10 @@ impl Vehicle {
                 .map(|at| sample((self.pose.position, at))),
         )
     }
+    pub(crate) fn timed_wreck(&self) -> bool {
+        self.capabilities.wreck_fades.is_some()
+    }
+
     pub fn is_dead(&self) -> bool {
         self.health_quarter_points == 0
     }
@@ -425,6 +456,7 @@ impl Runtime {
             damage_changed: false,
             vaporize_on_death: false,
             pending_death: false,
+            wreck_cleared: false,
             body: if creation.initial_state == 2 {
                 Body::Operational
             } else {
@@ -736,7 +768,11 @@ impl Runtime {
             if matches!(source_type, 7 | 9) && !source.active {
                 return Err("ground_respawn_source_inactive");
             }
-            let mut events = vec![v.event(Effect::DeactivateHulk)];
+            let mut events = Vec::new();
+            if !v.wreck_cleared {
+                events.push(v.event(Effect::DeactivateHulk));
+            }
+            v.wreck_cleared = false;
             if matches!(v.body, Body::Hulk { .. }) {
                 v.body = Body::Inactive;
             }
@@ -1040,6 +1076,60 @@ impl Runtime {
         })
     }
 
+    /// Check the actual team deadline, independent of time since the kill.
+    /// Leaving the queue intact lets a disabled spawn retry without another blast.
+    pub(crate) fn expire_wreck(
+        &mut self,
+        key: Key,
+        now: u32,
+        wave: u32,
+    ) -> Result<Vec<LifecycleEvent>, &'static str> {
+        let Some(fades) = self.get(key.index).and_then(|v| v.capabilities.wreck_fades) else {
+            return Ok(Vec::new());
+        };
+        let remaining = wave.wrapping_sub(now);
+        let lead = (fades.fx_seconds.max(fades.hulk_seconds) * 1000.) as u32 + 1000;
+        if !(1..=lead).contains(&remaining) {
+            return Ok(Vec::new());
+        }
+        self.clear_queued_wreck(key)
+    }
+
+    /// Respawn also clears a still-active hulk if no tick ran in the window.
+    pub(crate) fn clear_queued_wreck(
+        &mut self,
+        key: Key,
+    ) -> Result<Vec<LifecycleEvent>, &'static str> {
+        let v = self
+            .vehicles
+            .get_mut(&key.index)
+            .filter(|v| v.key == key)
+            .ok_or("stale_ground_vehicle_generation")?;
+        if !v.timed_wreck()
+            || v.state != 6
+            || !matches!(v.source_spawn_type, Some(3 | 7))
+            || !matches!(v.body, Body::Hulk { .. })
+        {
+            return Ok(Vec::new());
+        }
+        let destruction = v
+            .capabilities
+            .destruction
+            .ok_or("ground_destruction_properties_unavailable")?;
+        let mut position = v.pose.position;
+        position.y += 1.;
+        v.body = Body::Inactive;
+        v.wreck_cleared = true;
+        Ok(vec![
+            v.event(Effect::WreckExplosion {
+                destruction,
+                position,
+                attacker: v.last_attacker,
+            }),
+            v.event(Effect::DeactivateHulk),
+        ])
+    }
+
     /// Base state update precedes ground teardown. For type9, destruction only
     /// requests objective deactivation; this does not enter the objective state.
     /// No generic reinforcement timer is synthesized for an Escort. The caller
@@ -1052,6 +1142,16 @@ impl Runtime {
         dt: f32,
         next_spawn_timestamp_ms: u64,
     ) -> Result<Vec<LifecycleEvent>, &'static str> {
+        self.update_wave(key, dt, next_spawn_timestamp_ms, false)
+    }
+
+    pub(crate) fn update_wave(
+        &mut self,
+        key: Key,
+        dt: f32,
+        next_spawn_timestamp_ms: u64,
+        wrapping_clock: bool,
+    ) -> Result<Vec<LifecycleEvent>, &'static str> {
         if !dt.is_finite() || dt < 0. {
             return Err("invalid_ground_update_delta");
         }
@@ -1063,7 +1163,12 @@ impl Runtime {
             }
             v.state_age_seconds = age;
             v.spawn_elapsed_seconds = spawn_age;
-            if next_spawn_timestamp_ms > v.next_spawn_timestamp_ms {
+            let advanced = if wrapping_clock {
+                next_spawn_timestamp_ms != v.next_spawn_timestamp_ms
+            } else {
+                next_spawn_timestamp_ms > v.next_spawn_timestamp_ms
+            };
+            if advanced {
                 v.next_spawn_timestamp_ms = next_spawn_timestamp_ms;
                 v.spawn_elapsed_seconds = 0.;
                 v.spawn_delay_counter = v.spawn_delay_counter.saturating_sub(1);

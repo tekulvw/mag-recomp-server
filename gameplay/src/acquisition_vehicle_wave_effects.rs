@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 
 pub(crate) struct WaveFrame<'a> {
     pub waves: &'a mut VehicleWaves,
+    pub policy: Option<&'a crate::acquisition_ground_damage::Policy>,
     pub physics: crate::acquisition_world::Settings,
     pub filter_rows: [u32; 32],
     pub staged_spawns: Option<&'a crate::spawn_catalog::SpawnCatalog>,
@@ -38,6 +39,7 @@ impl<W: Write> Engine<W> {
         let (rows, messages) = self.stage_ground_vehicle_waves(
             WaveFrame {
                 waves: runtime.vehicle_waves.as_mut().unwrap(),
+                policy: runtime.setup.ground_damage.as_ref(),
                 physics: runtime.setup.physics,
                 filter_rows: runtime.setup.filter_rows,
                 staged_spawns: None,
@@ -60,6 +62,7 @@ impl<W: Write> Engine<W> {
     ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
         let WaveFrame {
             waves,
+            policy,
             physics,
             filter_rows,
             staged_spawns,
@@ -67,7 +70,12 @@ impl<W: Write> Engine<W> {
         } = frame;
         let mut audit = Vec::new();
         let mut messages = Vec::new();
-        for (team, due) in waves.tick(now.as_millis() as u32).into_iter().enumerate() {
+        let wrapping = self.v212.is_some() && ground.vehicles().any(ground::Vehicle::timed_wreck);
+        for (team, due) in waves
+            .tick_clock(now.as_millis() as u32, wrapping)
+            .into_iter()
+            .enumerate()
+        {
             let Some(queued) = due else { continue };
             let team = team as u8;
             audit.push(json!({
@@ -141,6 +149,29 @@ impl<W: Write> Engine<W> {
                         rotation: creation.rotation,
                     },
                 };
+                if wrapping
+                    && current.timed_wreck()
+                    && matches!(current.body, ground::Body::Hulk { .. })
+                    && self.round.outcome.is_none()
+                {
+                    let (rows, packets) = self.stage_missed_wreck(
+                        crate::acquisition_ground_effects::GroundFrame {
+                            now,
+                            dt: 0.,
+                            waves,
+                            policy,
+                            filter_row: filter_rows[6],
+                            limits: physics.query_limits,
+                            domination_blast: None,
+                        },
+                        ground,
+                        key,
+                        native,
+                        changes,
+                    )?;
+                    audit.extend(rows);
+                    messages.extend(packets);
+                }
                 for event in ground.respawn_existing(key, source, false)? {
                     audit.push(json!({"op":"acquisition_vehicle_wave_effect",
                         "vehicle":key.object_id(),"effect":format!("{:?}",event.effect)}));

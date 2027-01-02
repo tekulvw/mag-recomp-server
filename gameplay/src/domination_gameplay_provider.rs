@@ -489,6 +489,7 @@ impl<W: Write> Provider<'_, W> {
             .ok_or("ground_vehicle_runtime_required")?;
         let (audit, messages) = self.engine.stage_ground_vehicle_waves(
             crate::acquisition_vehicle_wave_effects::WaveFrame {
+                policy: Some(&self.state.ground_damage),
                 waves: self
                     .state
                     .vehicle_waves

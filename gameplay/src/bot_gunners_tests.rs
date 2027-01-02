@@ -525,6 +525,7 @@ fn destroy_vehicle(engine: &mut World, vaporize: bool) {
             half_radius: 0.,
         }),
         hulk_template: Some("invented-hulk".into()),
+        wreck_fades: None,
         delivered_inert_seconds: None,
     };
     ground.configure(key, hulk).unwrap();

@@ -940,3 +940,159 @@ fn a_walled_in_apc_lets_its_occupants_out_at_the_alternate_insertion() {
     let away = (f64::from(feet.x) - x - 30.).hypot(f64::from(feet.z));
     assert!(away <= 3.01, "{feet:?}");
 }
+
+fn wreck_inputs(world: &World, fx: f32, hulk: f32) -> Inputs {
+    let mut data = inputs(world);
+    for vehicle in data.rules["vehicles"].as_array_mut().unwrap() {
+        vehicle["capabilities"]["wreck_fades"] = json!({"fx_seconds":fx,"hulk_seconds":hulk});
+    }
+    world.write("interdiction-ground.json", data.rules.clone());
+    data
+}
+
+#[test]
+fn wreck_only_blasts_once_at_its_queued_wave_cutoff() {
+    use crate::acquisition_ground_runtime::Body;
+    for (kill, fx, hulk) in [(1100, 2., 4.), (19900, 4., 2.)] {
+        let world = World::new();
+        let mut engine = started_from(&world, wreck_inputs(&world, fx, hulk));
+        run(&mut engine, 100, 1000);
+        let key = apc(&engine, 1).key;
+        engine
+            .ground_runtime
+            .as_mut()
+            .unwrap()
+            .apply_explosion_damage(key, 500., 0x0380_0001)
+            .unwrap();
+        for now in [kill, 20000, 34999] {
+            engine.tick_interdiction_ground(at(now), 1).unwrap();
+            assert!(matches!(apc(&engine, 1).body, Body::Hulk { .. }));
+        }
+        assert_eq!(apc(&engine, 1).state, 6);
+        stand(&mut engine, 0, SIDES[1].1 + 4.);
+        assert_eq!(health(&engine, 0), Some(400));
+        engine.tick_interdiction_ground(at(35000), 1).unwrap();
+        assert_eq!(apc(&engine, 1).body, Body::Inactive);
+        assert_eq!(apc(&engine, 1).state, 6);
+        assert_ne!(health(&engine, 0), Some(400));
+        let target = engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|actor| actor.reservation.player == 0)
+            .unwrap();
+        assert_eq!(target.last_damage.last_attacker, 0x0380_0001);
+        for now in [35050, 39999, 40000, 40100] {
+            engine.tick_interdiction_ground(at(now), 1).unwrap();
+        }
+        assert_eq!(apc(&engine, 1).state, 2);
+        let log = format!("{:?}", records(&engine, "interdiction_ground_update"));
+        for event in [
+            "WreckExplosion",
+            "DeactivateHulk",
+            "VehicleDestroyed",
+            "KillOccupants",
+        ] {
+            assert_eq!(log.matches(event).count(), 1, "{event}");
+        }
+    }
+}
+
+pub(crate) fn started_with_wrecks(world: &World) -> Engine<Vec<u8>> {
+    let data = wreck_inputs(world, 4., 2.);
+    let path = data.row["collision_filter_rows"].as_str().unwrap();
+    let mut rows: [u32; 32] = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    rows[23] &= !(1 << 27);
+    rows[27] &= !(1 << 23);
+    world.write("rows.json", json!(rows));
+    started_from(world, data)
+}
+
+#[test]
+fn wreck_configuration_rejects_partial_or_invalid_fades() {
+    let world = World::new();
+    for value in [
+        json!({"fx_seconds":-1.,"hulk_seconds":2.}),
+        json!({"fx_seconds":2.}),
+        Value::Null,
+    ] {
+        let mut data = wreck_inputs(&world, 2., 4.);
+        data.rules["vehicles"][0]["capabilities"]["wreck_fades"] = value;
+        world.write("interdiction-ground.json", data.rules);
+        assert!(registry(&world, data.row).is_err());
+    }
+}
+
+#[test]
+fn late_join_after_wreck_clearance_allocates_the_slot_without_a_dead_body() {
+    let world = World::new();
+    let mut engine = started_with_wrecks(&world);
+    let index = engine
+        .ground_vehicles
+        .as_ref()
+        .unwrap()
+        .creations()
+        .next()
+        .unwrap()
+        .index;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let key = ground.get(index).unwrap().key;
+    ground.apply_lethal(key, u32::MAX, false).unwrap();
+    ground.update(key, 0., 10000).unwrap();
+    ground.update(key, 0., 20000).unwrap();
+    ground.admit_queued_respawn(key).unwrap();
+    let creation_state = |engine: &Engine<Vec<u8>>| {
+        let packet = engine.current_ground_batch(0, 2, 0).unwrap();
+        let mut bits = crate::replication::BitReader::with_profile(&packet, engine.wire_profile);
+        bits.position = engine.wire_profile.header_bits();
+        assert_eq!(bits.read(1), Ok(1));
+        assert_eq!(bits.read(16), Ok(index.into()));
+        for width in [1, 16, 0, 32, 8] {
+            assert_eq!(bits.read(1), Ok(u32::from(width != 0)));
+            if width != 0 {
+                bits.read(width).unwrap();
+            }
+        }
+        assert_eq!(bits.read(1), Ok(1));
+        bits.read(8).unwrap()
+    };
+    assert_eq!(creation_state(&engine), 6);
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .expire_wreck(key, 15000, 20000)
+        .unwrap();
+    assert_eq!(creation_state(&engine), 0);
+    assert_eq!(
+        engine
+            .ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(index)
+            .unwrap()
+            .state,
+        6
+    );
+}
+
+#[test]
+fn wreck_cleanup_at_respawn_if_the_whole_fade_window_was_skipped() {
+    let world = World::new();
+    let mut engine = started_with_wrecks(&world);
+    run(&mut engine, 100, 1000);
+    let key = apc(&engine, 1).key;
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .apply_lethal(key, 0x0380_0001, false)
+        .unwrap();
+    for now in [1100, 20000, 34999, 40100, 40200] {
+        engine.tick_interdiction_ground(at(now), 1).unwrap();
+    }
+    assert_eq!(apc(&engine, 1).state, 2);
+    let log = format!("{:?}", records(&engine, "interdiction_ground_update"));
+    assert_eq!(log.matches("WreckExplosion").count(), 1);
+    assert_eq!(log.matches("DeactivateHulk").count(), 1);
+}

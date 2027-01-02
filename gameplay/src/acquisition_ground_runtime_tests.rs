@@ -240,3 +240,69 @@ fn heal_percent_skips_critical_dead_inactive_and_delivered_bodies() {
         assert_eq!(runtime, before);
     }
 }
+
+fn wreck_rules() -> Capabilities {
+    serde_json::from_value(serde_json::json!({
+        "destruction":{"damage":42.,"half_radius":2.,"full_radius":5.},
+        "hulk_template":"test-hulk",
+        "wreck_fades":{"fx_seconds":1.25,"hulk_seconds":0.25}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn wreck_needs_a_physical_queued_body_and_a_future_wave() {
+    for (kind, vaporize) in [(7, false), (3, true), (9, false)] {
+        let (mut ground, key) = runtime(2, kind, 400);
+        let mut rules = wreck_rules();
+        if kind == 9 {
+            rules.wreck_fades = None;
+            ground.enable_cycle(key, 0x0c800004).unwrap();
+        }
+        ground.configure(key, rules).unwrap();
+        ground.apply_lethal(key, ATTACKER, vaporize).unwrap();
+        ground.update(key, 0., 10000).unwrap();
+        assert!(ground.expire_wreck(key, 9900, 10000).unwrap().is_empty());
+        ground.update(key, 0., 20000).unwrap();
+        if kind != 9 {
+            ground.admit_queued_respawn(key).unwrap();
+        }
+        for now in [17749, 20000, 20001] {
+            assert!(ground.expire_wreck(key, now, 20000).unwrap().is_empty());
+        }
+        let events = ground.expire_wreck(key, 19000, 20000).unwrap();
+        if kind == 7 {
+            assert!(
+                matches!(events[0].effect,Effect::WreckExplosion { position, .. } if position.y == 5.)
+            );
+            assert_eq!(events[1].effect, Effect::DeactivateHulk);
+        } else {
+            assert!(events.is_empty());
+        }
+        // A delayed replacement can stay queued for another entire period.
+        assert!(ground.expire_wreck(key, 29999, 30000).unwrap().is_empty());
+        assert_eq!(ground.get(key.index).unwrap().body, Body::Inactive);
+    }
+}
+
+#[test]
+fn wreck_clock_crosses_the_network_timestamp_wrap() {
+    use crate::acquisition_vehicle_waves::VehicleWaves;
+    let (mut ground, key) = runtime(2, 3, 400);
+    ground.configure(key, wreck_rules()).unwrap();
+    let mut waves = VehicleWaves::start(u32::MAX - 9000, [5000; 2]).unwrap();
+    let first = waves.next_timestamp(0).unwrap();
+    ground.apply_lethal(key, ATTACKER, false).unwrap();
+    ground.update_wave(key, 0., first.into(), true).unwrap();
+    waves.tick_clock(first, true);
+    let next = waves.next_timestamp(0).unwrap();
+    assert!(next < first);
+    ground.update_wave(key, 0., next.into(), true).unwrap();
+    ground.admit_queued_respawn(key).unwrap();
+    waves.queue(0, key).unwrap();
+    let cutoff = next.wrapping_sub(2250);
+    assert!(waves.tick_clock(cutoff, true)[0].is_none());
+    assert!(!ground.expire_wreck(key, cutoff, next).unwrap().is_empty());
+    assert!(ground.expire_wreck(key, 0, next).unwrap().is_empty());
+    assert_eq!(waves.tick_clock(next, true)[0], Some(vec![key]));
+}

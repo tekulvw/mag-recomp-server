@@ -108,6 +108,7 @@ impl<W: Write> Engine<W> {
             let before = ground
                 .get(key.index)
                 .ok_or("stale_acquisition_ground_candidate")?;
+            let timed = self.v212.is_some() && before.timed_wreck();
             let timer_running = before.inert_seconds > 0. || before.is_dying();
             let team = self
                 .ground_vehicles
@@ -124,7 +125,16 @@ impl<W: Write> Engine<W> {
             } else {
                 Vec::new()
             };
-            events.extend(ground.update(key, dt, next_spawn)?);
+            events.extend(ground.update_wave(key, dt, next_spawn, timed)?);
+            if timed && self.round.outcome.is_none() {
+                let now_ms = now.as_millis() as u32;
+                // Domination runs this update immediately before the wave.
+                if frame.domination_blast.is_some() && frame.waves.due_for(team, key, now_ms) {
+                    events.extend(ground.clear_queued_wreck(key)?);
+                } else {
+                    events.extend(ground.expire_wreck(key, now_ms, next_spawn as u32)?);
+                }
+            }
             if events.is_empty() {
                 if timer_running && dt > 0. {
                     output.audit.push(
@@ -133,22 +143,7 @@ impl<W: Write> Engine<W> {
                 }
                 continue;
             }
-            let previous = self
-                .ground_runtime
-                .take()
-                .ok_or("ground_vehicle_runtime_required")?;
-            self.ground_runtime = Some(ground.clone());
-            let result = self.consume_acquisition_ground_events(
-                &mut frame,
-                &events,
-                &mut output,
-                &mut forced_fsp,
-            );
-            *ground = self
-                .ground_runtime
-                .replace(previous)
-                .ok_or("ground_vehicle_runtime_required")?;
-            result?;
+            self.stage_ground_events(&mut frame, ground, &events, &mut output, &mut forced_fsp)?;
         }
         Ok(GroundUpdate {
             audit: output.audit,
@@ -156,6 +151,51 @@ impl<W: Write> Engine<W> {
             forced_fsp,
             helo_doses: output.helo_doses,
         })
+    }
+
+    fn stage_ground_events(
+        &mut self,
+        frame: &mut GroundFrame<'_>,
+        ground: &mut ground::Runtime,
+        events: &[ground::LifecycleEvent],
+        output: &mut Effects<'_>,
+        forced_fsp: &mut Vec<(u32, u32, u8)>,
+    ) -> Result<(), &'static str> {
+        let previous = self
+            .ground_runtime
+            .take()
+            .ok_or("ground_vehicle_runtime_required")?;
+        self.ground_runtime = Some(ground.clone());
+        let result = self.consume_acquisition_ground_events(frame, events, output, forced_fsp);
+        *ground = self
+            .ground_runtime
+            .replace(previous)
+            .ok_or("ground_vehicle_runtime_required")?;
+        result
+    }
+
+    /// Acquisition and Interdiction drain the wave before their ground update.
+    /// A stall can cross the entire fade window. Consume that hulk at its old
+    /// position before the manager resets health, pose and attacker.
+    pub(crate) fn stage_missed_wreck(
+        &mut self,
+        mut frame: GroundFrame<'_>,
+        ground: &mut ground::Runtime,
+        key: Key,
+        native: &mut BTreeMap<u32, NativeState>,
+        changes: &mut BTreeMap<u16, u32>,
+    ) -> Result<(Vec<Value>, Vec<OutboundMessage>), &'static str> {
+        let events = ground.clear_queued_wreck(key)?;
+        let mut output = Effects {
+            now: frame.now,
+            native,
+            changes,
+            audit: vec![],
+            messages: vec![],
+            helo_doses: vec![],
+        };
+        self.stage_ground_events(&mut frame, ground, &events, &mut output, &mut Vec::new())?;
+        Ok((output.audit, output.messages))
     }
 
     fn consume_acquisition_ground_events(
@@ -227,14 +267,40 @@ impl<W: Write> Engine<W> {
                         )?;
                     }
                 }
-                Effect::DestructionExplosion(destruction) => {
+                Effect::DestructionExplosion(destruction)
+                | Effect::WreckExplosion { destruction, .. } => {
+                    let position = match event.effect {
+                        Effect::WreckExplosion { position, .. } => {
+                            if self.v212_ground_hidden(key.index) {
+                                output.audit.push(json!({"op":"unsent_ground_wreck_blast_skipped","vehicle":key.object_id()}));
+                                continue;
+                            }
+                            position
+                        }
+                        _ => {
+                            self.ground_runtime
+                                .as_ref()
+                                .and_then(|r| r.get(key.index))
+                                .ok_or("unknown_ground_vehicle")?
+                                .pose
+                                .position
+                        }
+                    };
+                    let origin = [position.x, position.y, position.z];
                     if frame.domination_blast.is_some() {
-                        self.stage_domination_ground_explosion(frame, key, destruction, output)?;
+                        self.stage_domination_ground_explosion(
+                            frame,
+                            key,
+                            destruction,
+                            origin,
+                            output,
+                        )?;
                     } else {
                         self.stage_acquisition_destruction_explosion(
                             frame,
                             key,
                             destruction,
+                            origin,
                             output,
                         )?;
                     }
@@ -374,6 +440,7 @@ impl<W: Write> Engine<W> {
         frame: &GroundFrame<'_>,
         key: Key,
         blast: ground::Destruction,
+        origin: [f32; 3],
         output: &mut Effects<'_>,
     ) -> Result<(), &'static str> {
         if self.unsent_ground(key.index) {
@@ -392,14 +459,13 @@ impl<W: Write> Engine<W> {
             .and_then(|r| r.get(key.index))
             .filter(|vehicle| vehicle.key == key)
             .ok_or("stale_domination_ground_candidate")?;
-        let position = source.pose.position;
         let mut work = self.collect_domination_blast(
             BlastSource::Ground {
                 body_id: key.object_id(),
             },
             source.last_attacker,
             InstantaneousBlast {
-                origins: vec![[position.x, position.y, position.z]],
+                origins: vec![origin],
                 inner_radius: blast.half_radius,
                 outer_radius: blast.full_radius,
                 damage: blast.damage,
@@ -431,6 +497,7 @@ impl<W: Write> Engine<W> {
         frame: &GroundFrame<'_>,
         key: Key,
         blast: ground::Destruction,
+        origin: [f32; 3],
         output: &mut Effects<'_>,
     ) -> Result<(), &'static str> {
         if blast.damage == 0. || blast.full_radius == 0. {
@@ -465,11 +532,6 @@ impl<W: Write> Engine<W> {
             .ok_or("stale_acquisition_ground_candidate")?;
         let attacker = source.last_attacker;
         let bot_plant = source.bot_plant_source;
-        let origin = [
-            source.pose.position.x,
-            source.pose.position.y,
-            source.pose.position.z,
-        ];
         let source_id = u64::from(key.object_id());
         let snapshot = self.dynamic_collision_snapshot(frame.filter_row)?;
         let world = snapshot.context().0.world_id;

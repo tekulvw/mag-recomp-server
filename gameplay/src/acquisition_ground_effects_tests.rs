@@ -924,3 +924,76 @@ fn a_dying_vehicles_blast_hurts_a_player_who_reports_not_ready() {
     let life = engine.active.as_ref().unwrap().life;
     assert!(life.damage_health().unwrap().1 < 400);
 }
+
+#[test]
+fn acquisition_wreck_uses_the_destroyers_credit_and_respects_cover() {
+    use crate::protocol_v212::{
+        OptIn,
+        live::{Dialect, LiveConfig},
+    };
+    for wall in [false, true] {
+        let mut engine = destruction_fixture(wall);
+        engine.v212 = Some(Dialect::new(
+            OptIn::from_value(Some("1")).unwrap(),
+            LiveConfig::default()
+                .with_vehicles(Some("ground"), None, None)
+                .unwrap(),
+        ));
+        engine
+            .peers
+            .get_mut("synthetic-reservation-0000")
+            .unwrap()
+            .ground_seat = None;
+        let wave = engine
+            .acquisition_gameplay
+            .as_ref()
+            .unwrap()
+            .vehicle_waves
+            .as_ref()
+            .unwrap()
+            .next_timestamp(0)
+            .unwrap();
+        let runtime = engine.ground_runtime.as_mut().unwrap();
+        runtime.as_motor_pool(4);
+        let key = runtime.get(4).unwrap().key;
+        runtime
+            .configure(
+                key,
+                ground::Capabilities {
+                    destruction: Some(ground::Destruction {
+                        damage: 40.,
+                        full_radius: 8.,
+                        half_radius: 4.,
+                    }),
+                    hulk_template: Some("invented-vehicle".into()),
+                    wreck_fades: Some(ground::WreckFades {
+                        fx_seconds: 4.,
+                        hulk_seconds: 1.,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        runtime.apply_lethal(key, 0x0380_0000, false).unwrap();
+        runtime.update(key, 0., 0).unwrap();
+        runtime.update(key, 0., wave.into()).unwrap();
+        runtime.admit_queued_respawn(key).unwrap();
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(u64::from(wave - 100)), 4)
+            .unwrap();
+        let target = engine.active.as_ref().unwrap();
+        assert_eq!(target.life.damage_health().unwrap().1 < 400, !wall);
+        if !wall {
+            assert_eq!(target.last_damage.last_attacker, 0x0380_0000);
+        }
+        assert!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(4)
+                .unwrap()
+                .wreck_cleared
+        );
+    }
+}
