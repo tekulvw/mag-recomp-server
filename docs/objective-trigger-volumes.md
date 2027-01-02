@@ -77,20 +77,40 @@ python3 tools/extraction/apply-objective-trigger-volumes.py --source-set SET --r
 `OBJECTIVE_METADATA` must be the exact file recorded in the runtime catalog's
 `source.authored_catalog_sha256`.
 
-Under `authored_trigger_box` the gameplay server accepts an activation, defuse
-or continued hold when the actor's body column, from the tracked feet position
-up to the default body height, overlaps any of the objective's boxes grown by
-the default body radius. That padding is server policy standing in for the
-client's physics overlap. Bots choose standing points inside a box, grounded
-within the box's vertical span, and only act once the same check passes.
-`maximum_distance_m` is ignored under this policy. Catalogs that keep
-`development_point_distance` behave exactly as before.
+Under `authored_trigger_box`, the gameplay server checks the vertical column
+from tracked feet to default body height against the padded local faces of
+the oriented box. An indexed interaction must still match its selected box.
+`maximum_distance_m` applies only to `development_point_distance` spheres.
+
+- Protocol 1793 players get 0.55 m of horizontal padding for captures, stops,
+  arming, defusing and repair box contact. The 2.12 standing radius (0.43 m)
+  and keep distance (0.07 m) in `scripts/character.zpr` suggest 0.50 m of
+  prompt reach. The server adds 0.05 m for position rounding and box
+  tolerance. A step of 1/32 m on both horizontal axes spans about 0.044 m.
+  For X/Z pairs on that grid, the server estimates the player's location
+  at the midpoint of each truncated interval, 1/64 m above the encoded
+  value. This avoids favoring one face over its opposite. The same test
+  applies at admission, commit and every hold check.
+- Vertical padding stays at the default body radius (0.35 m). Protocol 1740
+  uses that radius in all directions. On 1793, Escalation and Interdiction
+  bots retain 0.50 m horizontal contact for requests and holds. Other bots
+  use 0.35 m. Bot planning still aims for grounded points inside the box.
+- Human structural repair in Domination and Acquisition uses a separate
+  tool query on 2.12. For structures with authored boxes, each packet needs
+  either contact with any linked box or a reachable surface on that same
+  structure. The server checks the current collision mesh within the repair
+  catalog's tool distance plus tool radius of the body column. With the
+  2.12 base tool, any surface of the target within 4.33 m (4.00 + 0.33 m)
+  qualifies, even behind a wall or on another floor. The server does not
+  reconstruct aim or line of sight. When no surface is available only box
+  contact qualifies. A miss or exhaustion of the 16,384-unit surface query
+  budget denies the packet and keeps the session open. The denial is logged as
+  `structural_repair_out_of_range`. Structures without authored boxes and
+  protocol 1740 keep their prior repair admission rules.
 
 ## Not established
 
-- The character reference point and padding the original client uses before it
-  offers the interaction prompt. The client registers characters through a
-  physics overlap with the trigger, not through this point test.
+- Exact client contact at corners, vertical limits or in other stances.
 - The client's additional approach-angle gate for interactive objects.
 - The mapping from native trigger index to the linked volumes.
 - Runtime pool indices and live interaction acceptance.

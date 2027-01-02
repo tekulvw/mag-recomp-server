@@ -591,6 +591,7 @@ fn player_start_and_release_commit_synchronously_with_reply_and_provider_guard()
                 demolition: f32::NAN,
                 ..Default::default()
             },
+            0.0,
             Spy::default(),
         )
         .unwrap();

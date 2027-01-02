@@ -489,3 +489,68 @@ fn packets_in_flight_across_a_match_restart_keep_the_session() {
     assert_eq!(record["op"], "objective_interaction");
     assert_eq!(record["gameplay_denial"], "domination_gameplay_not_started");
 }
+
+#[test]
+fn interaction_reach_repairs_the_target_surface_away_from_the_charge_box() {
+    let mut engine = repair_fixture();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    // Spawned at (100, 3, 100), far from the charge box. The synthetic tool
+    // travels four metres with a two-metre radius.
+    let place = |engine: &mut Engine<Vec<u8>>, index, x| {
+        engine
+            .domination_gameplay
+            .as_mut()
+            .unwrap()
+            .state
+            .collisions
+            .synthetic_structure_roof(index, [x, 3., 100.], 1., None);
+    };
+    place(&mut engine, 1, 100.);
+    place(&mut engine, 0, 107.1);
+    repair(&mut engine, 200).unwrap();
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("structural_repair_out_of_range")
+    );
+    assert!(engine.pending_reward_batch().is_empty());
+    place(&mut engine, 0, 106.9);
+    repair(&mut engine, 1500).unwrap();
+    assert_eq!(engine.pending_reward_batch().len(), 1);
+}
+
+#[test]
+fn interaction_reach_exhausted_surface_budget_denies_repair_without_session_error() {
+    let mut engine = repair_fixture();
+    crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+    let triangles = vec![[0, 1, 2]; crate::bot_structure_collision::STRUCTURE_WORK_LIMIT + 1];
+    let payload = json!({
+        "format":"mag_collision_world", "schema_version":1, "coordinate_space":"world",
+        "metadata":{"map_name":"synthetic","build":"synthetic","coverage":"provisional",
+            "provenance":["synthetic"],"unknowns":[]},
+        "instances":[{"id":"dense", "material_index":1,
+            "vertices_xyz":[[-1.,0.,-1.],[1.,0.,-1.],[1.,0.,1.]],"triangles":triangles}]
+    });
+    let mesh = crate::collision::CollisionWorld::from_bytes(
+        &serde_json::to_vec(&payload).unwrap(),
+        Default::default(),
+    )
+    .unwrap();
+    engine
+        .domination_gameplay
+        .as_mut()
+        .unwrap()
+        .state
+        .collisions
+        .synthetic_structure_mesh(
+            0,
+            crate::dynamic_collision::Pose::at([100., 3., 100.]),
+            mesh,
+            None,
+        );
+    assert!(repair(&mut engine, 200).unwrap().is_empty());
+    assert_eq!(
+        engine.last_gameplay_denial,
+        Some("structural_repair_out_of_range")
+    );
+    assert!(engine.pending_reward_batch().is_empty());
+}

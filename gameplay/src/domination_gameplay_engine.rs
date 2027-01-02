@@ -809,6 +809,7 @@ impl Runtime {
                 demolition: input.timer_modifier,
                 ..Default::default()
             },
+            0.0,
             effects,
         )
     }
@@ -819,6 +820,7 @@ impl Runtime {
         request: ObjectiveInteraction,
         actor: ObjectiveActor,
         timings: ActionTimingModifiers,
+        reach_m: f64,
         effects: E,
     ) -> Result<InteractionCandidate<E>, &'static str> {
         if !self.started {
@@ -827,7 +829,7 @@ impl Runtime {
         let mut candidate = self.candidate(&frame, effects)?;
         let outcome = candidate
             .world
-            .interact_with_action_timing(request, actor, frame.now, timings);
+            .interact_with_reach(request, actor, frame.now, timings, reach_m);
         if outcome.accepted {
             candidate
                 .deltas

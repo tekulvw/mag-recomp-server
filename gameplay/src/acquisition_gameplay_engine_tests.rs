@@ -2141,3 +2141,36 @@ fn a_v212_dev_capture_time_shortens_a_client_capture() {
     assert!(authored > 1000, "{authored}");
     assert_eq!(short, 200 + 500);
 }
+
+#[test]
+fn interaction_reach_acquisition_capture_keeps_the_edge_through_completion() {
+    let mut e = capture_fixture();
+    prepare_capture_actor(&mut e, 0, 100);
+    crate::objective_control::trigger_box_tests::enable_v212(&mut e);
+    e.active
+        .as_mut()
+        .unwrap()
+        .tracking
+        .sample
+        .as_mut()
+        .unwrap()
+        .position
+        .x = 102.49;
+    let request = protocol::ObjectiveInteraction {
+        kind: protocol::ObjectiveInteractionKind::Activate,
+        target_object_id: 0x0c80_0000 | u32::from(FIRST_CAPTURE),
+        actor_index: 0,
+        trigger_index: 0,
+    };
+    dispatch(&mut e, &request.encode(), 200).unwrap();
+    assert_eq!(
+        e.objective_world.as_ref().unwrap().state(FIRST_CAPTURE),
+        Some(ObjectiveState::Activating)
+    );
+    e.tick_acquisition_objectives(Duration::from_millis(3200), 2)
+        .unwrap();
+    assert_eq!(
+        e.objective_world.as_ref().unwrap().state(FIRST_CAPTURE),
+        Some(ObjectiveState::Completed)
+    );
+}

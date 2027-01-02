@@ -2,17 +2,18 @@
 //!
 //! Authored boxes follow the original engine's trigger construction: `axes` are
 //! the box's unit axes as rows and `half_extents` are half of each authored
-//! scale, so a point is inside when its offset from `centre` projects within the
-//! half-extent on every axis. The original client registers characters by a
-//! physics overlap whose reference point and padding are not established, so the
-//! server applies its own body policy: the actor's vertical body column, from the
-//! feet position to the body height, must overlap the box padded by the body
-//! radius.
+//! scale. The server approximates the physics overlap by testing the vertical
+//! body column against the padded box. Human client interactions can pass the
+//! wider protocol 1793 padding without changing body physics or bot planning.
 use crate::{bot_physics::Body, replication::CharacterPosition};
 use serde::Deserialize;
 
 pub(crate) const DEVELOPMENT_POINT_DISTANCE: &str = "development_point_distance";
 pub(crate) const AUTHORED_TRIGGER_BOX: &str = "authored_trigger_box";
+// 2.12 scripts/character.zpr: 0.43 m standing radius + 0.07 m keep distance.
+pub(crate) const V212_CAPTURE_PAD_M: f64 = 0.50;
+// Allow one 1/32 m step on both horizontal axes (0.0442 m) plus box tolerance.
+pub(crate) const V212_PLAYER_PAD_M: f64 = V212_CAPTURE_PAD_M + 0.05;
 const AXIS_TOLERANCE: f64 = 1e-3;
 const MAXIMUM_HALF_EXTENT_M: f32 = 1000.0;
 
@@ -52,15 +53,29 @@ impl TriggerBox {
         });
         finite && extents && orthonormal
     }
-    /// Whether the segment from `feet` to `feet + height` meets the box grown by `pad`.
+    /// Additional trigger reach is horizontal. Keep the body radius above
+    /// and below the box, including when the local axes are tilted.
     pub(crate) fn overlaps_column(&self, feet: [f64; 3], height: f64, pad: f64) -> bool {
+        let vertical = pad.min(Body::default().radius);
+        if pad > vertical {
+            let (bottom, top) = self.vertical_bounds();
+            if feet[1] > top + vertical || feet[1] + height < bottom - vertical {
+                return false;
+            }
+        }
         let offset = std::array::from_fn::<f64, 3, _>(|i| feet[i] - f64::from(self.centre[i]));
         let (mut low, mut high) = (0.0f64, 1.0f64);
         for (axis, half) in self.axes.iter().zip(self.half_extents) {
             let axis = wide(*axis);
             let start = dot(offset, axis);
             let rise = height * axis[1];
-            let limit = f64::from(half) + pad;
+            // Project only the extra reach onto the horizontal part of the normal.
+            let face_pad = if pad > vertical {
+                vertical + (pad - vertical) * axis[0].hypot(axis[2])
+            } else {
+                pad
+            };
+            let limit = f64::from(half) + face_pad;
             if rise.abs() < 1e-12 {
                 if start.abs() > limit {
                     return false;
@@ -192,14 +207,25 @@ impl ObjectiveRange<'_> {
             self.contains_feet(feet, -Body::default().radius)
         }
     }
-    fn contains_feet(&self, feet: [f64; 3], shrink: f64) -> bool {
+    fn contains_feet(&self, mut feet: [f64; 3], reach_m: f64) -> bool {
         if self.volumes.is_empty() {
             return self.point_distance(feet) <= f64::from(self.maximum_distance_m);
         }
         let body = Body::default();
+        let pad = body.radius + reach_m;
+        // Packed unsigned X/Z are the lower edges of 1/32 m intervals.
+        // Test their centres so opposite faces get the same rounding error.
+        // Keep unquantized samples and bot coordinates as supplied.
+        if pad == V212_PLAYER_PAD_M
+            && (feet[0] * 32.).fract() == 0.
+            && (feet[2] * 32.).fract() == 0.
+        {
+            feet[0] += 1. / 64.;
+            feet[2] += 1. / 64.;
+        }
         self.volumes
             .iter()
-            .any(|v| v.overlaps_column(feet, body.height, body.radius + shrink))
+            .any(|v| v.overlaps_column(feet, body.height, pad))
     }
     /// The point bots use to rank operators: the first trigger centre, else the objective.
     pub(crate) fn anchor(&self) -> [f64; 3] {
@@ -283,6 +309,81 @@ mod tests {
     }
     fn at(x: f32, y: f32, z: f32) -> CharacterPosition {
         CharacterPosition { x, y, z }
+    }
+
+    #[test]
+    fn interaction_reach_after_position_truncation_at_every_yaw() {
+        let mut engine = crate::spawn_progression::engine();
+        crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+        let reach = engine.player_trigger_reach_m();
+        for degrees in 0..360 {
+            let mut volume = yaw_box(f64::from(degrees));
+            volume.centre = [100., 5., 100.];
+            let [x, _, z] = volume.axes[2];
+            // Unsigned X/Z, five fractional bits (CharacterPosition::encode).
+            let pack = |v: f32| (v * 32.).trunc() / 32.;
+            let packed = |distance: f32| {
+                at(
+                    pack(100. + (1. + distance) * x),
+                    5.,
+                    pack(100. + (1. + distance) * z),
+                )
+            };
+            for distance in [0.49, 0.52, 0.60] {
+                let p = packed(distance);
+                assert_eq!(
+                    range(&[volume]).contains_with_reach(p, reach),
+                    distance < 0.60,
+                    "yaw={degrees} distance={distance} feet={p:?}"
+                );
+            }
+            let start = packed(0.50);
+            for (dx, dz) in [(0., 0.), (1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                let next = at(start.x + dx / 32., start.y, start.z + dz / 32.);
+                assert!(
+                    range(&[volume]).contains_with_reach(next, reach),
+                    "yaw={degrees} feet={next:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn interaction_reach_keeps_vertical_padding_at_body_radius() {
+        let mut engine = crate::spawn_progression::engine();
+        crate::objective_control::trigger_box_tests::enable_v212(&mut engine);
+        let reach = engine.player_trigger_reach_m();
+        let volumes = [yaw_box(37.)];
+        let r = range(&volumes);
+        for (y, expected) in [
+            (6.34, true),
+            (6.36, false),
+            (6.48, false),
+            (1.86, true),
+            (1.84, false),
+        ] {
+            assert_eq!(
+                r.contains_with_reach(at(10., y, -3.), reach),
+                expected,
+                "y={y}"
+            );
+        }
+        // A tilted box can pass all three local face checks above its top.
+        let mut tilted = yaw_box(0.);
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        tilted.axes = [[1., 0., 0.], [0., c, c], [0., -c, c]];
+        let top = tilted.vertical_bounds().1 as f32;
+        assert!(range(&[tilted]).contains_with_reach(at(10., top + 0.34, -3.), reach));
+        assert!(!range(&[tilted]).contains_with_reach(at(10., top + 0.48, -3.), reach));
+    }
+
+    #[test]
+    fn interaction_reach_does_not_widen_point_spheres_or_bot_planning() {
+        assert!(!range(&[]).contains_with_reach(at(15.1, 5., -3.), 0.15));
+        let volumes = [yaw_box(0.)];
+        let r = range(&volumes);
+        assert!(r.contains_with_reach(at(10., 5., -1.5), 0.15));
+        assert!(!r.contains_planned([10., 5., -1.5]));
     }
 
     #[test]

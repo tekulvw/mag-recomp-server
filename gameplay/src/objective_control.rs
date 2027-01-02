@@ -78,6 +78,8 @@ pub struct BotPlantSource {
 
 #[derive(Clone)]
 struct Operation {
+    // Snapshot the admitting player's extra box padding for this hold only.
+    reach_m: f64,
     started_at: Duration,
     contact_arming: bool,
     recipient: Option<RewardRecipient>,
@@ -165,12 +167,13 @@ struct NativeObjective {
 
 #[derive(Clone)]
 enum NativePending {
-    Secure(secure::Request, Option<u32>),
+    Secure(secure::Request, Option<u32>, f64),
     Demolition {
         kind: ObjectiveInteractionKind,
         actor: ObjectiveActor,
         trigger: u8,
         modifier: f32,
+        reach_m: f64,
         recipient: Option<RewardRecipient>,
         bot_plant: Option<BotPlantSource>,
     },
@@ -220,9 +223,6 @@ pub struct ObjectiveWorld {
     acquisition_precision: BTreeMap<u16, Option<crate::structure_damage::Source>>,
     native_tick_time: Option<Duration>,
     native_elapsed_ms: u32,
-    /// Extra reach (m) of a character beyond the body radius when it starts
-    /// or holds a capture; 0 by default (see [`Self::set_capture_reach`]).
-    capture_reach_m: f64,
 }
 impl ObjectiveWorld {
     pub fn new(catalog: &ObjectiveCatalog) -> Self {
@@ -318,7 +318,6 @@ impl ObjectiveWorld {
             acquisition_precision: BTreeMap::new(),
             native_tick_time: None,
             native_elapsed_ms: 0,
-            capture_reach_m: 0.0,
         }
     }
 
@@ -828,6 +827,7 @@ impl ObjectiveWorld {
         object.reward_attacker = source_allocated.then_some(actor.player);
         object.fuse = None;
         object.operation = Some(Operation {
+            reach_m: 0.0,
             started_at: now,
             contact_arming: false,
             recipient: None,
@@ -856,6 +856,15 @@ impl ObjectiveWorld {
         });
         self.pristine = false;
         Ok(Some(delta))
+    }
+
+    /// Repair packets identify a structure, not an individual trigger.
+    pub(crate) fn structural_repair_range(
+        &self,
+        index: u16,
+    ) -> Option<crate::objective_range::ObjectiveRange<'_>> {
+        let range = self.objects.get(&index)?.demolition.as_ref()?.range();
+        (!range.volumes.is_empty()).then_some(range)
     }
 
     pub fn stage_repair(
@@ -1013,6 +1022,7 @@ impl ObjectiveWorld {
             return Err("development_demolition_requires_deactivated");
         }
         object.fuse = Some(Operation {
+            reach_m: 0.0,
             started_at: now,
             contact_arming: false,
             recipient: None,
@@ -1119,19 +1129,23 @@ impl ObjectiveWorld {
         )
     }
 
-    /// A capture's trigger accepts characters this much further out than the
-    /// body radius. The 2.12 client offers a capture from its character
-    /// capsule (radius 0.43 m, keep distance 0.07 m), wider than the server's
-    /// 0.35 m body, so a player it prompted could be refused by a few cm.
-    pub(crate) fn set_capture_reach(&mut self, reach_m: f64) {
-        self.capture_reach_m = reach_m.max(0.0);
-    }
     pub fn interact_with_action_timing(
         &mut self,
         request: ObjectiveInteraction,
         actor: ObjectiveActor,
         now: Duration,
         timings: ActionTimingModifiers,
+    ) -> InteractionOutcome {
+        self.interact_with_reach(request, actor, now, timings, 0.0)
+    }
+
+    pub(crate) fn interact_with_reach(
+        &mut self,
+        request: ObjectiveInteraction,
+        actor: ObjectiveActor,
+        now: Duration,
+        timings: ActionTimingModifiers,
+        reach_m: f64,
     ) -> InteractionOutcome {
         let index = request.target_object_id as u16;
         if request.target_object_id != 0x0c80_0000 | u32::from(index) {
@@ -1144,25 +1158,25 @@ impl ObjectiveWorld {
             return InteractionOutcome::denied("objective_unknown_target");
         };
         if object.native.is_some() {
-            let outcome = stage_native_interaction(object, request, actor, now, timings);
+            let outcome = stage_native_interaction(object, request, actor, now, timings, reach_m);
             self.pristine &= !outcome.accepted;
             return outcome;
         }
-        if let Some(rule) = object.demolition.clone() {
+        if object.demolition.is_some() {
             let outcome = interact_demolition(
                 object,
-                &rule,
                 request,
                 actor,
                 now,
                 false,
                 timings.demolition,
+                reach_m,
             );
             self.pristine &= outcome.changed.is_none();
             return outcome;
         }
         if let Some(mut capture) = object.sabotage.take() {
-            let outcome = capture.interact(object, request, actor, now, timings);
+            let outcome = capture.interact(object, request, actor, now, timings, reach_m);
             object.sabotage = Some(capture);
             self.pristine &= outcome.changed.is_none();
             return outcome;
@@ -1189,9 +1203,7 @@ impl ObjectiveWorld {
         if actor.team == rule.owner_team {
             return InteractionOutcome::denied("objective_defender_interaction_unsupported");
         }
-        if request.kind != ObjectiveInteractionKind::Release
-            && !in_range(actor, rule, self.capture_reach_m)
-        {
+        if request.kind != ObjectiveInteractionKind::Release && !in_range(actor, rule, reach_m) {
             return InteractionOutcome::denied("objective_out_of_range");
         }
         match request.kind {
@@ -1223,6 +1235,7 @@ impl ObjectiveWorld {
                 };
                 let deadline = now.saturating_add(Duration::from_millis(duration.into()));
                 object.operation = Some(Operation {
+                    reach_m,
                     started_at: now,
                     contact_arming: false,
                     recipient: None,
@@ -1400,7 +1413,6 @@ impl ObjectiveWorld {
         mut capture_completed: impl FnMut(u16, &Operation),
     ) -> Vec<ObjectiveControlDelta> {
         let mut changed = BTreeMap::new();
-        let reach = self.capture_reach_m;
         for object in self.objects.values_mut() {
             if object.native.is_some() {
                 continue;
@@ -1433,7 +1445,7 @@ impl ObjectiveWorld {
                     actor.player == operation.player
                         && actor.generation == operation.generation
                         && actor.team != rule.owner_team
-                        && in_range(*actor, rule, reach)
+                        && in_range(*actor, rule, operation.reach_m)
                 });
                 if !actor_valid {
                     cancel(object, now);
@@ -1594,10 +1606,6 @@ fn emit_objective_reward(
     }
 }
 
-fn demolition_in_range(actor: ObjectiveActor, rule: &ObjectiveDemolitionRule) -> bool {
-    rule.range().contains(actor.position)
-}
-
 fn armed_state(object: &mut Objective, now: Duration) {
     let fuse = object.fuse.as_ref().expect("armed demolition fuse");
     object.state.state_actor = ObjectiveStateActor {
@@ -1652,12 +1660,21 @@ pub(crate) fn at_native_trigger(
     range: crate::objective_range::ObjectiveRange<'_>,
     index: u8,
 ) -> bool {
+    at_trigger_with_reach(position, range, index, 0.0)
+}
+
+fn at_trigger_with_reach(
+    position: CharacterPosition,
+    range: crate::objective_range::ObjectiveRange<'_>,
+    index: u8,
+    reach_m: f64,
+) -> bool {
     range.volumes.get(usize::from(index)).is_some_and(|volume| {
         crate::objective_range::ObjectiveRange {
             volumes: std::slice::from_ref(volume),
             ..range
         }
-        .contains(position)
+        .contains_with_reach(position, reach_m)
     })
 }
 
@@ -1667,6 +1684,7 @@ fn stage_native_interaction(
     actor: ObjectiveActor,
     now: Duration,
     timings: ActionTimingModifiers,
+    reach_m: f64,
 ) -> InteractionOutcome {
     use ObjectiveInteractionKind::{Activate, Deactivate, Release};
     let mode = object.native.as_mut().expect("native objective");
@@ -1680,7 +1698,8 @@ fn stage_native_interaction(
             Release => secure::Action::Release,
             _ => return InteractionOutcome::denied("objective_interaction_unsupported"),
         };
-        let contact = at_native_trigger(actor.position, rule.range(), request.trigger_index);
+        let contact =
+            at_trigger_with_reach(actor.position, rule.range(), request.trigger_index, reach_m);
         let actor = secure::Actor {
             player: actor.player,
             team: actor.team,
@@ -1709,7 +1728,7 @@ fn stage_native_interaction(
             None
         };
         *hold = candidate;
-        mode.pending = Some(NativePending::Secure(transition, duration));
+        mode.pending = Some(NativePending::Secure(transition, duration, reach_m));
         return InteractionOutcome::accepted(
             "native_objective_interaction_staged",
             None,
@@ -1725,7 +1744,7 @@ fn stage_native_interaction(
     };
     if actor.team > 1
         || request.kind != Release
-            && !at_native_trigger(actor.position, rule.range(), request.trigger_index)
+            && !at_trigger_with_reach(actor.position, rule.range(), request.trigger_index, reach_m)
     {
         return InteractionOutcome::denied("objective_invalid_native_contact");
     }
@@ -1753,12 +1772,12 @@ fn stage_native_interaction(
     let modifier = timings.demolition;
     let outcome = interact_demolition(
         &mut object.clone(),
-        rule,
         request,
         actor,
         now,
         was_repaired,
         modifier,
+        reach_m,
     );
     if outcome.changed.is_some() {
         object.native.as_mut().expect("native objective").pending =
@@ -1767,6 +1786,7 @@ fn stage_native_interaction(
                 actor,
                 trigger: request.trigger_index,
                 modifier,
+                reach_m,
                 recipient: None,
                 bot_plant: None,
             });
@@ -1940,6 +1960,7 @@ fn enter_secure(
     hold: &mut secure::SecureHold,
     request: secure::Request,
     duration: Option<u32>,
+    reach_m: f64,
     now: Duration,
 ) -> Option<u32> {
     let entry = hold
@@ -1958,6 +1979,7 @@ fn enter_secure(
             | ObjectiveState::CancelRetaken
     ) {
         Some(Operation {
+            reach_m,
             started_at: now,
             contact_arming: false,
             recipient: None,
@@ -2109,7 +2131,7 @@ fn tick_native(
                 return source.map(|a| a.generation);
             }
         }
-        Some(NativePending::Secure(request, duration)) => {
+        Some(NativePending::Secure(request, duration, reach_m)) => {
             match request.target() {
                 ObjectiveState::Activating | ObjectiveState::CancelRetaken => {
                     object.reward_attacker = Some(request.actor().player);
@@ -2124,6 +2146,7 @@ fn tick_native(
                 mode.secure.as_mut().expect("native secure hold"),
                 request,
                 duration,
+                reach_m,
                 now,
             );
         }
@@ -2132,10 +2155,10 @@ fn tick_native(
             actor,
             trigger,
             modifier,
+            reach_m,
             recipient,
             bot_plant,
         }) => {
-            let rule = object.demolition.clone().expect("native demolition rule");
             let request = ObjectiveInteraction {
                 target_object_id: 0x0c80_0000 | u32::from(object.state.object_index),
                 kind,
@@ -2145,12 +2168,12 @@ fn tick_native(
             let fuse = object.fuse.clone();
             if interact_demolition(
                 object,
-                &rule,
                 request,
                 actor,
                 now,
                 mode.was_repaired,
                 modifier,
+                reach_m,
             )
             .changed
             .is_some()
@@ -2189,10 +2212,15 @@ fn tick_native(
                 .is_some_and(|(actor, operation)| {
                     u64::from(actor.generation) == source.generation
                         && actor.team == source.team
-                        && at_native_trigger(actor.position, rule.range(), operation.trigger_index)
+                        && at_trigger_with_reach(
+                            actor.position,
+                            rule.range(),
+                            operation.trigger_index,
+                            operation.reach_m,
+                        )
                 })
         })?;
-        return enter_secure(object, hold, request, None, now);
+        return enter_secure(object, hold, request, None, 0.0, now);
     }
 
     if mode.autonomous_arming && previous == ObjectiveState::Activating {
@@ -2270,13 +2298,14 @@ fn source_generation(
 
 fn interact_demolition(
     object: &mut Objective,
-    rule: &ObjectiveDemolitionRule,
     request: ObjectiveInteraction,
     actor: ObjectiveActor,
     now: Duration,
     was_repaired: bool,
     modifier: f32,
+    reach_m: f64,
 ) -> InteractionOutcome {
+    let rule = object.demolition.as_ref().expect("demolition rule");
     use ObjectiveInteractionKind::{Activate, Deactivate, Release};
     let state = object.state.state_actor.state;
     if request.kind == Release {
@@ -2306,7 +2335,7 @@ fn interact_demolition(
     if request.trigger_index >= rule.trigger_count {
         return InteractionOutcome::denied("objective_invalid_trigger");
     }
-    if !demolition_in_range(actor, rule) {
+    if !rule.range().contains_with_reach(actor.position, reach_m) {
         return InteractionOutcome::denied("objective_out_of_range");
     }
     let (expected, working, duration, reason) = match request.kind {
@@ -2358,6 +2387,7 @@ fn interact_demolition(
     };
     let deadline = now.saturating_add(Duration::from_millis(duration.into()));
     object.operation = Some(Operation {
+        reach_m,
         started_at: now,
         contact_arming: request.kind == Activate,
         recipient: None,
@@ -2432,8 +2462,18 @@ fn tick_demolition(
             actor.generation == operation.generation
                 && (actor.team == rule.owner_team) == (state == ObjectiveState::Deactivating)
                 && native_was_repaired.map_or_else(
-                    || demolition_in_range(*actor, rule),
-                    |_| at_native_trigger(actor.position, rule.range(), operation.trigger_index),
+                    || {
+                        rule.range()
+                            .contains_with_reach(actor.position, operation.reach_m)
+                    },
+                    |_| {
+                        at_trigger_with_reach(
+                            actor.position,
+                            rule.range(),
+                            operation.trigger_index,
+                            operation.reach_m,
+                        )
+                    },
                 )
         });
         if !valid {
@@ -3579,31 +3619,195 @@ pub(crate) mod trigger_box_tests {
         assert!(activate(&mut near, 101.2).accepted);
     }
 
-    /// SYNTHETIC: the box edge is at z 101 and the body radius 0.35 m; a
-    /// capture reach of 0.15 m accepts a player 0.1 m past that, as the 2.12
-    /// client's wider capsule prompts it. Sabotage captures keep their rule.
+    pub(crate) fn edge_position(outside: f32) -> CharacterPosition {
+        // One metre from the centre to the short face, along its outward normal.
+        CharacterPosition {
+            x: 100. + 0.6 * (1. + outside),
+            y: 3.,
+            z: 100. + 0.8 * (1. + outside),
+        }
+    }
+
+    pub(crate) fn rotated_catalog() -> serde_json::Value {
+        let mut catalog = native_catalog();
+        for (i, key) in [(0, "interaction"), (1, "demolition")] {
+            catalog["objects"][i][key]["trigger_volumes"][0]["axes"] =
+                json!([[0.8, 0., -0.6], [0., 1., 0.], [0.6, 0., 0.8]]);
+        }
+        catalog
+    }
+
+    pub(crate) fn enable_v212(engine: &mut crate::Engine<Vec<u8>>) {
+        engine.v212 = Some(crate::protocol_v212::live::Dialect::new(
+            crate::protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+    }
+
+    fn check_native_edge(index: u16, defuse: bool) {
+        use ObjectiveInteractionKind::{Activate, Deactivate};
+        use ObjectiveState::*;
+        let mut catalog = rotated_catalog();
+        catalog["objects"][1]["initial_state"] = json!(1);
+        let catalog = ObjectiveCatalog::from_json(&catalog.to_string()).unwrap();
+        let mut engine = crate::spawn_progression::engine();
+        for v212 in [false, true] {
+            if v212 {
+                enable_v212(&mut engine);
+            }
+            for distance in [-0.1, 0.34, 0.41, 0.49, 0.52, 0.549, 0.56, 0.60] {
+                let mut world = ObjectiveWorld::new(&catalog);
+                let mut actor = timing_actor(u8::from(defuse));
+                actor.position = edge_position(distance);
+                let mut request = timing_request(actor, if defuse { Deactivate } else { Activate });
+                request.target_object_id = 0x0c80_0000 | u32::from(index);
+                if defuse {
+                    let planter = timing_actor(0);
+                    let arm = ObjectiveInteraction {
+                        target_object_id: request.target_object_id,
+                        ..timing_request(planter, Activate)
+                    };
+                    assert!(world.interact(arm, planter, Duration::ZERO).accepted);
+                    world
+                        .commit_pending_native_interaction(index, Duration::ZERO, planter)
+                        .unwrap();
+                    frame(
+                        &mut world,
+                        index,
+                        10,
+                        &BTreeMap::from([(planter.player, planter)]),
+                    );
+                    assert_eq!(world.state(index), Some(Activated));
+                }
+                let now = Duration::from_millis(15);
+                let result = world.interact_with_reach(
+                    request,
+                    actor,
+                    now,
+                    Default::default(),
+                    engine.player_trigger_reach_m(),
+                );
+                let expected = distance <= if v212 { 0.55 } else { 0.35 };
+                assert_eq!(
+                    result.accepted, expected,
+                    "v212={v212} distance={distance} {}",
+                    result.reason
+                );
+                if expected {
+                    world
+                        .commit_pending_native_interaction(index, now, actor)
+                        .unwrap();
+                    let actors = BTreeMap::from([(actor.player, actor)]);
+                    assert!(frame(&mut world, index, 16, &actors).is_none());
+                    assert_eq!(
+                        frame(&mut world, index, 25, &actors)
+                            .unwrap()
+                            .state_actor
+                            .state,
+                        if defuse { Deactivated } else { Activated }
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
-    fn a_capture_reach_widens_the_authored_box() {
-        let volumes = [crate::objective_range::TriggerBox {
-            centre: [100., 3., 100.],
-            axes: [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-            half_extents: [2.5, 1., 1.],
-        }];
-        let range = crate::objective_range::ObjectiveRange {
-            position: [100., 3., 100.],
-            maximum_distance_m: 5.,
-            volumes: &volumes,
-        };
-        let at = |z| CharacterPosition { x: 100., y: 2.5, z };
-        assert!(!range.contains_with_reach(at(101.45), 0.));
-        assert!(range.contains_with_reach(at(101.45), 0.15));
-        assert!(!range.contains_with_reach(at(101.55), 0.15));
-        let mut sabotage = world();
-        sabotage.set_capture_reach(0.15);
-        assert_eq!(
-            activate(&mut sabotage, 101.45).reason,
-            "objective_out_of_range"
+    fn interaction_reach_arm() {
+        check_native_edge(11, false);
+    }
+
+    #[test]
+    fn interaction_reach_defuse() {
+        check_native_edge(11, true);
+    }
+
+    #[test]
+    fn interaction_reach_secure_hold() {
+        check_native_edge(10, false);
+    }
+
+    #[test]
+    fn interaction_reach_sabotage_charge_and_defuse() {
+        use ObjectiveInteractionKind::{Activate, Deactivate};
+        use ObjectiveState::{Activated, Deactivated};
+        let mut world = world();
+        // Give this non-native world a synthetic C charge instead of a capture.
+        let charge = world.objects.get_mut(&10).unwrap();
+        charge.sabotage = None;
+        charge.rule = None;
+        charge.demolition = native_world().objects[&11].demolition.clone();
+        let mut engine = crate::spawn_progression::engine();
+        enable_v212(&mut engine);
+        for (start, team, action, expected) in [
+            (0, 0, Activate, Activated),
+            (11, 1, Deactivate, Deactivated),
+        ] {
+            let mut actor = timing_actor(team);
+            actor.position.z = 101.5;
+            let result = world.interact_with_reach(
+                timing_request(actor, action),
+                actor,
+                Duration::from_millis(start),
+                Default::default(),
+                engine.player_trigger_reach_m(),
+            );
+            assert!(result.accepted, "{}", result.reason);
+            actor.position.z += 1. / 32.;
+            world.tick(
+                Duration::from_millis(start + 10),
+                &BTreeMap::from([(actor.player, actor)]),
+            );
+            assert_eq!(world.state(10), Some(expected));
+        }
+    }
+
+    #[test]
+    fn interaction_reach_sabotage() {
+        let mut engine = crate::spawn_progression::engine();
+        enable_v212(&mut engine);
+        for distance in [-0.1, 0.41, 0.49, 0.52, 0.549, 0.56, 0.60] {
+            let mut world = world();
+            let z = 101. + distance;
+            let mut actor = timing_actor(0);
+            actor.position.z = z;
+            let result = world.interact_with_reach(
+                timing_request(actor, ObjectiveInteractionKind::Activate),
+                actor,
+                Duration::from_secs(1),
+                Default::default(),
+                engine.player_trigger_reach_m(),
+            );
+            assert_eq!(result.accepted, distance <= 0.55, "distance={distance}");
+            if result.accepted {
+                let actors = BTreeMap::from([(actor.player, actor)]);
+                assert!(world.tick(Duration::from_millis(1001), &actors).is_empty());
+                world.tick(Duration::from_millis(1010), &actors);
+                assert_eq!(world.state(10), Some(ObjectiveState::Activated));
+            }
+        }
+    }
+
+    #[test]
+    fn interaction_reach_keeps_bot_contact_and_selected_trigger_strict() {
+        let mut world = native_world();
+        let mut actor = timing_actor(0);
+        actor.position.z = 101.41;
+        let mut request = timing_request(actor, ObjectiveInteractionKind::Activate);
+        assert!(!world.interact(request, actor, Duration::ZERO).accepted);
+        request.trigger_index = 1;
+        assert!(
+            !world
+                .interact_with_reach(request, actor, Duration::ZERO, Default::default(), 0.15)
+                .accepted
         );
+        actor.position.z = 106.;
+        assert!(world.interact(request, actor, Duration::ZERO).accepted);
+        world
+            .commit_pending_native_interaction(10, Duration::ZERO, actor)
+            .unwrap();
+        actor.position.z = 107.41;
+        frame(&mut world, 10, 1, &BTreeMap::from([(actor.player, actor)]));
+        assert_eq!(world.state(10), Some(ObjectiveState::Deactivated));
     }
 
     #[test]
