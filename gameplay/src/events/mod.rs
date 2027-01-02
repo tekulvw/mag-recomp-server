@@ -200,6 +200,7 @@ struct CombatChanges {
     bot_firearm_kd: Option<bot_firearm_kd::Plan>,
     firearm_assists: Option<firearm_assists::Plan>,
     death_notifications: Vec<death_notifications::Plan>,
+    frag_death_notice: Option<death_notifications::CharacterEffectNotice>,
     falling_death_notice: Option<death_notifications::CharacterEffectNotice>,
     self_kill_notice: Option<death_notifications::CharacterEffectNotice>,
     vehicle_impact_notice: Option<death_notifications::CharacterEffectNotice>,
@@ -917,6 +918,7 @@ impl<W: Write> Engine<W> {
                 "peer_lives":plan.combat.peer_lives.iter().map(|(id,life)|json!({"reservation_id":id,"life":format!("{life:?}")})).collect::<Vec<_>>(),
                 "new_life":plan.combat.new_life.map(|life|format!("{life:?}")),
                 "death_notifications": plan.combat.death_notifications.iter().map(|p| p.audit()).collect::<Vec<_>>(),
+                "frag_death_notice": plan.combat.frag_death_notice.as_ref().map(|p| p.audit()),
                 "falling_death_notice": plan.combat.falling_death_notice.as_ref().map(|p| p.audit()),
                 "self_kill_notice": plan.combat.self_kill_notice.as_ref().map(|p| p.audit()),
                 "bot_firearm_kd": plan.combat.bot_firearm_kd.as_ref().map(bot_firearm_kd::Plan::audit),
@@ -1820,6 +1822,9 @@ impl<W: Write> Engine<W> {
             {
                 recipient.queue_shared(packet.clone());
             }
+        }
+        if let Some(notice) = plan.combat.frag_death_notice {
+            notice.commit(self);
         }
         if let Some(notice) = plan.combat.falling_death_notice {
             notice.commit(self);

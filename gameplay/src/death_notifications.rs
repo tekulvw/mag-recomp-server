@@ -248,33 +248,38 @@ impl<W: Write> Engine<W> {
         // actual sessions once deduplicates identical squads and excludes bots.
         // Application publications never enter ObjectUpdate history/rebasing;
         // the existing drain records outgoing bytes again before delivery.
-        for human in self
-            .active
-            .iter_mut()
-            .chain(self.peers.values_mut())
-            .filter(|a| {
-                a.ready_for_updates
-                    && a.initial_objects.is_some()
-                    && a.reservation.world == plan.victim.world
-                    && [plan.attacker.squad, plan.victim.squad]
-                        .contains(&a.squad_catalog.squad_index())
-            })
-        {
-            if human.pending_notifications.len() >= crate::match_flow::MAX_PENDING_NOTIFICATIONS {
-                human.replication_backlogged = true;
-            } else {
-                human
-                    .pending_notifications
-                    .push_back(match_flow::Publication::Application(plan.wire.to_vec()));
-            }
+        for human in self.active.iter_mut().chain(self.peers.values_mut()) {
+            let eligible = human.ready_for_updates
+                && human.initial_objects.is_some()
+                && human.reservation.world == plan.victim.world
+                && [plan.attacker.squad, plan.victim.squad]
+                    .contains(&human.squad_catalog.squad_index());
+            human.publish_death(plan.victim.id, eligible, &plan.wire);
         }
         Ok(())
+    }
+}
+
+impl Active {
+    fn publish_death(&mut self, victim: u16, eligible: bool, wire: &[u8]) {
+        // A fresh collapse (including after a revive) replaces the audience.
+        self.notified_deaths.remove(&victim);
+        if eligible {
+            if self.pending_notifications.len() >= match_flow::MAX_PENDING_NOTIFICATIONS {
+                self.replication_backlogged = true;
+            } else {
+                self.pending_notifications
+                    .push_back(match_flow::Publication::Application(wire.to_vec()));
+                self.notified_deaths.insert(victim);
+            }
+        }
     }
 }
 
 /// Source-qualified world damage notice. Health/life mutation belongs to the
 /// consumer; this owns the pre-death recipients and literal application bytes.
 pub(crate) struct CharacterEffectNotice {
+    victim: u16,
     recipients: Vec<String>,
     wire: [u8; protocol::RetailDeathNotification::ENCODED_LEN],
 }
@@ -284,16 +289,11 @@ impl CharacterEffectNotice {
     }
     pub(crate) fn commit<W: Write>(self, engine: &mut Engine<W>) {
         for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
-            if self.recipients.contains(&actor.reservation.id) {
-                if actor.pending_notifications.len() >= crate::match_flow::MAX_PENDING_NOTIFICATIONS
-                {
-                    actor.replication_backlogged = true;
-                } else {
-                    actor
-                        .pending_notifications
-                        .push_back(match_flow::Publication::Application(self.wire.to_vec()));
-                }
-            }
+            actor.publish_death(
+                self.victim,
+                self.recipients.contains(&actor.reservation.id),
+                &self.wire,
+            );
         }
     }
 }
@@ -382,6 +382,28 @@ impl<W: Write> Engine<W> {
         .map(Some)
     }
 
+    // The queue has revalidated both allocations and the victim life. A
+    // posthumous throw or self-frag still names the admitted launch item.
+    pub(super) fn plan_frag_death_notice(
+        &self,
+        world: u32,
+        victim: u16,
+        attacker: u32,
+        item: u16,
+        location: u8,
+    ) -> Result<CharacterEffectNotice, &'static str> {
+        let (source_type, source_index) = weapon_source(item);
+        self.character_effect_notice(CharacterEffectNoticeRequest {
+            world,
+            victim,
+            attacker,
+            source_type: source_type.into(),
+            source_index,
+            location,
+            mounted: protocol::VictimWasMounted::NoAssociatedVehicle,
+        })
+    }
+
     /// A queued projectile keeps the admitted launch equipment, even after an
     /// equipment change, death or respawn of the same owning allocation.
     pub(crate) fn plan_rocket_death_notice(
@@ -435,6 +457,7 @@ impl<W: Write> Engine<W> {
     pub(crate) fn plan_character_effect_notice(
         &self,
         request: CharacterEffectNoticeRequest,
+        finishing: bool,
     ) -> Result<CharacterEffectNotice, &'static str> {
         if self.wire_profile.application_id() != 20231
             || ![4, 5, 6, 7, 9, 10].contains(&request.source_type)
@@ -442,7 +465,17 @@ impl<W: Write> Engine<W> {
         {
             return Err("unsupported_character_effect_death_source");
         }
-        self.character_effect_notice(request)
+        let mut notice = self.character_effect_notice(request)?;
+        if finishing {
+            for recipient in self.active.iter().chain(self.peers.values()) {
+                if recipient.notified_deaths.contains(&notice.victim) {
+                    notice
+                        .recipients
+                        .retain(|id| id != &recipient.reservation.id);
+                }
+            }
+        }
+        Ok(notice)
     }
 
     fn character_effect_notice(
@@ -503,6 +536,48 @@ impl<W: Write> Engine<W> {
             })
             .map(|a| a.reservation.id.clone())
             .collect();
-        Ok(CharacterEffectNotice { recipients, wire })
+        Ok(CharacterEffectNotice {
+            victim,
+            recipients,
+            wire,
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn assert_notices(actor: &Active, expected: &[[u8; 12]]) {
+    let rows: Vec<_> = actor
+        .pending_notifications
+        .iter()
+        .filter_map(|p| match p {
+            match_flow::Publication::Application(wire) if wire.starts_with(&[1, 255]) => {
+                Some(wire.as_slice())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rows, expected, "recipient {}", actor.reservation.player);
+}
+
+#[cfg(test)]
+pub(crate) fn completion(index: u16) -> objective_control::NativeEntry {
+    objective_control::NativeEntry {
+        class: objective_catalog::NativeClass::Structural,
+        previous: replication::ObjectiveState::Activated,
+        delta: replication::ObjectiveControlDelta {
+            object_index: index,
+            state_actor: replication::ObjectiveStateActor {
+                state: replication::ObjectiveState::Completed,
+                change_time_ms: 100,
+                actor_index: u16::MAX,
+            },
+            expiration_time_ms: 0,
+            deactivation_time_ms: 0,
+            health_percent: 0,
+        },
+        actor_generation: Some(4),
+        reward_actor: Some(0),
+        active_trigger_index: None,
+        bot_plant: None,
     }
 }

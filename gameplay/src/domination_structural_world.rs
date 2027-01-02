@@ -50,6 +50,7 @@ mod mount_tests;
 #[derive(Clone, Default)]
 pub struct AreaDamageState {
     round: Option<u64>,
+    destroyers: BTreeMap<u16, Destroyer>,
     cursors: BTreeMap<u16, u16>,
     cooldowns: BTreeMap<u16, (u32, Duration)>,
 }
@@ -477,7 +478,105 @@ pub(crate) struct DamageCommit {
     pub helo_doses: Vec<crate::domination_helo_damage::RadialDose>,
 }
 
+// A fire can outlast the planter's life or connection. Never give a
+// replacement in the same slot the original allocation's credit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Destroyer {
+    Human(u16, u64),
+    Bot(u16, u32),
+}
+
+impl Destroyer {
+    fn player(self) -> u16 {
+        match self {
+            Self::Human(id, _) | Self::Bot(id, _) => id,
+        }
+    }
+
+    fn current<W: Write>(engine: &Engine<W>, player: u16) -> Option<Self> {
+        engine
+            .active
+            .iter()
+            .chain(engine.peers.values())
+            .find(|a| a.reservation.player == player)
+            .map(|a| Self::Human(player, a.allocation_sequence))
+            .or_else(|| {
+                engine
+                    .bot_registry
+                    .bots
+                    .get(&player)
+                    .map(|bot| Self::Bot(player, bot.allocation_generation))
+            })
+    }
+}
+
 impl AreaDamageState {
+    pub(crate) fn record_entry<W: Write>(
+        &mut self,
+        engine: &Engine<W>,
+        entry: objective_control::NativeEntry,
+    ) {
+        if entry.class != objective_control::NativeClass::Structural {
+            return;
+        }
+        if self.round != Some(engine.round_number) {
+            *self = Self {
+                round: Some(engine.round_number),
+                ..Default::default()
+            };
+        }
+        let index = entry.delta.object_index;
+        match entry.delta.state_actor.state {
+            // A cancelled repair resumes the same fire. A completed repair
+            // can still run the final damage scan of the Repairing update.
+            ObjectiveState::Completed if entry.previous == ObjectiveState::Repairing => {}
+            ObjectiveState::Activated | ObjectiveState::Completed => {
+                let owner = if let Some(origin) = entry.bot_plant {
+                    (origin.round == engine.round_number
+                        && engine.accepts_subscription_world(origin.world))
+                    .then_some(Destroyer::Bot(origin.player, origin.allocation))
+                } else {
+                    // Precision and scripted entries can have an empty wire
+                    // slot while the native completion callback has an actor.
+                    let player = entry
+                        .reward_actor
+                        .unwrap_or(entry.delta.state_actor.actor_index);
+                    // Preserve the allocation observed at arming across
+                    // the fuse, including an interrupted defuse.
+                    if matches!(
+                        entry.previous,
+                        ObjectiveState::Activated | ObjectiveState::Deactivating
+                    ) && self
+                        .destroyers
+                        .get(&index)
+                        .is_some_and(|old| old.player() == player)
+                    {
+                        return;
+                    }
+                    Destroyer::current(engine, player)
+                };
+                self.destroyers.remove(&index);
+                if let Some(owner) = owner {
+                    self.destroyers.insert(index, owner);
+                }
+            }
+            ObjectiveState::Activating | ObjectiveState::Deactivated | ObjectiveState::Inactive => {
+                self.destroyers.remove(&index);
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn destroyer<W: Write>(&self, engine: &Engine<W>, index: u16) -> u32 {
+        if self.round == Some(engine.round_number)
+            && let Some(&owner) = self.destroyers.get(&index)
+            && Destroyer::current(engine, owner.player()) == Some(owner)
+        {
+            return 0x0380_0000 | u32::from(owner.player());
+        }
+        u32::MAX
+    }
+
     fn next_slots(
         &mut self,
         objective_index: u16,
@@ -1039,6 +1138,7 @@ impl<W: Write> Engine<W> {
             json!({"op":"domination_structural_area_scan", "objective":update.objective_index,
             "first_slot":slots.start,"end_slot":slots.end}),
         );
+        let attacker = state.destroyer(self, update.objective_index);
         let radius = update.properties.character_damage_over_time_radius;
         for slot in slots {
             let Some(target) = self.structural_area_target(update.world, slot)? else {
@@ -1076,6 +1176,7 @@ impl<W: Write> Engine<W> {
                 self,
                 target,
                 character::Request::StructuralArea {
+                    attacker,
                     raw_hp: update.properties.character_damage_over_time_value,
                     from_direction: direction(displacement, distance_squared),
                 },
@@ -3434,4 +3535,43 @@ mod flash_cover_tests {
             Err("flash_sequence_binding_required")
         );
     }
+}
+
+#[test]
+fn kill_message_destroyer_does_not_follow_slot_reuse_or_a_new_round() {
+    let mut engine = crate::human_kill_reward_tests::fixture();
+    let mut state = AreaDamageState::default();
+    let completed = crate::death_notifications::completion(7);
+    let mut armed = completed;
+    armed.previous = ObjectiveState::Activating;
+    armed.delta.state_actor.state = ObjectiveState::Activated;
+    state.record_entry(&engine, armed);
+    engine
+        .peers
+        .values_mut()
+        .next()
+        .unwrap()
+        .allocation_sequence += 1;
+    state.record_entry(&engine, completed);
+    assert_eq!(state.destroyer(&engine, 7), u32::MAX);
+    state.record_entry(&engine, armed);
+    state.record_entry(&engine, completed);
+    let mut repair = completed;
+    repair.previous = ObjectiveState::Repairing;
+    repair.delta.state_actor.state = ObjectiveState::Repaired;
+    repair.reward_actor = Some(1);
+    state.record_entry(&engine, repair);
+    // The last Repairing scan still belongs to the destroyer.
+    assert_eq!(state.destroyer(&engine, 7), 0x0380_0000);
+    engine
+        .peers
+        .values_mut()
+        .next()
+        .unwrap()
+        .allocation_sequence += 1;
+    assert_eq!(state.destroyer(&engine, 7), u32::MAX);
+    state.record_entry(&engine, armed);
+    state.record_entry(&engine, completed);
+    engine.round_number += 1;
+    assert_eq!(state.destroyer(&engine, 7), u32::MAX);
 }

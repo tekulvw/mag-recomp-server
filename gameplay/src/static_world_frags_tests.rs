@@ -723,3 +723,48 @@ fn a_refusal_never_releases_a_slot_the_server_still_holds() {
             .all(|packet| !is_removal(&engine, packet, 0))
     );
 }
+
+#[test]
+fn kill_message_sabotage_frag_keeps_item_and_squads() {
+    let mut engine = sabotage(None, 1.);
+    engine.peers.values_mut().next().unwrap().life = CharacterLife::Alive {
+        generation: 4,
+        health_quarter_points: 4,
+    };
+    throw(&mut engine, 1000);
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[4] = None;
+    report_detonation(&mut engine, BLAST, 1200);
+    assert_eq!(health(victim(&engine)), 0);
+    for actor in engine.active.iter().chain(engine.peers.values()) {
+        crate::death_notifications::assert_notices(
+            actor,
+            &[[1, 255, 0, 1, 0, 0, 2, 0, 0, 0, 4, 0]],
+        );
+    }
+}
+
+#[test]
+fn kill_message_self_frag_preserves_suicide() {
+    let mut engine = sabotage(None, 0.);
+    place_victim(&mut engine, [100., 3., 130.]);
+    let owner = engine.active.as_mut().unwrap();
+    place(owner, [100., 3., 99.]);
+    owner.life = CharacterLife::Alive {
+        generation: 4,
+        health_quarter_points: 4,
+    };
+    detonate(&mut engine);
+    let owner = engine.active.as_ref().unwrap();
+    assert_eq!(owner.reward_statistics.get(&13), Some(&1));
+    assert!(engine.pending_reward_batch().is_empty());
+    crate::death_notifications::assert_notices(owner, &[[1, 255, 0, 1, 0, 1, 2, 0, 0, 0, 4, 0]]);
+    crate::death_notifications::assert_notices(victim(&engine), &[]);
+}

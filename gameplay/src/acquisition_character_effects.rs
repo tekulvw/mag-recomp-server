@@ -70,6 +70,7 @@ pub enum Request {
     },
     /// A qualified target in the Structural objective's periodic damage scan.
     StructuralArea {
+        attacker: u32,
         raw_hp: f32,
         from_direction: [f32; 3],
     },
@@ -379,7 +380,9 @@ impl<W: Write> Engine<W> {
                     same_team,
                     rules.friendly_fire_multiplier(),
                 )?;
-                if bot_plant.is_some() {
+                // Keep native occupant damage compensation, but an unknown
+                // destroyer is not a suicide.
+                if bot_plant.is_some() || last_attacker >> 24 != 3 {
                     damage.attacker = u32::MAX;
                 }
                 (
@@ -482,6 +485,7 @@ impl<W: Write> Engine<W> {
                 )
             }
             Request::StructuralArea {
+                attacker,
                 raw_hp,
                 from_direction,
             } => {
@@ -500,7 +504,7 @@ impl<W: Write> Engine<W> {
                     },
                     damage::DamageKind::Bullet,
                     9,
-                    target.character_id,
+                    attacker,
                     9,
                     -1,
                     from_direction,
@@ -594,12 +598,16 @@ impl<W: Write> Engine<W> {
             };
             // No default FF tuning for a live world effect. Self source is
             // base1, and distinct resolved same-team attackers use bound rules.
-            if attacker != target.character_id {
+            let fire = matches!(request, Request::StructuralArea { .. });
+            if !fire && attacker != target.character_id {
                 self.character_damage_rules
                     .as_ref()
                     .ok_or("acquisition_character_damage_rules_missing")?;
             }
-            let incoming_base = if let Some(origin) = bot_plant {
+            // The hazard's previous self-sourced dose always used base one.
+            let incoming_base = if fire {
+                1.
+            } else if let Some(origin) = bot_plant {
                 let exact_self = target.character_id == 0x0380_0000 | u32::from(origin.player)
                     && target.generation == origin.life
                     && self
@@ -700,7 +708,25 @@ impl<W: Write> Engine<W> {
                 ))?;
                 audit["damage_publication_hex"] = json!(protocol::encode_hex(packets.shared()));
                 plan.packets = Some(packets);
-                if !rocket && plan.expected.health > 0 && damage.health_quarter_points == 0 {
+                let finishing =
+                    matches!(
+                        request,
+                        Request::AirStrikeExplosion { .. }
+                            | Request::AirStrikeGas { .. }
+                            | Request::StructuralExplosion { .. }
+                            | Request::StructuralArea { .. }
+                    ) && matches!(plan.life, Some(CharacterLife::AwaitingRespawn { .. }))
+                        && match plan.expected.life {
+                            LifeIdentity::Incapacitated(downed) => !downed.is_expired(now),
+                            LifeIdentity::Bot { downed: true, .. } => self
+                                .bot_revivable(target.character_id as u16, now)
+                                .is_some(),
+                            _ => false,
+                        };
+                if !rocket
+                    && (plan.expected.health > 0 || finishing)
+                    && damage.health_quarter_points == 0
+                {
                     plan.notice = Some(
                         self.plan_character_effect_notice(
                             death_notifications::CharacterEffectNoticeRequest {
@@ -714,6 +740,7 @@ impl<W: Write> Engine<W> {
                                     .associated_vehicle
                                     .ok_or("acquisition_character_vehicle_association_missing")?,
                             },
+                            finishing,
                         )?,
                     );
                 }
@@ -840,6 +867,7 @@ macro_rules! actor_effect_state {
     };
 }
 actor_effect_state! {
+    notified_deaths: std::collections::BTreeSet<u16>,
     life: CharacterLife,
     flash_yaw: Option<crate::flash_grenades::YawWitness>,
     tracking: player_tracking::PlayerTracking,

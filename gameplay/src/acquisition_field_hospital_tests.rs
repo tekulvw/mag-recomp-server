@@ -349,7 +349,7 @@ mod bound_emplacements {
                         now: Duration::from_secs(1),
                     };
                     for &request in requests {
-                        frame.stage_hospital(request, 7)?;
+                        frame.stage_hospital(request, 7, u32::MAX)?;
                     }
                     rows = audit.clone();
                     Ok((audit, messages))
@@ -357,6 +357,51 @@ mod bound_emplacements {
             )
             .unwrap();
         (candidate, packets, rows)
+    }
+
+    #[test]
+    fn kill_message_acquisition_occupied_hospital() {
+        let (mut engine, mut native) = occupant_fixture();
+        let mut source = connected_tests::fixture();
+        let runtime = crate::acquisition_gameplay_engine::test_support::structural_fixture(
+            source.acquisition_gameplay.as_mut().unwrap(),
+        );
+        runtime.setup.bindings = Arc::new(hospital_bindings());
+        let mut frame = Frame {
+            engine: &mut engine,
+            assignments: &[],
+            ground: &mut ground::Runtime::default(),
+            spawns: &mut acquisition().spawn_catalog.unwrap(),
+            native: &mut native,
+            ground_changes: &mut BTreeMap::new(),
+            audit: &mut Vec::new(),
+            messages: &mut Vec::new(),
+            sequences: &mut BTreeMap::new(),
+            filter_rows: &[0; 32],
+            physics: Settings::default(),
+            ground_policy: None,
+            hospitals: &mut None,
+            hospital_packets: &mut Vec::new(),
+            vehicle_waves: None,
+            now: Duration::from_secs(1),
+        };
+        let entry = crate::death_notifications::completion(7);
+        runtime.area.record_entry(frame.engine, entry);
+        runtime
+            .stage_fsp(
+                entry,
+                700,
+                runtime.setup.bindings.rows[&7].spawn.unwrap(),
+                &mut frame,
+            )
+            .unwrap();
+        let victim = engine.active.as_ref().unwrap();
+        assert!(!victim.life.is_alive());
+        assert_eq!(victim.last_damage.last_attacker, 0x0380_0000);
+        crate::death_notifications::assert_notices(
+            victim,
+            &[[1, 255, 0, 0, 0, 1, 5, 255, 255, 255, 255, 64]],
+        );
     }
 
     #[test]

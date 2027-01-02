@@ -559,9 +559,14 @@ impl<W: Write> Provider<'_, W> {
     ) -> Result<(), &'static str> {
         if update.kills_occupants() {
             let previous = self.engine.bunker_world.replace(bunkers.clone());
+            let attacker = if damage_id & 0xffff_0000 == 0x0c80_0000 {
+                self.state.area.destroyer(self.engine, damage_id as u16)
+            } else {
+                damage_id
+            };
             let result = self.engine.stage_bunker_occupants(
                 update.object_index(),
-                damage_id,
+                attacker,
                 self.native,
                 self.now,
             );
@@ -1180,6 +1185,7 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         {
             return Err("domination_unimplemented_native_match_score");
         }
+        self.state.area.record_entry(self.engine, entry);
         Ok(())
     }
 
@@ -2415,5 +2421,121 @@ impl<W: Write> Engine<W> {
         self.ground_runtime = ground;
         self.bunker_world = bunkers;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod kill_messages {
+    use super::*;
+    use crate::domination_structural_world::domination_hospital_blast::tests::frag_fixture;
+    use crate::structures::domination_bunker_seat_tests::occupant_fixture;
+
+    fn completed(fire: bool) {
+        let (occupants, mut native) = occupant_fixture();
+        let mut engine = frag_fixture(false);
+        engine.active = occupants.active;
+        engine.peers = occupants.peers;
+        engine.character_damage_rules = occupants.character_damage_rules;
+        let state = engine.domination_gameplay.take().unwrap().state;
+        let (token, index) = state.objectives.bound_objects().next().unwrap();
+        let world = ObjectiveWorld::new(&state.objectives);
+        let spawns = engine.spawn_catalog.clone().unwrap();
+        let mut provider = Provider {
+            bunkers: engine.bunker_world.clone(),
+            ground: None,
+            engine: &mut engine,
+            native: &mut native,
+            state,
+            phase: MatchPhase::Playing,
+            now: Duration::from_secs(1),
+            audit: vec![],
+            messages: vec![],
+            packets: vec![],
+        };
+        provider
+            .prepare_class_prefix(
+                crate::death_notifications::completion(index),
+                &world,
+                &spawns,
+            )
+            .unwrap();
+        if fire {
+            let victim = provider.engine.active.as_mut().unwrap();
+            victim.mounted_bunker = None;
+            victim.mounted_seat = None;
+            let pos = crate::replication::CharacterPosition {
+                x: 10.,
+                y: 3.,
+                z: 10.,
+            };
+            victim.tracking.server_position(
+                pos,
+                crate::player_tracking::PositionOrigin::ServerSpawn,
+                1,
+            );
+            provider
+                .native
+                .get_mut(&0x0380_0001)
+                .unwrap()
+                .associated_vehicle = Some(crate::protocol::VictimWasMounted::NoAssociatedVehicle);
+            let area = AreaUpdate {
+                objective_index: index,
+                objective_position: [10., 3., 10.],
+                updated_state: ObjectiveState::Repairing,
+                world: 1,
+                properties: crate::domination_structural_effects::BlastProperties {
+                    subtype: 0,
+                    full_damage_radius: 0.,
+                    half_damage_radius: 0.,
+                    damage_value: 0.,
+                    material_penetration: 0.,
+                    character_damage_over_time_radius: 5.,
+                    character_damage_over_time_value: 1000.,
+                },
+            };
+            provider
+                .engine
+                .stage_domination_structural_damage(
+                    &mut provider.state.area,
+                    provider.native,
+                    provider.now,
+                    &[DamageWork::Area(area)],
+                )
+                .unwrap();
+        } else {
+            provider
+                .prepare_vehicles(&[VehicleRequest {
+                    point: crate::domination_fsp::SpawnIdentity {
+                        token: 101,
+                        native_id: 0x2380_0001,
+                    },
+                    objective_token: token,
+                    hook: VehicleHook::OnFspDeactivate,
+                }])
+                .unwrap();
+        }
+        let victim = engine.active.as_ref().unwrap();
+        assert!(!victim.life.is_alive());
+        assert_eq!(victim.last_damage.last_attacker, 0x0380_0000);
+        let (cause, flag) = if fire { (9, 0) } else { (5, 64) };
+        let expected = [1, 255, 0, 0, 0, 1, cause, 255, 255, 255, 255, flag];
+        for actor in engine.active.iter().chain(engine.peers.values()) {
+            crate::death_notifications::assert_notices(actor, &[expected]);
+        }
+        assert_eq!(
+            engine.peers["synthetic-reservation-0000"]
+                .reward_statistics
+                .get(&10),
+            Some(&1)
+        );
+        assert_eq!(engine.pending_reward_batch().len(), 1);
+    }
+    #[test]
+    fn kill_message_domination_occupied_hospital() {
+        completed(false);
+    }
+    #[test]
+    fn kill_message_domination_fire() {
+        completed(true);
     }
 }

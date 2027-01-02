@@ -70,8 +70,15 @@ existing event record precedes health and counter installation, and the shared
 creation-fenced statistics drain publishes the current allocation's row. A
 same-allocation respawn keeps its totals; replacement allocation starts fresh.
 Admitted postterminal damage grace leaves the frozen round counters unchanged.
-Existing thrower rewards, assists, death notices and final results retain their
-previous scope.
+Existing thrower rewards, assists and final results retain their previous scope.
+
+On the first positive-to-zero hit the queue also stages a retail `01ff`
+notice for the two actual squads. The Weapon source uses the signed equipment
+index retained from the admitted throw, following the shared projectile
+callback described in [rocket death notifications](rocket-death-notifications.md).
+The event's `frag_death_notice` records recipients and payload. A self-frag
+names the thrower in both slots. Switching equipment or dying before the dose
+drains does not change the source.
 
 ## Sabotage
 

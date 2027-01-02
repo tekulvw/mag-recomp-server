@@ -71,6 +71,7 @@ fn queue(engine: &mut Engine<Vec<u8>>, target: u16, generation: u32, attacker: u
 }
 
 fn queue_ordinary_frag(engine: &mut Engine<Vec<u8>>, target: u16) {
+    engine.item_catalog = crate::human_kill_reward_tests::grenade_items_with_cover();
     let bot = &engine.bot_registry.bots[&target];
     let generation = bot.target.runtime.unwrap().generation;
     let allocation = bot.allocation_generation;
@@ -89,6 +90,7 @@ fn queue_ordinary_frag(engine: &mut Engine<Vec<u8>>, target: u16) {
         .back_mut()
         .unwrap()
         .source = PendingDamageSource::OrdinaryRetailFrag {
+        item: 4,
         owner,
         world,
         round,
@@ -1940,7 +1942,10 @@ fn ordinary_frag_death_counts_registry_victim_once_and_preserves_launcher_credit
     );
     let source = engine.active.as_ref().unwrap();
     assert_eq!(source.reward_statistics.get(&10), Some(&1));
-    assert!(source.pending_notifications.is_empty());
+    crate::death_notifications::assert_notices(
+        source,
+        &[[1, 255, 0, 0, 0, target as u8, 2, 0, 0, 0, 4, 0]],
+    );
     let rewards = engine.pending_reward_batch();
     assert_eq!(rewards.len(), 1);
     assert_eq!(rewards[0].kind, progression::RewardKind::EnemyKilled);
@@ -2303,6 +2308,7 @@ fn queue_human_frag(engine: &mut Engine<Vec<u8>>, amount: f32) {
     pending.target_reservation_id = Some(reservation);
     pending.damage.amount_hp = amount;
     pending.source = PendingDamageSource::OrdinaryRetailFrag {
+        item: 4,
         owner,
         world,
         round: engine.round_number,
@@ -2409,6 +2415,12 @@ fn mixed_frag_assists_settle_posthumous_grenades_across_owner_life_changes() {
         assert!(engine.active.as_ref().unwrap().grenade_damage.is_empty());
         update(&mut engine, 1101).unwrap();
         assert_eq!(mixed_frag_assist_count(&engine), 1);
+        for actor in engine.active.iter().chain(engine.peers.values()) {
+            crate::death_notifications::assert_notices(
+                actor,
+                &[[1, 255, 0, 1, 0, 0, 2, 0, 0, 0, 4, 0]],
+            );
+        }
     }
 }
 
@@ -2445,6 +2457,9 @@ fn mixed_frag_assists_refuse_stale_allocations_and_retain_pending_state_on_log_f
             .unwrap()
         });
         let result = update(&mut engine, 1100);
+        for actor in engine.active.iter().chain(engine.peers.values()) {
+            crate::death_notifications::assert_notices(actor, &[]);
+        }
         if let Some(ledger) = ledger {
             assert_eq!(result.unwrap_err(), "log_limit_reached");
             assert_eq!(ledger.audit().len(), 1);
