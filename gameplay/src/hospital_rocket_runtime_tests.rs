@@ -1262,3 +1262,58 @@ mod hospital_blast_terminal {
         assert_eq!(engine.peers[PEER].pending_shared, peer_before);
     }
 }
+
+fn timed_fixture() -> Engine<Vec<u8>> {
+    let mut engine = crate::domination_structural_world::combined_ground_rocket_fixture(true);
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        protocol_v212::live::LiveConfig::default()
+            .with_vehicles(Some("ground,emplacement,turret"), None, None)
+            .unwrap(),
+    ));
+    engine.drain_world_frame(vec![], 1).unwrap();
+    engine
+}
+
+#[test]
+fn rocket_timing_1793_bunker_sends_one_terminal_when_blast_refused() {
+    let mut engine = timed_fixture();
+    engine.character_damage_rules = None;
+    let messages = engine
+        .tick_hospital_rockets(Duration::from_millis(1050), 1)
+        .unwrap();
+    crate::infantry_rocket_runtime::tests::assert_refused_blast_impact(
+        &mut engine,
+        messages,
+        "hospital_rocket_terminal",
+    );
+}
+
+#[test]
+fn rocket_timing_1793_bunker_impact_precedes_blast_damage() {
+    let mut engine = timed_fixture();
+    engine
+        .tick_hospital_rockets(Duration::from_millis(1050), 1)
+        .unwrap();
+    let terminal = &audit(&engine, "hospital_rocket_terminal")[0];
+    let pending = &engine.peers["synthetic-rocket-target"].pending_shared;
+    crate::infantry_rocket_runtime::tests::assert_impact(
+        &engine,
+        &pending[0],
+        3,
+        &terminal["position"],
+        false,
+    );
+    let masks: Vec<_> = pending
+        .iter()
+        .map(|packet| {
+            let header =
+                replication::ObjectUpdate::decode_with_profile(packet, engine.wire_profile)
+                    .unwrap()
+                    .header;
+            assert_eq!(header.timestamp_ms, 1050);
+            header.object_type_mask
+        })
+        .collect();
+    assert_eq!(masks, [1 << 19, 8, 2]);
+}

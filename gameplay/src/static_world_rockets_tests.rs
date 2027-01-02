@@ -1129,3 +1129,80 @@ fn v212_launcher_teammate_at_muzzle_does_not_block_a_catch_up_step() {
         }
     }
 }
+
+#[test]
+fn rocket_timing_1793_guided_and_rifle_impacts_follow_motion_without_waiting_for_a_sample() {
+    for gear in [17, 3] {
+        let mut engine = sabotage(0, None);
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            protocol_v212::live::LiveConfig::default(),
+        ));
+        depot_launchers(&mut engine);
+        place_victim(&mut engine, [100., 3., 109.], 4);
+        fire_equipped(
+            &mut engine,
+            LAUNCH,
+            [0., 0., 0., 1.],
+            0,
+            1000,
+            (gear, u32::MAX),
+        );
+        let mut motion = Vec::new();
+        for now in (1050..=2000).step_by(50) {
+            let direct = engine
+                .tick_infantry_rockets(Duration::from_millis(now), 1)
+                .unwrap();
+            let reply = engine.drain_world_frame(direct, 1).unwrap();
+            let packets: Vec<_> = reply
+                .iter()
+                .filter(|m| m.reservation_id == "synthetic-reservation-0000")
+                .map(|m| protocol::decode_hex(&m.payload_hex))
+                .collect();
+            let updates: Vec<_> = packets
+                .iter()
+                .filter_map(|p| {
+                    replication::ObjectUpdate::decode_with_profile(p, engine.wire_profile).ok()
+                })
+                .collect();
+            if victim_health(&engine) == 0 {
+                let impact = updates
+                    .iter()
+                    .position(|u| u.header.object_type_mask == 1 << 16)
+                    .unwrap();
+                let hp = updates
+                    .iter()
+                    .position(|u| u.header.object_type_mask == 8)
+                    .unwrap();
+                assert!(impact < hp);
+                assert_eq!(updates[impact].header.timestamp_ms, now as u32);
+                assert_eq!(updates[hp].header.timestamp_ms, now as u32);
+                let terminal = &records(&engine, "infantry_rocket_terminal")[0];
+                super::super::tests::assert_impact(
+                    &engine,
+                    updates[impact].wire,
+                    0,
+                    &terminal["position"],
+                    gear == 3,
+                );
+                break;
+            }
+            for update in updates {
+                if update.header.object_type_mask == 1 << 16 {
+                    let fields = projectile::decode_projectile_updates_with_profile(
+                        &update,
+                        engine.wire_profile,
+                    )
+                    .unwrap()[0]
+                        .fields;
+                    assert!(fields.position.is_some() && fields.state.is_none());
+                    motion.push(update.header.timestamp_ms);
+                }
+            }
+        }
+        assert_eq!(victim_health(&engine), 0);
+        if gear == 17 {
+            assert!(motion.starts_with(&[1200]), "{motion:?}");
+        }
+    }
+}

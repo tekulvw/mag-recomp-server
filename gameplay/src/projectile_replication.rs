@@ -51,12 +51,35 @@ impl ProjectileOwnerDelta<'_> {
         &self,
         profile: crate::wire_profile::WireProfile,
     ) -> Result<Vec<u8>, &'static str> {
+        self.encode_delta(profile, None)
+    }
+
+    /// 1793 GOProjectile waits for its position interpolator before triggering
+    /// the effect. Zero means adaptive. Use the shortest positive interval
+    /// only for the last sample, retaining both position and guided rotation.
+    pub(crate) fn encode_launcher_delta(
+        &self,
+        profile: WireProfile,
+        v212: bool,
+    ) -> Result<Vec<u8>, &'static str> {
+        let impact = v212 && self.update.fields.state == Some(2);
+        if impact && self.update.fields.position.is_none() {
+            return Err("launcher_impact_missing_position");
+        }
+        self.encode_delta(profile, impact.then_some(1))
+    }
+
+    fn encode_delta(
+        &self,
+        profile: WireProfile,
+        rate_ms: Option<u16>,
+    ) -> Result<Vec<u8>, &'static str> {
         validate_header(self.update.slot, self.header, profile)?;
         let mut bits = BitWriter::with_profile(profile);
         self.header.encode(&mut bits)?;
         bits.write(1, 1)?;
         bits.write(self.update.object_index.into(), 16)?;
-        self.update.fields.encode_fields(&mut bits)?;
+        self.update.fields.encode_delta_fields(&mut bits, rate_ms)?;
         bits.write(0, 1)?;
         Ok(bits.finish())
     }

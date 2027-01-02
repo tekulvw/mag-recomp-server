@@ -1446,3 +1446,20 @@ fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
         assert_eq!(config.err(), error, "{families} {value}");
     }
 }
+
+#[test]
+fn rocket_timing_filters_cannot_separate_detonation_from_position() {
+    for filter in ["projectile:3", "20:0,1,2,3,4,6,7"] {
+        assert_eq!(
+            LiveConfig::default()
+                .with_bisect(Some(filter), None)
+                .unwrap_err(),
+            "v212_projectile_state_requires_position"
+        );
+    }
+    assert!(
+        LiveConfig::default()
+            .with_bisect(Some("projectile:3,5"), None)
+            .is_ok()
+    );
+}

@@ -807,7 +807,7 @@ impl Flight {
                 },
             },
         }
-        .encode_with_profile(profile)
+        .encode_launcher_delta(profile, self.v212)
     }
 
     fn step(
@@ -1067,7 +1067,7 @@ impl<W: Write> Engine<W> {
                     self.record(json!({"op":"infantry_rocket_motion","source":flight.source,
                         "position":next.position(),"packet":packet.as_ref().map(|wire|protocol::encode_hex(wire))}), wall)?;
                     if let Some(packet) = packet {
-                        self.queue_infantry_packet(flight.source.world, &packet);
+                        self.queue_rocket_packet(flight.source.world, &packet);
                         flight.last_published = now;
                     }
                     flight.motion = next;
@@ -1223,17 +1223,6 @@ impl<W: Write> Engine<W> {
             })
     }
 
-    fn queue_infantry_packet(&mut self, world: u32, packet: &[u8]) {
-        for actor in self
-            .active
-            .iter_mut()
-            .chain(self.peers.values_mut())
-            .filter(|actor| actor.reservation.world == world && actor.initial_objects.is_some())
-        {
-            actor.queue_shared(packet.to_vec());
-        }
-    }
-
     fn retire_infantry_rocket(
         &mut self,
         flight: &Flight,
@@ -1256,7 +1245,7 @@ impl<W: Write> Engine<W> {
             "reason":reason,"packet":protocol::encode_hex(&packet)}),
             wall,
         )?;
-        self.queue_infantry_packet(flight.source.world, &packet);
+        self.queue_rocket_packet(flight.source.world, &packet);
         *self.infantry_slot(flight) = None;
         Ok(())
     }
@@ -1280,7 +1269,10 @@ impl<W: Write> Engine<W> {
         let due = now
             .checked_add(CLEANUP_GRACE)
             .ok_or("projectile_cleanup_time_overflow")?;
-        let (effects, damage_denial) = match self.prepare_infantry_effects(flight, position, now) {
+        let early = flight.v212.then_some(packet.as_slice());
+        let (effects, damage_denial) = match self
+            .prepare_infantry_effects(flight, position, now, early)
+        {
             Ok(effects) => (Some(effects), None),
             Err("reward_notifications_full" | "hospital_rocket_publication_budget_exceeded") => {
                 return Ok(Vec::new());
@@ -1312,7 +1304,9 @@ impl<W: Write> Engine<W> {
                         hospital && events::hospital_blast_damage_recipient(actor, world);
                     (base || hospital_participant).then_some(
                         usize::from(base)
-                            * (1 + ground + usize::from(self.guided_launchers.is_some()))
+                            * (usize::from(early.is_none())
+                                + ground
+                                + usize::from(self.guided_launchers.is_some()))
                             + usize::from(helo_participant) * helo
                             + usize::from(hospital_participant),
                     )
@@ -1350,7 +1344,7 @@ impl<W: Write> Engine<W> {
                     self.revoke_stale_bot_ground_turrets();
                 }
                 if let Some(packet) = candidate.packet {
-                    self.queue_infantry_packet(world, &packet);
+                    self.queue_rocket_packet(world, &packet);
                 }
             }
             if let Some(candidate) = helo {
@@ -1392,7 +1386,9 @@ impl<W: Write> Engine<W> {
                 }
             }
         }
-        self.queue_infantry_packet(world, &packet);
+        if early.is_none() || damage_denial.is_some() {
+            self.queue_rocket_packet(world, &packet);
+        }
         if let Some(slot) = self.infantry_slot(flight).as_deref_mut() {
             slot.cleanup = Some(due);
         }
@@ -1404,6 +1400,7 @@ impl<W: Write> Engine<W> {
         flight: &Flight,
         position: [f64; 3],
         now: Duration,
+        terminal: Option<&[u8]>,
     ) -> Result<Effects, &'static str> {
         self.infantry_attacker(flight)?;
         let blast = flight.variant.blast();
@@ -1429,6 +1426,7 @@ impl<W: Write> Engine<W> {
                 blast,
                 collision,
                 now,
+                terminal,
             )?;
             let ground = self
                 .hospital_rocket_ground
@@ -1490,7 +1488,7 @@ impl<W: Write> Engine<W> {
                 hospital,
             })
         } else if self.acquisition_gameplay.is_none() && self.static_rocket_world().is_some() {
-            self.prepare_static_rocket_effects(flight, position, now)
+            self.prepare_static_rocket_effects(flight, position, now, terminal)
         } else {
             let runtime = self
                 .acquisition_gameplay
@@ -1505,6 +1503,7 @@ impl<W: Write> Engine<W> {
                 blast,
                 collision,
                 now,
+                terminal,
             )?;
             let ground = match flight.variant {
                 Variant::Rocket(v) => self.prepare_infantry_rocket_acquisition_ground(

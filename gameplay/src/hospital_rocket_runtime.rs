@@ -430,8 +430,13 @@ impl<W: Write> Engine<W> {
                     if now.saturating_sub(flight.last_published) >= POSITION_INTERVAL
                         && self.rocket_publications_fit(flight.source.world, new_packets + 1)
                     {
-                        packet =
-                            Some(flight.encode_delta(position, None, now, self.wire_profile)?);
+                        packet = Some(flight.encode_delta(
+                            position,
+                            None,
+                            now,
+                            self.wire_profile,
+                            self.v212.is_some(),
+                        )?);
                         flight.last_published = now;
                         new_packets += 1;
                     }
@@ -588,11 +593,13 @@ impl<W: Write> Engine<W> {
             Some(2),
             now,
             self.wire_profile,
+            self.v212.is_some(),
         )?;
         let due = now
             .checked_add(CLEANUP_GRACE)
             .ok_or("projectile_cleanup_time_overflow")?;
-        let effects = self.prepare_rocket_effects(&flight, terminal.position, now);
+        let early = self.v212.is_some().then_some(packet.as_slice());
+        let effects = self.prepare_rocket_effects(&flight, terminal.position, now, early);
         let (effects, damage_denial) = match effects {
             Ok(effects) => {
                 self.check_acquisition_character_effects(&effects.character, &effects.native)?;
@@ -606,7 +613,7 @@ impl<W: Write> Engine<W> {
                     .helo
                     .as_ref()
                     .map_or(0, |candidate| candidate.packets.len());
-                let common_packets = 1 + ground_packets + helo_packets;
+                let common_packets = usize::from(early.is_none()) + ground_packets + helo_packets;
                 let has_hospital_packet = effects
                     .hospital
                     .as_ref()
@@ -708,7 +715,9 @@ impl<W: Write> Engine<W> {
             }
             messages
         });
-        self.queue_rocket_packet(world, &packet);
+        if early.is_none() || damage_denial.is_some() {
+            self.queue_rocket_packet(world, &packet);
+        }
         let slot = self.rocket_slot(&flight);
         *slot = Some(Slot::Cleanup { flight, due });
         Ok(messages)
@@ -719,9 +728,10 @@ impl<W: Write> Engine<W> {
         flight: &Flight,
         position: [f64; 3],
         now: Duration,
+        terminal: Option<&[u8]>,
     ) -> Result<RocketEffects, &'static str> {
         if self.domination_gameplay.is_none() {
-            return self.prepare_acquisition_rocket_effects(flight, position, now);
+            return self.prepare_acquisition_rocket_effects(flight, position, now, terminal);
         }
         let state = &self
             .domination_gameplay
@@ -747,6 +757,7 @@ impl<W: Write> Engine<W> {
             flight.blast,
             collision,
             now,
+            terminal,
         )?;
         let ground = self
             .hospital_rocket_ground
@@ -806,6 +817,7 @@ impl<W: Write> Engine<W> {
         flight: &Flight,
         position: [f64; 3],
         now: Duration,
+        terminal: Option<&[u8]>,
     ) -> Result<RocketEffects, &'static str> {
         let runtime = self
             .acquisition_gameplay
@@ -820,6 +832,7 @@ impl<W: Write> Engine<W> {
             flight.blast,
             collision,
             now,
+            terminal,
         )?;
         // Ground damage is optional, as in Domination: a profile without
         // classified Escort/APC areas still damages Characters.
@@ -937,7 +950,7 @@ impl<W: Write> Engine<W> {
         }
     }
 
-    fn queue_rocket_packet(&mut self, world: u32, packet: &[u8]) {
+    pub(crate) fn queue_rocket_packet(&mut self, world: u32, packet: &[u8]) {
         for actor in self
             .active
             .iter_mut()
@@ -956,6 +969,7 @@ impl Flight {
         state: Option<u8>,
         now: Duration,
         profile: wire_profile::WireProfile,
+        v212: bool,
     ) -> Result<Vec<u8>, &'static str> {
         ProjectileOwnerDelta {
             header: projectile_header(self.creation.slot, 1, now.as_millis() as u32),
@@ -969,7 +983,7 @@ impl Flight {
                 },
             },
         }
-        .encode_with_profile(profile)
+        .encode_launcher_delta(profile, v212)
     }
 }
 
