@@ -88,13 +88,18 @@ hosts below, with the two gameplay settings above on each worker.
 | Escalation | `MAG_V212_ESCALATION_GAMEPLAY_HOST` |
 | Interdiction | `MAG_V212_INTERDICTION_GAMEPLAY_HOST` |
 
-The worker handshake checks for the two XP rates. Leave
-`MAG_V212_EVERYTHING_OWNED` unset to see the earned balance. The existing
-override still displays its fixed cash value.
+The worker handshake checks for the two XP rates. With the existing
+`MAG_RETAIL_DEPOT_CATALOG=/data/retail-v212-lobby-depot.json` and
+`MAG_V212_EVERYTHING_OWNED=1`, the 2.12 record displays 10,000,000 plus
+earned cash, capped at 4,294,967,295. Only the earned cash is persisted.
+With the override off, the record displays just the earned balance.
 
 For lobby reads set `MAG_V212_AWARDS_SVO_PORT=18093` on main Medius only.
-The listener serves the following path on 127.0.0.1 over HTTP. It accepts
-query parameters or a bounded form POST. The example uses synthetic ID 7.
+The listener serves the following path on 127.0.0.1 over HTTP. Four workers
+accept query parameters or form POSTs of at most 4,096 bytes. A stalled
+body times out after five seconds. PostgreSQL reads the requested live
+character by ID. The JSON backend still reads its bounded store file.
+The example uses synthetic ID 7.
 
 ```text
 /stats/Stats_BinaryStatsDownload_Submit.do?accountID=7&gameMode=0&blobType=1
@@ -133,18 +138,34 @@ Medals use prior character totals plus the current contribution, taking
 the maximum for statistic 19. The admission adapter reads the statistics
 lane's optional `StoredCharacter.CareerStatistics` and the award-specific
 progress saved with the character. For overlapping counters it takes the
-larger baseline to avoid adding two copies of a career. A stale snapshot
-across simultaneous matches could delay a medal. Earned medals are a set.
+larger baseline to avoid adding two copies of a career. A reconnect reuses
+the character's first baseline for this round. A later career checkpoint can
+already contain the kills being restored. A stale snapshot across simultaneous
+matches could delay a medal. Earned medals are a set.
+
+When a final award is pending, each player waits for their own outstanding
+rewards. A refused award stays in the outbox for retry. Other players can
+finish results using the latest acknowledged sheet for that character.
+They receive no second results screen on a late acknowledgment. This also
+applies after another round starts. A permanently refused owner may wait
+until leaving the match. Without pending awards, the existing shared wait
+for outstanding rewards still applies.
+
 Migration 0006 stores the same structure as JSON in `mag.characters.awards_212`.
-The standalone branch permits the reserved 0005 gap. A combined build
-requires both migrations and checks their hashes. Use
+Migrations from 0005 onward use `mag.additive_migrations`, leaving the
+original ledger at 0004 for older binaries. The standalone awards build
+can run before or after the independent 0005. A combined build checks both
+hashes. Run the new migrator before rolling back a pre-review installation
+that recorded 0006 in the original ledger. It checks the hash and moves
+the entry without reapplying the SQL. Use
 `mag-admin character show <character>` for per-slot counts and medal IDs.
 
 The catalog is complete. Award eligibility is limited by the statistics
 the world emits. Kills, deaths, assists, revives, repairs and several
 objective counters have sources in this branch. For Interdiction only,
 the existing human primary-secured rewards from `events/interdiction.rs`
-give the match count for 130 via 44 when 130 is absent. This is inferred
+give the match count for 44. Use the greater of 44 and 130 for 130 so
+that an incomplete or missing count cannot hide a credited post. This is inferred
 from the 2.12 stat names and the two completed post transitions. It
 requires extended objective rewards. Many weapon-specific counters and
 Interdiction MVP (131) still lack producers. No substitute
