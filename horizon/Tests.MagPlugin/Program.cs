@@ -48,6 +48,12 @@ Test("voice group sends parse by their address block, any group number", VoiceFo
 Test("the voice listener form carries the talker index and the library message; a removed form switch is ignored", VoiceForwardingChecks.ListenerForms);
 Test("voice routing end to end by tier, side, proximity, mute and budget", VoiceForwardingChecks.Routing);
 Test("voice relay host delivers group sends to bound listeners only", LeadershipProgressionChecks.VoiceRelayHost);
+Test("squad requests are on by default and handed over without the voice relay", SquadRequestChecks.Options);
+Test("squad requests measured from a 2.12 client reach the squad byte for byte", SquadRequestChecks.Measured);
+Test("squad requests parse by wrapper, message number, exact size and byte order", SquadRequestChecks.Parsing);
+Test("squad request decisions by match, squad, side, sender, value and rate", SquadRequestChecks.Decisions);
+Test("group sends that are neither voice nor squad requests are counted by number and size", SquadRequestChecks.OtherSends);
+Test("squad request host delivers to the sender's squad only and logs each request", LeadershipProgressionChecks.SquadRequestHost);
 Test("voice sanctions are stored per account, expire, journal and refuse what they must", LeadershipProgressionChecks.VoiceSanctionStore);
 Test("voice sanction cache refreshes on change, checks expiry per lookup and survives a bad read", LeadershipProgressionChecks.VoiceSanctionCacheRefresh);
 Test("voice sanctions through mag-admin and the admin API: dry run, apply, list and refusals", LeadershipProgressionChecks.VoiceSanctionAdmin);

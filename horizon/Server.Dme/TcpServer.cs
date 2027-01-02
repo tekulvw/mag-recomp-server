@@ -586,9 +586,9 @@ namespace Server.Dme
                         _ = clientChannel.CloseAsync();
                         break;
                     }
-                // Voice relay; with the switch off this case never matches.
-                case RawScertMessage groupSend when Program.LocalGameplay != null && VoiceRelayOptions.Current.Enabled &&
-                    VoiceGroupSend.IsTransport((byte)groupSend.Id):
+                // Voice and squad requests; with both switches off this case never matches.
+                case RawScertMessage groupSend when Program.LocalGameplay != null &&
+                    GroupSend.IsHandled((byte)groupSend.Id, groupSend.Contents):
                     {
                         if (data.LocalStage != 4 || data.ClientObject == null || !data.ClientObject.IsAuthenticated) break;
                         Program.LocalGameplay.Voice(data.ClientObject, "tcp", (byte)groupSend.Id, groupSend.Contents ?? Array.Empty<byte>());
