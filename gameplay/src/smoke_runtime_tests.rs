@@ -674,3 +674,25 @@ fn gas_grenade_unresolved_firer_keeps_the_historical_projectile_source() {
     assert_eq!(victim.last_damage.last_attacker, u32::MAX);
     assert_eq!(victim.last_damage.last_source_object, 0x1380_0000);
 }
+
+#[test]
+fn early_gas_report_starts_one_poison_volume_at_the_fuse() {
+    let mut engine = gas_fixture();
+    engine.active.as_mut().unwrap().reservation.character.skills = Some([0, 1 << 18, 0, 0, 0]);
+    let request = rocket_fixture::launch_wire(&engine, 3, 4);
+    dispatch(&mut engine, &request, 1000).unwrap();
+    let early = owner_terminal(&engine, 1099);
+    dispatch(&mut engine, &early, 1099).unwrap();
+    for ms in [1100, 1150] {
+        engine
+            .tick_reported_projectiles(Duration::from_millis(ms), 1)
+            .unwrap();
+    }
+    let owner = engine.active.as_ref().unwrap();
+    let [volume] = owner.smoke_volumes.volumes() else {
+        panic!("expected one volume")
+    };
+    assert_eq!(volume.expires, Duration::from_millis(4100));
+    assert!(volume.poison.is_some());
+    assert!(owner.grenade_damage.is_empty());
+}

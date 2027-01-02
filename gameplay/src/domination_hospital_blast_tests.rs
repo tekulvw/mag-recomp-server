@@ -342,6 +342,30 @@ fn wire_with_frag_reports(
 }
 
 #[test]
+fn early_frag_reports_hit_a_hospital_in_slot_order_once() {
+    let mut engine = frag_fixture(true);
+    let launch = crate::hospital_rocket_runtime::tests::launch_wire(&engine, 0, 4);
+    crate::spawn_progression::dispatch(&mut engine, &launch, 1000).unwrap();
+    let wire = wire_with_frag_reports(
+        &engine,
+        &[
+            (0, CharacterPosition { x: 3., ..POSITION }),
+            (3, CharacterPosition { z: 0., ..POSITION }),
+        ],
+        None,
+    );
+    crate::spawn_progression::dispatch(&mut engine, &wire, 1099).unwrap();
+    assert_eq!(damage(&engine).health_quarter_points, 800);
+    for ms in [1100, 1150] {
+        engine
+            .tick_reported_projectiles(std::time::Duration::from_millis(ms), 1)
+            .unwrap();
+        assert_eq!(damage(&engine).health_quarter_points, 544);
+        assert_eq!(damage(&engine).last_user_data, 128);
+    }
+}
+
+#[test]
 fn ordinary_frag_hospital_accumulates_same_event_fuses_into_one_final_batch() {
     let mut engine = frag_fixture(true);
     let launch = crate::hospital_rocket_runtime::tests::launch_wire(&engine, 0, 4);
