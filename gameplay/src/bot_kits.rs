@@ -615,7 +615,12 @@ fn validate_kit(
         true,
     )?;
     crate::bot_firearms::validate_weapon_recoil(items, &kit)?;
-    crate::armor::ArmorProfile::from_retail_loadout(&kit, items.retail_combat()?)?;
+    // Configured kits must have a real armor row even though damage can
+    // resolve an unarmored character at runtime.
+    items
+        .retail_combat()?
+        .armor_for_reduction(get(slot::ARMOR).unwrap())
+        .map_err(|_| "unsupported_retail_armor")?;
     Ok(())
 }
 
