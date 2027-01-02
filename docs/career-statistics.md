@@ -198,6 +198,59 @@ Only the output of the 1793 converter is stored in Horizon.
   can calculate kills divided by deaths when deaths are positive. The
   native scaling and zero-death rule for ID 32 remain unresolved.
 
+## Career percentiles
+
+Every named character and weapon field in the 1793 career XML includes an
+integer `percentile`. The 2.12 executable identified above reads that optional
+attribute as base ten and defaults to zero (addresses `0x72dd80–0x72de28`,
+`0x72de98–0x72df34` and `0x72dfd0–0x72e04c`). Its UI callbacks at
+`0x0aa5c0` and `0x0ab060` retrieve a signed 32-bit integer and format it
+as decimal, adding a percent sign in the weapon callback. These paths can
+represent 0 through 100. Those readers and callbacks show no scaling,
+range clamp or reversal for deaths. The interpretation below is server
+policy inferred from the 2.12 comparison text. It does not establish how
+the original service selected players.
+
+* Count each undeleted character with positive progression XP or at least
+  one completed battle (89) once, across accounts, slots, factions and all
+  five modes. This excludes empty slots and unused characters. A departure
+  with XP counts even without a completion. Count missing values as zero.
+* Exclude the requested character by ID. Divide 100 times the number of
+  peers with a strictly smaller **displayed** value by the number of peers
+  and round down. Ties contribute nothing to the numerator. For example,
+  against 1, 2 and 9, a 2 earns 33 and a 10 earns 100. With no peers send
+  zero. Higher means more, including deaths.
+* Compare the same capped totals and truncated weapon accuracy as the XML.
+  Each item uses all eligible peers, including those with no shots. The
+  unimplemented kill/death field (32), unmatched items and zero-only names
+  keep zero for both value and percentile.
+
+Starting the configured career endpoint queues a refresh immediately and
+again ten minutes after each attempt. No extra flag or migration is needed.
+JSON reads its bounded document. PostgreSQL streams IDs, XP and totals
+on one statistics connection with a 60-second transaction-local statement
+limit and a 75-second refresh budget. A plain snapshot read takes no row
+locks or explicit table locks. It does not use the gameplay pool or its
+outage backoff. Existing per-character reads and their deadlines still
+apply. A failed character read can still return HTTP 503.
+
+The endpoint publishes a complete snapshot at once. Each populated field
+retains 100 thresholds for each of three cases and one byte per character.
+To earn p percent among N peers, the displayed value must beat the
+value at position ⌈p × N / 100⌉ in sorted order (one-based). For members the byte
+records where removing their old sample shifts the thresholds to the next
+value. This excludes self even after a score changes. A character absent
+from the snapshot compares against all its members. Requests never rebuild
+the distribution. Changes to peers, including deletions, take effect on
+the next refresh.
+
+To bound memory, a refresh above 131,072 eligible characters fails as a
+whole. Until ready or after any refresh failure, readable pages carry zero
+percentiles. Look for `MAG career percentiles unavailable reason=` once per
+outage and `MAG career percentiles ready characters=` on success. The
+ordinary `MAG career statistics reply gameMode=` log records the server
+response. Verify rendering with a real client.
+
 ## Match-end order for awards
 
 The separate ribbons implementation evaluates the result before the worker
@@ -326,7 +379,7 @@ one faction. ID 1 uses its progression XP.
   status. The 0x024D and 0x0267 character records already carry progression.
   They have no identified general counter array. The 1793 review found
   no MAG plugin call assigning IDs to MediusGetLadderStatsWide. The generic
-  Medius handler remains unchanged. No global rank or percentile is supplied.
+  Medius handler remains unchanged. Percentiles are confined to career XML.
 * The separate character query command is at file offset `0x11f3af8`.
   The 2.12 query builder at address `0x72e850` uses `PlayerID` and
   `gameMode`. The response readers at `0x72e7d8` and `0x72d9bc` walk
@@ -495,7 +548,9 @@ With a disposable PostgreSQL server configured via `MAG_TEST_POSTGRES`,
 set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
 checks hold a statistics trigger until XP and nominations commit, block
 totals to test timeout, recovery and XP isolation, and exercise damaged
-totals, ordinary account reads and concurrent saves. Loopback tests
+totals, ordinary account reads and concurrent saves. Percentile checks
+cover changed scores, ties, deleted characters, a blocked population read,
+a forced lock timeout and 100,000 synthetic characters. Loopback tests
 exercise 32 sign-ins and all eight query families plus medals. On both
 JSON and PostgreSQL, a second account reads 30 times during each burst
 of 32 or 64 requests from the first account at both 16 and 32 concurrent

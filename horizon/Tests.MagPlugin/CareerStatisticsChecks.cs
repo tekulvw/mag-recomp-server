@@ -52,7 +52,8 @@ internal static class CareerStatisticsChecks
                 store.CreateForAccount(new MagCreateCharacterRequest {
                     AccountName = owner, Faction = 0, UniverseId = 26, NpId = new byte[36]
                 }, owner);
-            var sheet = new GameplayStatistics(4, new() { [14] = 4, [16] = 2, [19] = 3 }, new() { [5] = new[] { 2, 8, 4 } });
+            store.ApplyStatistics("other", 2, "round-two", new(1, new() { [89] = 1, [14] = 4 }));
+            var sheet = new GameplayStatistics(4, new() { [89] = 1, [14] = 4, [16] = 2, [19] = 3 }, new() { [5] = new[] { 2, 8, 4 } });
             store.ApplyStatistics("synthetic", 1, "round-one", sheet);
             store.ApplyStatistics("synthetic", 1, "round-one", sheet);
             using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -184,7 +185,15 @@ internal static class CareerStatisticsChecks
             foreach (int family in Enumerable.Range(0, 8))
             {
                 var xml = await http.GetStringAsync((family % 2 == 0 ? "svo/" : "") + stats + $"?PlayerID=1&gameMode={family}");
-                var rows = XElement.Parse(xml).Elements().Single().Elements("stat").ToDictionary(e => e.Attribute("name")!.Value, e => e.Value);
+                var fields = XElement.Parse(xml).Elements().Single().Elements("stat").ToArray();
+                var rows = fields.ToDictionary(e => e.Attribute("name")!.Value, e => e.Value);
+                foreach (var field in fields)
+                {
+                    string name = field.Attribute("name")!.Value;
+                    string expected = name is "A" or "C" or "D" ? "0" : "100";
+                    if (field.Attribute("percentile")?.Value != expected)
+                        throw new Exception($"Career percentile for {name}, expected {expected}");
+                }
                 if (rows.Count != 4 || (family < 2 ? rows["A"] != "4" || rows["B"] != "2" || rows["C"] != "0" || rows["D"] != "0"
                     : rows["One"] != "2" || rows["Two"] != "8" || rows["Three"] != "4" || rows["Four"] != "50"))
                     throw new Exception("Career download");
