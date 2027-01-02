@@ -10,6 +10,7 @@ pub(crate) use vehicles::{Damage as VehicleDamage, TURRET_STAT, VEHICLE_STAT};
 const RETAIL_APPLICATION_ID: u32 = 20231;
 const MAX_RULE_BYTES: u64 = 65_536;
 const CONTRIBUTORS: usize = 5;
+const VICTIM_PRUNE_INTERVAL_MS: u128 = 1_000;
 pub(super) const STAT: u8 = 11;
 
 /// Authored assist lifetime projected from the original retail settings.
@@ -175,6 +176,7 @@ pub(super) struct State {
     rules: Option<Rules>,
     scope: Option<(u32, u64)>,
     victims: BTreeMap<u16, (Victim, Ledger)>,
+    next_victim_prune_ms: u128,
     vehicles: BTreeMap<u32, vehicles::Contributors>,
     revision: u64,
 }
@@ -197,6 +199,7 @@ impl State {
             self.advance();
         }
         self.victims.clear();
+        self.next_victim_prune_ms = 0;
         self.vehicles.clear();
     }
 
@@ -909,7 +912,7 @@ impl<W: Write> Engine<W> {
     }
 
     /// Detached world damage candidates reach this only after their outer record.
-    pub(super) fn prune_firearm_assist_victims(&mut self) {
+    pub(super) fn prune_firearm_assist_victims(&mut self, now: Duration) {
         let Some((world, round)) = self.firearm_assists.scope else {
             return;
         };
@@ -917,10 +920,35 @@ impl<W: Write> Engine<W> {
             self.firearm_assists.clear_round();
             return;
         }
+        if self.firearm_assists.victims.is_empty() {
+            return;
+        }
+        // Settlement checks identity and inclusive deadlines independently of cleanup.
+        // Keep the legacy protocol's per-event identity checks unchanged.
+        let now_ms = now.as_millis();
+        if self.v212.is_some() {
+            if now_ms < self.firearm_assists.next_victim_prune_ms {
+                return;
+            }
+            self.firearm_assists.next_victim_prune_ms = now_ms + VICTIM_PRUNE_INTERVAL_MS;
+        }
         let mut victims = std::mem::take(&mut self.firearm_assists.victims);
         let original_len = victims.len();
-        victims.retain(|_, (victim, _)| victim.matches(self, world, true));
-        if victims.len() != original_len {
+        let mut expired = false;
+        victims.retain(|_, (victim, ledger)| {
+            if self.v212.is_some() {
+                for slot in &mut ledger.0 {
+                    if slot.take_if(|entry| entry.expiry_ms < now_ms).is_some() {
+                        expired = true;
+                    }
+                }
+                if ledger.0.iter().all(Option::is_none) {
+                    return false;
+                }
+            }
+            victim.matches(self, world, true)
+        });
+        if expired || victims.len() != original_len {
             self.firearm_assists.advance();
         }
         self.firearm_assists.victims = victims;
@@ -950,6 +978,59 @@ mod tests {
             allocation: Allocation::Bot(1),
             team: None,
         }
+    }
+
+    #[test]
+    fn v212_assist_pruning_is_rate_limited_and_keeps_credit_through_expiry() {
+        let mut engine = crate::human_kill_reward_tests::fixture()
+            .with_firearm_assist_rules(Rules::synthetic_1793())
+            .unwrap();
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        let human = engine.active.as_ref().unwrap();
+        let victim = GroundCrew::human(&engine, human);
+        let slot = victim.actor.index;
+        let mut ledger = Ledger::default();
+        ledger.remember(bot(2), 999);
+        ledger.remember(bot(3), 1000);
+        ledger.remember(bot(4), 2000);
+        engine.firearm_assists.scope = Some((human.reservation.world, engine.round_number));
+        engine
+            .firearm_assists
+            .victims
+            .insert(slot, (victim, ledger));
+        let revision = engine.firearm_assists.revision();
+
+        engine.prune_firearm_assist_victims(Duration::from_millis(1000));
+        let remaining = &engine.firearm_assists.victims[&slot].1;
+        assert_eq!(remaining.0.iter().flatten().count(), 2);
+        assert_eq!(
+            remaining.eligible(bot(5), 1000).collect::<Vec<_>>(),
+            [bot(3), bot(4)]
+        );
+        assert_eq!(engine.firearm_assists.revision(), revision + 1);
+
+        // Between sweeps an expired row cannot earn credit or cause another scan.
+        engine.prune_firearm_assist_victims(Duration::from_millis(1999));
+        let remaining = &engine.firearm_assists.victims[&slot].1;
+        assert_eq!(remaining.0.iter().flatten().count(), 2);
+        assert_eq!(
+            remaining.eligible(bot(5), 1999).collect::<Vec<_>>(),
+            [bot(4)]
+        );
+        assert_eq!(engine.firearm_assists.revision(), revision + 1);
+
+        engine.prune_firearm_assist_victims(Duration::from_millis(2000));
+        let remaining = &engine.firearm_assists.victims[&slot].1;
+        assert_eq!(remaining.0.iter().flatten().count(), 1);
+        assert_eq!(
+            remaining.eligible(bot(5), 2000).collect::<Vec<_>>(),
+            [bot(4)]
+        );
+        engine.prune_firearm_assist_victims(Duration::from_millis(3000));
+        assert!(engine.firearm_assists.victims.is_empty());
     }
 
     #[test]

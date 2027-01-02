@@ -1953,7 +1953,7 @@ impl<W: Write> Engine<W> {
             assists.install(self)?;
         }
         self.credit_vehicle_hits(event.world_id, event.player_id, vehicle_hits, now);
-        self.prune_firearm_assist_victims();
+        self.prune_firearm_assist_victims(now);
         if let Some(packet) = plan.hospital_redeploy_ownership {
             for recipient in self
                 .active

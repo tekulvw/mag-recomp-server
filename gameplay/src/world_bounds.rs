@@ -331,7 +331,7 @@ impl<W: Write> Engine<W> {
         if let Some(notice) = notice {
             notice.commit(self);
         }
-        self.prune_firearm_assist_victims();
+        self.prune_firearm_assist_victims(now);
         Ok(statistics.map_or_else(Vec::new, |plan| plan.commit(self)))
     }
 }

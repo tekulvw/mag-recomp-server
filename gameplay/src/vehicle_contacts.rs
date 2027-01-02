@@ -619,7 +619,7 @@ impl<W: Write> Engine<W> {
                 player.queue_round(match_flow::Publication::Application(row));
             }
         }
-        self.prune_firearm_assist_victims();
+        self.prune_firearm_assist_victims(now);
         self.vehicle_contacts.note_hit(victim, now);
         Ok(())
     }

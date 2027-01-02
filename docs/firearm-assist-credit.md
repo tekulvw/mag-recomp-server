@@ -71,22 +71,31 @@ in the 2.12 award table.
 
 ## Rollout and rollback
 
-1. Upgrade every lobby that reads the JSON character store to this
-   forward-compatible reader first. Keep a backup from before the upgrade.
-2. Upgrade workers and validate the mode inputs. Only then enable schema 2
-   with `--firearm-assist-rules` and the matching 1793 lobby catalog.
-3. To roll a worker back, remove **both** `--firearm-assist-rules` and its
-   path in the same change. Older workers refuse schema 2.
+**Rollout for both stores.** Back up the character store. Upgrade **all
+lobbies** first, then upgrade workers and validate the mode inputs. Only then
+enable schema 2 with `--firearm-assist-rules` and its path. Use the matching
+1793 lobby catalog. An older lobby rejects the entire worker reply if it lists
+even one pending vehicle or turret assist reward, regardless of the store.
 
-**Do not roll a JSON store back behind this lobby version.** A single vehicle
-or turret receipt can make older readers reject the entire store. Turning
-off the worker option leaves existing receipts in place. This reader preserves
-future kinds with a valid account, character and match identity verbatim,
+**Rollback.** Finish matches and let all pending rewards settle. Remove both
+`--firearm-assist-rules` and its path together, then roll back the workers.
+Older workers refuse schema 2. Only on **PostgreSQL** may you then roll back
+the lobbies. Keep using this lobby version or newer for
+[`character-store export`](admin-cli.md#postgresql-character-store). An older
+exporter writes the file before failing verification on these receipts with
+`Malformed immutable reward receipt`.
+
+**JSON requires this lobby version or newer** once the store holds even one
+vehicle or turret assist receipt. Older lobbies cannot read any account in
+that file. Disabling the flag leaves receipts in place. To use an older lobby
+with JSON, restore the pre-upgrade backup, losing changes since that backup.
+
+This reader preserves future kinds with a valid account, character and
+match identity verbatim,
 reserves their IDs and logs each kind once per store instance. Their match
 rows stay out of compaction, so monitor ledger capacity. Upgrade the reader
 before importing those rows into PostgreSQL. Known receipts still undergo
-full validation. PostgreSQL gameplay reads are scoped to the character and
-requested receipt ID, so an unrelated kind does not block character reads.
+full validation.
 
 ## Character accounting
 
@@ -113,6 +122,10 @@ Deadlines use wide server-monotonic millisecond stamps and include the expiry in
 This replaces the original wrapping network-time arithmetic, preserving normal
 interval behavior without carrying its wraparound anomalies. The timeout comes
 from disk. The implementation embeds no gameplay default.
+
+On 1793, accepted events trigger character ledger cleanup at most once per
+second per round. Cleanup removes expired entries and empty ledgers. Every
+settlement still checks each deadline, including between sweeps.
 
 Contribution/counter plans join the existing recorded damage transactions.
 Recorder refusal preserves their prior state. Human assists update the existing match counters and use coalesced assist
