@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.16.4](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.3...medius-v0.16.4) (2026-12-28)
+
+
+### Bug Fixes
+
+* **horizon:** keep a leadership role that is ticked again ([#775](https://github.com/tekulvw/mag-recomp-server/issues/775)) ([9f1dda7](https://github.com/tekulvw/mag-recomp-server/commit/9f1dda778e42c7e83daf01f3304d87128876ca2f))
+* **horizon:** keep one refused reward from blocking the others ([#772](https://github.com/tekulvw/mag-recomp-server/issues/772)) ([21553a8](https://github.com/tekulvw/mag-recomp-server/commit/21553a8c558c781f6d655f87431ebaf9780bdfff))
+
 ## [0.16.3](https://github.com/tekulvw/mag-recomp-server/compare/medius-v0.16.2...medius-v0.16.3) (2026-12-28)
 
 
