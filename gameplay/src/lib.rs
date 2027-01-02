@@ -3272,9 +3272,7 @@ impl<W: Write> Engine<W> {
                 {
                     return Err("interdiction_requires_protocol_1793");
                 }
-                if self.firearm_assists.enabled()
-                    && self.firearm_assists.vehicle_rules().is_some() != dialect.is_some()
-                {
+                if self.firearm_assists.vehicle_rules().is_some() && dialect.is_none() {
                     return Err("firearm_assist_rules_protocol_mismatch");
                 }
                 if self.map_border.is_some() && dialect.is_none() {

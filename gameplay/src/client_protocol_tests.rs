@@ -1222,3 +1222,27 @@ fn v212_world_tick_retirement_drops_held_packets_without_affecting_a_live_peer()
             .any(|message| message.starts_with(&[0, 0x0c]))
     );
 }
+
+#[test]
+fn v212_assist_schema_one_enables_only_character_assists() {
+    let mut engine = v212_engine()
+        .with_firearm_assist_rules(firearm_assists::Rules {
+            schema_version: 1,
+            application_id: 20231,
+            assist_timeout_ms: 37,
+            v212: None,
+        })
+        .unwrap();
+    let response = configure(&mut engine, Some(1793));
+    assert!(response.ok, "{:?}", response.error);
+    assert!(engine.firearm_assists.enabled());
+    assert!(engine.firearm_assists.vehicle_rules().is_none());
+
+    let mut legacy = v212_engine()
+        .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+        .unwrap();
+    assert_eq!(
+        configure(&mut legacy, Some(1740)).error.as_deref(),
+        Some("firearm_assist_rules_protocol_mismatch")
+    );
+}

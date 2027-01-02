@@ -1862,8 +1862,10 @@ fn run(args: impl IntoIterator<Item = String>) -> io::Result<()> {
                 ));
             }
             let rules = mag_gameplay::firearm_assists::Rules::load(path)?;
-            if rules.v212.is_some() != mag_gameplay::protocol_v212::OptIn::from_env().is_ok() {
-                return Err(io::Error::other("--firearm-assist-rules protocol mismatch: use schema 2 with MAG_GAMEPLAY_PROTOCOL_1793=1 and schema 1 otherwise"));
+            if rules.v212.is_some() && mag_gameplay::protocol_v212::OptIn::from_env().is_err() {
+                return Err(io::Error::other(
+                    "--firearm-assist-rules schema 2 requires MAG_GAMEPLAY_PROTOCOL_1793=1",
+                ));
             }
             Ok(rules)
         })

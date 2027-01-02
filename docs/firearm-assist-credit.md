@@ -28,7 +28,10 @@ Start the existing 1793 worker with `MAG_GAMEPLAY_PROTOCOL_1793=1`,
 `--application-id 20231` and `--firearm-assist-rules /absolute/ASSISTS.json`.
 Use the [matching Horizon lobby catalogs](retail-v212-integration.md).
 Run the same worker arguments with `--validate-catalogs` and check
-`firearm_assists_enabled`. Startup rejects a mismatched rules schema.
+`firearm_assists_enabled`. Schema 1 on a 1793 worker enables only character
+assists and never advertises vehicle rewards. It carries no source version,
+so verify its provenance against the 2.12 extraction. Schema 2 is refused
+without the opt-in and on a 1740 world.
 
 Schema 2 keeps the character timeout and requires a `v212` object containing
 `protocol` 1793, `vehicle_timeout_ms` and `turret_timeout_ms`. The projector
