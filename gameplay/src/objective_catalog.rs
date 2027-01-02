@@ -232,12 +232,28 @@ pub struct ObjectiveCatalog {
 }
 impl ObjectiveCatalog {
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        let path = path.as_ref();
         let mut bytes = Vec::new();
         std::fs::File::open(path)?
             .take((MAX_BYTES + 1) as u64)
             .read_to_end(&mut bytes)?;
         let text = std::str::from_utf8(&bytes).map_err(io::Error::other)?;
-        Self::from_json(text)
+        let catalog = Self::from_json(text)?;
+        if catalog.objects.iter().any(|o| o.native_class.is_some())
+            && catalog.objects.iter().all(|o| o.reward.is_none())
+        {
+            eprintln!(
+                "{}",
+                serde_json::json!({
+                    "level": "warn",
+                    "event": "native_objective_rewards_missing",
+                    "map": catalog.map_name,
+                    "path": path.display().to_string(),
+                    "message": "No objective reward entries. Run project-retail-objective-rewards.py to enable classified objective XP."
+                })
+            );
+        }
+        Ok(catalog)
     }
     pub fn from_json(text: &str) -> io::Result<Self> {
         if text.len() > MAX_BYTES {
