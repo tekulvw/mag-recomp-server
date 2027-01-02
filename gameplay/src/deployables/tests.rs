@@ -55,6 +55,17 @@ fn world(wall: Option<f32>) -> World {
     e
 }
 fn wire(player: u16, gear: u8, z: f32, profile: WireProfile) -> Vec<u8> {
+    indexed_wire(player, player, 0, gear, z, profile)
+}
+
+fn indexed_wire(
+    player: u16,
+    client: u16,
+    slot: u16,
+    gear: u8,
+    z: f32,
+    profile: WireProfile,
+) -> Vec<u8> {
     let mut b = BitWriter::with_profile(profile);
     b.write(0x0222, 16).unwrap();
     for x in [100., 3.1, z, 0., 0., 0., 1., 0., 0., 0.] {
@@ -65,8 +76,8 @@ fn wire(player: u16, gear: u8, z: f32, profile: WireProfile) -> Vec<u8> {
         (0, 10),
         (u32::MAX, 32),
         (0x0380_0000 | u32::from(player), 32),
-        (u32::from(player), 16),
-        (0, 16),
+        (u32::from(client), 16),
+        (u32::from(slot), 16),
         (0, 6),
     ] {
         b.write(v, n).unwrap()
@@ -1047,5 +1058,248 @@ fn measure_full_world_mines() {
             timings[trials / 2],
             timings[trials * 95 / 100]
         );
+    }
+}
+
+fn placement_rows(e: &World) -> Vec<Value> {
+    e.writer
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+        .filter(|row| row["op"] == "deployable" && row["action"] == "place")
+        .collect()
+}
+
+#[test]
+fn stationary_mines_use_server_index_without_a_predicted_flight() {
+    use crate::weapon_scavenge::tests::request;
+    for (gear, slot) in [(4, 2), (5, 0)] {
+        let mut e = world(None);
+        let bytes = indexed_wire(1, 261, slot, gear, 100., e.wire_profile);
+        let ack = e.handle(request(1, &bytes), ms(1000), 1);
+        assert!(ack.ok, "{:?}", ack.error);
+        let rows = placement_rows(&e);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert!(row["denial"].is_null(), "{row}");
+        assert_eq!(row["result"]["index"], 0);
+        assert_eq!(row["request"]["shooter_client_index"], 261);
+        assert_eq!(row["request"]["projectile_index"], slot);
+        assert_eq!(state(&e).live[&0].source.player, 1);
+        assert_eq!(state(&e).spent.values().copied().collect::<Vec<_>>(), [1]);
+        assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
+        assert!(!row.to_string().contains("reservation"));
+    }
+}
+
+fn attempt(e: &mut World, shooter: u16, client: u16, slot: u16, gear: u8, t: u64) {
+    let mut bytes = indexed_wire(shooter, client, slot, gear, 100., e.wire_profile);
+    bytes[1] = 0x10;
+    dispatch(e, &bytes, t).unwrap();
+}
+
+#[test]
+fn placement_denials_identify_bad_fields_and_never_spend_or_remove() {
+    for (shooter, client, slot, gear, reason) in [
+        (1, 261, 0, 5, "mine_missing_initial_objects"),
+        (0, 261, 0, 4, "mine_shooter_id_mismatch"),
+        (1, 0, 0, 4, "mine_shooter_client_index_mismatch"),
+        (1, 262, 0, 5, "mine_shooter_client_index_mismatch"),
+        (1, 261, 0, 7, "mine_shooter_client_index_mismatch"),
+        (1, 261, 4, 5, "mine_projectile_index_out_of_range"),
+        (1, 1, 256, 4, "mine_projectile_index_out_of_range"),
+    ] {
+        let mut e = world(None);
+        if reason == "mine_missing_initial_objects" {
+            e.active.as_mut().unwrap().initial_objects = None;
+        }
+        attempt(&mut e, shooter, client, slot, gear, 1000);
+        let row = &placement_rows(&e)[0];
+        assert_eq!(row["denial"], reason, "{row}");
+        assert_eq!(row["player"], 1);
+        let req = &row["request"];
+        assert_eq!(req["target"], u32::MAX);
+        assert_eq!(req["shooter_id"], 0x0380_0000 | u32::from(shooter));
+        assert_eq!(req["shooter_client_index"], client);
+        assert_eq!(req["projectile_index"], slot);
+        assert_eq!(req["holder"], "none");
+        assert!(state(&e).spent.is_empty() && state(&e).live.is_empty());
+        assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
+    }
+}
+
+#[test]
+fn stationary_denial_is_bounded_and_leaves_stock_for_retry() {
+    let mut e = world(None);
+    let mut bytes = indexed_wire(1, 261, 0, 5, 150., e.wire_profile);
+    bytes[1] = 0x10;
+    for t in 1000..1100 {
+        dispatch(&mut e, &bytes, t).unwrap();
+    }
+    let rows = placement_rows(&e);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["denial"], "mine_out_of_reach");
+    assert!(state(&e).spent.is_empty());
+    assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
+    attempt(&mut e, 1, 261, 0, 5, 1100);
+    attempt(&mut e, 1, 261, 0, 5, 2000);
+    let rows = placement_rows(&e);
+    assert_eq!(rows.len(), 3);
+    assert!(rows[1]["denial"].is_null());
+    assert_eq!(rows[2]["denial"], "mine_refire");
+    assert_eq!(state(&e).spent.values().next(), Some(&1));
+    assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
+}
+
+#[test]
+fn owner_slot_denials_preserve_each_holder() {
+    use crate::{
+        hospital_rocket_runtime::tests as hospital, infantry_rocket_runtime::tests as infantry,
+    };
+    for (holder, reason) in [
+        ("flight", "mine_projectile_flight_active"),
+        ("replica", "mine_projectile_replica_held"),
+        ("hospital_rocket", "mine_hospital_rocket_active"),
+        ("infantry_rocket", "mine_infantry_rocket_active"),
+        ("cleanup", "mine_projectile_cleanup_pending"),
+    ] {
+        let mut e = world(None);
+        match holder {
+            "flight" | "replica" => {
+                e.active
+                    .as_mut()
+                    .unwrap()
+                    .spawned_loadout
+                    .as_mut()
+                    .unwrap()
+                    .inventories[0]
+                    .slots[4] = Some(4);
+                fire(&mut e, 4, 100., 1000);
+                let a = e.active.as_mut().unwrap();
+                assert!(a.projectiles.get(0).is_some());
+                assert!(a.projectile_replicas.holds(0));
+                if holder == "replica" {
+                    a.projectiles = Default::default();
+                }
+            }
+            "hospital_rocket" => {
+                let mut h = hospital::tick_fixture();
+                let bytes = hospital::launch_wire(&h, 0, 1);
+                dispatch(&mut h, &bytes, 1000).unwrap();
+                e.active.as_mut().unwrap().hospital_rocket_flights =
+                    h.active.unwrap().hospital_rocket_flights;
+            }
+            "infantry_rocket" => {
+                let mut i = infantry::fixture();
+                infantry::launch(&mut i, 0, 511, 1000);
+                e.active.as_mut().unwrap().infantry_rocket_state =
+                    i.active.unwrap().infantry_rocket_state;
+            }
+            _ => fire(&mut e, 5, 150., 1000),
+        }
+        let before = e.active.as_ref().unwrap().pending_shared.clone();
+        attempt(&mut e, 1, 1, 0, 5, 2000);
+        let rows = placement_rows(&e);
+        let row = rows.last().unwrap();
+        assert_eq!(row["denial"], reason, "{row}");
+        assert_eq!(row["request"]["holder"], holder);
+        assert!(state(&e).spent.is_empty());
+        // The server-owned form shares only the numeric index with this object.
+        attempt(&mut e, 1, 261, 0, 5, 2100);
+        assert_eq!(state(&e).live.len(), 1);
+        assert_eq!(e.active.as_ref().unwrap().pending_shared, before);
+        assert_eq!(
+            placement_rows(&e).last().unwrap()["request"]["holder"],
+            holder
+        );
+    }
+}
+
+#[test]
+fn server_index_does_not_authorize_frags_or_launchers() {
+    let mut frag = world(None);
+    frag.active
+        .as_mut()
+        .unwrap()
+        .spawned_loadout
+        .as_mut()
+        .unwrap()
+        .inventories[0]
+        .slots[4] = Some(4);
+    let mut launcher = crate::infantry_rocket_runtime::tests::fixture();
+    launcher.v212 = frag.v212;
+    launcher.enable_deployables(Catalog::default());
+    for (e, gear) in [
+        (&mut frag, 4),
+        (&mut launcher, crate::infantry_rockets::GEAR_SLOT),
+    ] {
+        let player = e.active.as_ref().unwrap().reservation.player;
+        attempt(e, player, 261, 0, gear, 1000);
+        assert!(
+            logs(e).contains("unowned_projectile_shooter"),
+            "{}",
+            logs(e)
+        );
+        assert!(placement_rows(e).is_empty());
+        let a = e.active.as_ref().unwrap();
+        assert!(!a.infantry_rocket_state.occupies(0));
+        assert!(a.projectiles.get(0).is_none());
+        assert!(!e.projectile_cleanup_pending(a, 0));
+    }
+}
+
+#[test]
+fn server_index_requires_untargeted_1793_mine() {
+    let mut e = world(None);
+    let mut bytes = indexed_wire(1, 261, 0, 5, 100., e.wire_profile);
+    bytes[1] = 0x10;
+    bytes[45] = 0; // Inside the 32-bit target after the 10-bit power.
+    dispatch(&mut e, &bytes, 1000).unwrap();
+    assert_eq!(placement_rows(&e)[0]["denial"], "mine_unexpected_target");
+    assert!(state(&e).spent.is_empty());
+    for enabled in [true, false] {
+        let mut e = world(None);
+        if enabled {
+            e.v212 = None;
+        } else {
+            e.deployables = None;
+        }
+        attempt(&mut e, 1, 261, 0, 5, 1000);
+        assert!(placement_rows(&e).is_empty());
+        assert!(logs(&e).contains("unowned_projectile_shooter"));
+    }
+}
+
+#[test]
+fn stationary_placement_reports_each_live_player_gate() {
+    for reason in [
+        "mine_match_not_started",
+        "mine_round_inactive",
+        "mine_player_not_entered",
+        "mine_player_not_ready",
+        "mine_player_not_alive",
+        "mine_player_mounted",
+    ] {
+        let mut e = world(None);
+        let a = e.active.as_mut().unwrap();
+        match reason {
+            "mine_match_not_started" => e.match_started = false,
+            "mine_round_inactive" => {
+                e.round.outcome = Some(crate::match_flow::Outcome {
+                    winner: 0,
+                    major: false,
+                    deadline: ms(500),
+                    finalized: true,
+                })
+            }
+            "mine_player_not_entered" => a.entered_game = false,
+            "mine_player_not_ready" => a.ready_for_updates = false,
+            "mine_player_not_alive" => a.life = CharacterLife::AwaitingRespawn { generation: 4 },
+            "mine_player_mounted" => a.mounted_seat = Some(0),
+            _ => unreachable!(),
+        }
+        attempt(&mut e, 1, 261, 0, 4, 1000);
+        assert_eq!(placement_rows(&e)[0]["denial"], reason);
+        assert!(state(&e).spent.is_empty());
+        assert!(e.active.as_ref().unwrap().pending_shared.is_empty());
     }
 }

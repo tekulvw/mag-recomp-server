@@ -11,6 +11,18 @@ pub const PROJECTILE_AGE_GRACE_MS: u64 = 2000;
 pub const PROJECTILE_TYPE_MASK: u32 = (1 << 16) | (1 << 17) | (1 << 18);
 pub(crate) const MAX_PROJECTILE_SLOTS: usize = 4;
 
+/// First reason a predicted projectile index cannot be handed back.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SlotHolder {
+    None,
+    Flight,
+    Replica,
+    HospitalRocket,
+    InfantryRocket,
+    Cleanup,
+}
+
 /// Both profiles register contiguous projectile families starting at 16.
 /// The wire catalog pairs prototype with 19 mask bits and retail with 20.
 pub(crate) fn projectile_slot_count(profile: WireProfile) -> u8 {

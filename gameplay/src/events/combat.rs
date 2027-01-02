@@ -886,15 +886,32 @@ impl<W: Write> Engine<W> {
         let slot = u8::try_from(request.projectile_index)
             .ok()
             .filter(|slot| *slot < projectile::projectile_slot_count(self.wire_profile))?;
-        let held = active
+        (self.projectile_slot_holder(active, slot) == projectile::SlotHolder::None).then_some(slot)
+    }
+
+    pub(crate) fn projectile_slot_holder(
+        &self,
+        active: &Active,
+        slot: u8,
+    ) -> projectile::SlotHolder {
+        use projectile::SlotHolder;
+        if active
             .projectiles
             .get(slot)
             .is_some_and(|flight| !flight.completed)
-            || active.projectile_replicas.holds(slot)
-            || active.hospital_rocket_flights.occupies(slot)
-            || active.infantry_rocket_state.occupies(slot)
-            || self.projectile_cleanup_pending(active, slot);
-        (!held).then_some(slot)
+        {
+            SlotHolder::Flight
+        } else if active.projectile_replicas.holds(slot) {
+            SlotHolder::Replica
+        } else if active.hospital_rocket_flights.occupies(slot) {
+            SlotHolder::HospitalRocket
+        } else if active.infantry_rocket_state.occupies(slot) {
+            SlotHolder::InfantryRocket
+        } else if self.projectile_cleanup_pending(active, slot) {
+            SlotHolder::Cleanup
+        } else {
+            SlotHolder::None
+        }
     }
 }
 

@@ -277,6 +277,8 @@ pub(crate) struct State {
     // Allocation, life and item. A spent charge stays spent after detonation.
     spent: BTreeMap<(u64, u32, u16), u8>,
     last: BTreeMap<u64, Duration>,
+    // One timestamp per authenticated player index, independent of request fields.
+    last_placement_denial: BTreeMap<u16, Duration>,
     // Last sampled position, keyed by family, index and incarnation.
     previous: BTreeMap<(u32, u32), Point>,
     sampled: Option<Duration>,

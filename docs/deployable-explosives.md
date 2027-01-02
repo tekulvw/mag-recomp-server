@@ -56,11 +56,10 @@ The following SHA-256 digests identify the local sources.
 
 ## Wire interpretation
 
-* Placement most likely uses FireGrenade 0x0222 (constructor 0x3d6044,
-  codec 0x3dbc38 / 0x3da314). There is no separate named placement message
-  among the network classes. Use the existing 57-byte pose, velocity, slot,
-  power, target, shooter and client/projectile indices. Stationary placement
-  uses the reported pose near the tracked owner, never a client-supplied victim.
+* FireGrenade 0x0222 carries placement as well as throws and launches
+  (constructor 0x3d6044, codec 0x3dbc38 / 0x3da314). The 57-byte message
+  includes pose, velocity, gear, power, target, shooter and two indices.
+  Stationary placement uses the reported pose near the tracked owner.
 * NetObjectMine is type 4 (vtable 0x15504a8, construction 0x3c8598,
   registration 0x3c78f8). After active and owner come u16, u8, token,
   vector, quaternion and u32. Infer rate, state, ammo, position, rotation
@@ -86,6 +85,52 @@ evidence the server keeps state 0 through arming, publishes 2 on explosion,
 then clears active. The state-2 transition at 0x679c88 loads 2.0 seconds
 from 0x16077f4 into the timer counted down at 0x67b398. The visual effect
 still needs a client check.
+
+## Stationary placement and prediction
+
+The 2.12 ELF registers propulsion at ammo offset 268 (0x4060c4) and
+trigger type at 420 (0x4057fc). Enum registration at 0x413010–0x41318c
+and 0x413410–0x4134b0 binds the names at 0x15fcb10 and 0x15fcb40.
+Thrown propulsion is zero, rocket variants are nonzero, and triggers
+none, character and vehicle are 0, 1 and 2 respectively. The client builder at
+0x642bb8 and the simulation allocator at 0x67be00 use the same test.
+
+* Zero propulsion with a nonzero trigger selects stationary placement.
+  At 0x642d88–0x642da8 the builder sets the client index to 261 (0x105)
+  and jumps to message construction. It skips the local projectile
+  check at 0x642e04 and creation at 0x643060. The simulation takes the
+  type-4 allocation path at 0x67c0e8–0x67c148. There is no predicted
+  flight from this branch to publish in an earlier owner update.
+  Independently, the worker's `ProjectileFlights::accept_owner` and
+  `ProjectileReplicas::accept_owner` require existing entries. An early
+  owner report alone cannot create either holder.
+* A frag without a trigger or a powered launcher uses the local client
+  index from 0x642dd4 and the prediction path before sending. The
+  simulation uses a projectile family at 0x67c558.
+* Both paths copy two bits from the kit at 0x642d40 into the projectile
+  index, even for stationary placement. See 0x6430cc and 0x6430d8 for
+  the two index stores. Both get the shooter object from the same kit
+  method (0x643114, CharacterKit slot 23 at 0x51b790). The target defaults
+  to 0xffffffff (0x6430f0) with a conditional target lookup at 0x6432ac.
+  The send follows at 0x64313c. These are static observations. No packet
+  ordering or individual refused request was reconstructed from a capture.
+
+For an equipped personnel or vehicle mine in gear 4 or 5, accept 261
+only with the untargeted form, an in-range index and the authenticated
+player's character object (0x03800000 plus player index). Attribute the
+placement to that reservation. A coincident projectile belongs to a
+different action and stays untouched. The existing player-index form
+still requires a free prediction slot. The remote experiment receives
+no exception.
+
+Only a committed placement spends server stock. The worker has no
+verified way to refund a single local reserve charge. The 2.12 inventory
+item correction descriptor (0x1550848, method 0xd0e7a8) copies equipped
+item fields. That does not establish a local reserve update. The
+[2.12 scavenge notes](retail-v212-integration.md) also warn that sending
+the held weapon back can empty reserve ammunition. Static
+resupply restores server stock and projectile removal only retires an
+object. Check the HUD separately after refusal, resupply and respawn.
 
 ## Ownership, interaction and supply evidence
 
@@ -159,8 +204,8 @@ point for overlap, falloff, cover and damage location, even if processing
 is deferred. Use current orientation and current cover. Other vehicles
 take the ordinary blast at their current positions. A reported release
 within 2.5 m may be above standing shoulder height. Require the supported position to be within reach
-and within 1.5 m vertically. Return the authenticated free projectile slot
-on either acceptance or denial. A visible interaction within 2.5 m is
+and within 1.5 m vertically. For the player-index form return the authenticated
+free projectile slot on acceptance or denial. A visible interaction within 2.5 m is
 immediate. Each qualifying impact contributes damage even within the same
 tick. The hit message has no proven shot nonce. A shot can detonate a
 charge during arming. At 256 occupied slots, reuse the per-item retirement
@@ -189,6 +234,10 @@ in Acquisition, Domination or Interdiction.
 
 Look for `deployable` records with action, request and denial, then
 `deployable_trigger` for proximity and `deployable_blast` for credited effects.
+Placement records include target, shooter ID, client and projectile indices,
+the first slot holder and whether an owner removal was prepared. A successful
+placement has a result index and null denial. Refusals log at most once per
+second per player index. The limit leaves admission and cleanup unchanged.
 `deployable_retire` tracks expired blasts, stale owners and rounds.
 A successful replacement records `deployable.result.replaced`. A teammate's
 shot reports `mine_friendly_hit` without adding damage.

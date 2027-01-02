@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
-    event_decode::DecodedEvent, protocol::GameMessage, retail_combat::RetailBulletProfile,
+    event_decode::DecodedEvent, projectile::SlotHolder, protocol::GameMessage,
+    retail_combat::RetailBulletProfile,
 };
 
 enum Change {
@@ -13,6 +14,43 @@ enum Change {
 fn equipped(actor: &Active, gear: u8) -> Option<u16> {
     let kit = actor.equipped_loadout()?;
     *kit.current_inventory()?.slots.get(usize::from(gear))?
+}
+
+// Only owner-predicted requests have a slot to return. The 1793 stationary
+// path writes a server client index but still identifies the firing character.
+fn placement_prediction(
+    a: &Active,
+    req: &protocol::FireGrenade,
+    kind: Kind,
+    slot: Option<u8>,
+    holder: SlotHolder,
+) -> Result<Option<u8>> {
+    let player = a.reservation.player;
+    if req.shooter_id != (0x0380_0000 | u32::from(player)) {
+        return Err("mine_shooter_id_mismatch");
+    }
+    let slot = slot.ok_or("mine_projectile_index_out_of_range")?;
+    if req.shooter_client_index == 0x105
+        && matches!(kind, Kind::Personnel | Kind::Vehicle)
+        && crate::GRENADE_GEARS.contains(&req.ammo_index)
+    {
+        if req.target_id != u32::MAX {
+            return Err("mine_unexpected_target");
+        }
+        // This index can coincide with an unrelated projectile. Leave it alone.
+        return Ok(None);
+    }
+    if req.shooter_client_index != player {
+        return Err("mine_shooter_client_index_mismatch");
+    }
+    match holder {
+        SlotHolder::None => Ok(Some(slot)),
+        SlotHolder::Flight => Err("mine_projectile_flight_active"),
+        SlotHolder::Replica => Err("mine_projectile_replica_held"),
+        SlotHolder::HospitalRocket => Err("mine_hospital_rocket_active"),
+        SlotHolder::InfantryRocket => Err("mine_infantry_rocket_active"),
+        SlotHolder::Cleanup => Err("mine_projectile_cleanup_pending"),
+    }
 }
 
 impl<W: Write> Engine<W> {
@@ -39,10 +77,15 @@ impl<W: Write> Engine<W> {
                 else {
                     return Ok(false);
                 };
-                // A placement never creates a flying projectile, even on success.
-                // Return only the sender's free, authenticated prediction slot.
-                cleanup = self
-                    .free_owner_projectile_slot(a, req)
+                let slot = u8::try_from(req.projectile_index)
+                    .ok()
+                    .filter(|s| *s < crate::projectile::projectile_slot_count(self.wire_profile));
+                let holder = slot.map_or(SlotHolder::None, |s| self.projectile_slot_holder(a, s));
+                let prediction = placement_prediction(a, req, rule.kind, slot, holder);
+                cleanup = prediction
+                    .ok()
+                    .flatten()
+                    .filter(|_| a.initial_objects.is_some())
                     .map(|slot| {
                         crate::projectile_replication::ProjectileRemoval {
                             slot,
@@ -57,12 +100,11 @@ impl<W: Write> Engine<W> {
                     .transpose()?;
                 (
                     "place",
-                    json!({"gear":gear,"item":item,"slot":req.projectile_index,"position":req.position,"target":req.target_id}),
-                    if cleanup.is_some() {
-                        self.plan_placement(a, state, req, (item, *rule), now)
-                    } else {
-                        Err("mine_invalid_or_busy_projectile_slot")
-                    },
+                    json!({"gear":gear,"item":item,"slot":req.projectile_index,"position":req.position,
+                        "target":req.target_id,"shooter_id":req.shooter_id,
+                        "shooter_client_index":req.shooter_client_index,"projectile_index":req.projectile_index,
+                        "holder":holder,"owner_removal":cleanup.is_some()}),
+                    prediction.and_then(|_| self.plan_placement(a, state, req, (item, *rule), now)),
                 )
             }
             Ok(GameMessage::Hit(hit)) if hit.defender >> 24 == 4 => (
@@ -109,33 +151,63 @@ impl<W: Write> Engine<W> {
             },
         };
         let allocation = a.allocation_sequence;
-        let change = if !self.match_started
-            || !self.round_combat_allowed(now)
-            || !a.entered_game
-            || !a.ready_for_updates
-            || !a.life.is_alive()
-            || a.is_mounted()
-            || a.initial_objects.is_none()
-        {
-            Err("mine_requires_live_on_foot_player")
+        let player = a.reservation.player;
+        let eligibility = if a.initial_objects.is_none() {
+            Err("mine_missing_initial_objects")
+        } else if !self.match_started {
+            Err("mine_match_not_started")
+        } else if !self.round_combat_allowed(now) {
+            Err("mine_round_inactive")
+        } else if !a.entered_game {
+            Err("mine_player_not_entered")
+        } else if !a.ready_for_updates {
+            Err("mine_player_not_ready")
+        } else if !a.life.is_alive() {
+            Err("mine_player_not_alive")
+        } else if a.is_mounted() {
+            Err("mine_player_mounted")
         } else {
-            change
+            Ok(())
+        };
+        let change = if action == "place" {
+            eligibility.and(change)
+        } else {
+            eligibility
+                .map_err(|_| "mine_requires_live_on_foot_player")
+                .and(change)
         };
         let outcome = match &change {
             Ok(Change::Place(m, retired)) => {
-                json!({"index":m.index(),"source":m.source,"replaced":retired})
+                json!({"index":m.index(),"replaced":retired})
             }
             Ok(Change::Remove(index)) => json!({"disarmed":index}),
             Ok(Change::Hit(_, hp)) => json!({"damage":hp}),
             _ => Value::Null,
         };
-        self.record(
-            json!({
-                "op":"deployable", "action":action, "player":a.reservation.player,
-                "request":detail, "result":outcome, "denial":change.as_ref().err()
-            }),
-            wall,
-        )?;
+        let denied_placement = action == "place" && change.is_err();
+        // Bound refusals even if the sender varies the payload. Never throttle
+        // successful placements or skip cleanup for an authenticated owner.
+        if !denied_placement
+            || state
+                .last_placement_denial
+                .get(&player)
+                .is_none_or(|last| now.saturating_sub(*last) >= Duration::from_secs(1))
+        {
+            self.record(
+                json!({
+                    "op":"deployable", "action":action, "player":player,
+                    "request":detail, "result":outcome, "denial":change.as_ref().err()
+                }),
+                wall,
+            )?;
+            if denied_placement {
+                self.deployables
+                    .as_mut()
+                    .unwrap()
+                    .last_placement_denial
+                    .insert(player, now);
+            }
+        }
         if let Some(packet) = cleanup {
             self.active.as_mut().unwrap().queue_shared(packet);
         }
