@@ -1047,12 +1047,44 @@ impl ItemCatalog {
         self.qualified_retail_firearm_weapon(weapon_id)?["category"].as_str()
     }
 
+    /// Check optional ranges once at startup. A bad entry affects only that gun.
+    pub fn validate_v212_headshot_ranges(&self) -> io::Result<()> {
+        let combat = self.retail_combat().map_err(invalid)?;
+        if combat
+            .body_metadata(3)
+            .is_none_or(|body| body.armor_area == 0)
+        {
+            eprintln!("warning: disabling head hit conversion without a non-head location 3");
+        }
+        for (&id, bullet) in combat.bullets() {
+            let parameters = &self.raw["definitions"]["weapons"][&bullet.name]["parameters"];
+            if parameters.get("headshot_range").is_some() && self.headshot_range(id).is_none() {
+                eprintln!("warning: ignoring invalid or unmatched headshot_range for item {id}");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn headshot_range(&self, id: u16) -> Option<f32> {
+        // Hit admission already checked the seat or gear. Include mounted rows
+        // here without making them eligible for on-foot equipment.
+        let bullet = self.retail_combat().ok()?.bullets().get(&id)?;
+        let weapon = self.matched_bullet_weapon(id, bullet)?;
+        number(weapon, "headshot_range").ok()
+    }
+
     fn qualified_retail_firearm_weapon(&self, weapon_id: u16) -> Option<&Value> {
-        let source_sha256 = self.retail_item_source_sha256.as_deref()?;
-        let combat = self.retail_combat().ok()?;
-        let bullet = combat.bullet_metadata(weapon_id)?;
+        let bullet = self.retail_combat().ok()?.bullet_metadata(weapon_id)?;
+        self.matched_bullet_weapon(weapon_id, bullet)
+    }
+
+    fn matched_bullet_weapon(
+        &self,
+        weapon_id: u16,
+        bullet: &crate::retail_combat::RetailBulletMetadata,
+    ) -> Option<&Value> {
         let weapon = self.weapon_parameters(weapon_id).ok()?;
-        if combat.provenance()["catalog_sha256"].as_str() != Some(source_sha256)
+        if !self.retail_combat_describes_items()
             || self.retail_authored_ref(weapon_id) != Some(bullet.authored_ref.as_str())
             || weapon["id"].as_str() != Some(bullet.name.as_str())
             || weapon["ammo_name"].as_str() != Some(bullet.ammo.name.as_str())

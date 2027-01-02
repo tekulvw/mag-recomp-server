@@ -1040,8 +1040,14 @@ impl<W: Write> Engine<W> {
             tick.world,
         );
         let armor = target.armor.ok_or("bot_gunner_target_without_armor")?;
+        let location = self.character_hit_location(
+            profile.item_id(),
+            distance as f32,
+            HIT_LOCATION,
+            post.team == target.team,
+        );
         let (calculation, amount, resolved) = damage::resolve_character_hit(
-            profile.raw_character_damage(distance as f32, 1., HIT_LOCATION)?,
+            profile.raw_character_damage(distance as f32, 1., location)?,
             armor.with_incoming_base(incoming)?,
             damage::DamageKind::Bullet,
             shooter_id,
@@ -1080,7 +1086,7 @@ impl<W: Write> Engine<W> {
                 shooter,
                 weapon: death_notifications::Weapon::MountedPrimary(profile),
                 target,
-                location: HIT_LOCATION,
+                location,
                 amount,
                 resolved,
             };

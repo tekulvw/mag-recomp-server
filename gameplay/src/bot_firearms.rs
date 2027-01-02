@@ -977,12 +977,15 @@ impl<W: Write> Engine<W> {
                                         state.shot_number,
                                         policy.accuracy_at(length(from, to), metadata.max_range),
                                     );
+                                let distance = length(from, to) as f32;
+                                let location = self.character_hit_location(
+                                    profile.item_id(),
+                                    distance,
+                                    HIT_LOCATION,
+                                    me.team == target.team,
+                                );
                                 let resolved = damage::resolve_character_hit(
-                                    profile.raw_character_damage(
-                                        length(from, to) as f32,
-                                        1.,
-                                        HIT_LOCATION,
-                                    )?,
+                                    profile.raw_character_damage(distance, 1., location)?,
                                     target.armor.unwrap().with_incoming_base(
                                         self.character_incoming_base(
                                             0x0380_0000 | u32::from(id),
@@ -995,7 +998,7 @@ impl<W: Write> Engine<W> {
                                     0,
                                     target.health,
                                 )?;
-                                shot = Some((target, hit, resolved, shot_end));
+                                shot = Some((target, hit, location, resolved, shot_end));
                             }
                         }
                         Err(reason) => {
@@ -1015,7 +1018,7 @@ impl<W: Write> Engine<W> {
                 || shot.is_some()
                 || ((state.target.is_some() || attending.is_some())
                     && yaw != self.bot_registry.bots[&id].yaw);
-            let fired_path = shot.as_ref().map(|(_, _, _, end)| *end);
+            let fired_path = shot.as_ref().map(|(_, _, _, _, end)| *end);
             let mut receipts = Vec::new();
             if let Some(reason) = blocked
                 && state
@@ -1031,7 +1034,8 @@ impl<W: Write> Engine<W> {
 
             // Record before committing ammunition, health, or outgoing packets.
             let mut planned = None;
-            if let Some((target, hit, (calculation, amount, resolved), aimed_end)) = shot {
+            if let Some((target, hit, location, (calculation, amount, resolved), aimed_end)) = shot
+            {
                 let mut receipt = json!({"op":"bot_firearm_shot","timestamp_ms":now.as_millis() as u64,"object_index":id,"generation":me.life.generation,
                     "target":target.life.id,"target_generation":target.life.generation,"weapon_item":profile.item_id(),"magazine":state.magazine,"reserve":state.reserve,
                     "origin":from,"destination":target.torso(),"aim_endpoint":aimed_end,"yaw_radians":state.yaw,"pitch_radians":state.pitch,"hit":hit,"amount_hp":if hit {amount} else {0.},"damage_calculation":calculation,
@@ -1044,7 +1048,7 @@ impl<W: Write> Engine<W> {
                         shooter: me.clone(),
                         weapon: death_notifications::Weapon::Firearm(profile.item_id()),
                         target,
-                        location: HIT_LOCATION,
+                        location,
                         amount,
                         resolved,
                     };

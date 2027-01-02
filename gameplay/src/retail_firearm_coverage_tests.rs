@@ -56,8 +56,18 @@ struct Built {
 }
 
 fn build(firearms: &[(u16, Firearm)], attachments: &[Attachment], matching_source: bool) -> Built {
+    build_with_range(firearms, attachments, matching_source, None)
+}
+
+fn build_with_range(
+    firearms: &[(u16, Firearm)],
+    attachments: &[Attachment],
+    matching_source: bool,
+    range: Option<Value>,
+) -> Built {
     use sha2::{Digest, Sha256};
-    let (mut raw, mut metadata) = combat_fixture_documents(false, 0.0, 0.0, None, false, false);
+    let (mut raw, mut metadata) =
+        combat_fixture_documents(false, 0.0, 0.0, None, range.is_some(), false);
     for attachment in attachments {
         let name = format!("invented_attachment_{}", attachment.ordinal);
         let reference = format!("FactionItemList0:{}", attachment.ordinal);
@@ -111,6 +121,20 @@ fn build(firearms: &[(u16, Firearm)], attachments: &[Attachment], matching_sourc
         if let Some(token) = firearm.ammo_token {
             raw["definitions"]["hitscan_ammo"][&ammo]["native_token_u32"] = json!(token);
         }
+    }
+    if let Some(range) = range {
+        for weapon in raw["definitions"]["weapons"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            weapon["parameters"]["headshot_range"] = range.clone();
+        }
+        let host = &mut raw["definitions"]["weapons"]["synthetic_rifle"]["parameters"];
+        host["id"] = json!("synthetic_rifle");
+        host["ammo_name"] = json!("synthetic_bullet");
+        metadata["body"][7]["armor_area"] = json!(0);
+        metadata["body"][7]["multiplier"] = json!(2.);
     }
     let bytes = serde_json::to_vec(&raw).unwrap();
     metadata["provenance"]["catalog_sha256"] = json!(if matching_source {
@@ -433,4 +457,148 @@ fn item_catalog_firearms_keep_the_ordinary_ammo_pool() {
     shoot(&mut engine, 0, 1.0, 130);
     assert_eq!(health(&engine), Some(400));
     assert_eq!(denial(&engine).unwrap().0, "unsupported_bullet_magazine");
+}
+
+#[test]
+fn headshot_range_controls_damage_and_lethal_notice_only_in_1793() {
+    for (v212, distance, expected) in [(true, 8., 7), (true, 8.01, 3), (false, 9., 7)] {
+        let rifle = Firearm::new("kWepCategoryAssaultRifle", 20.);
+        let built = build_with_range(&[(WEAPON, rifle)], &[], true, Some(json!(8)));
+        let mut engine = engine_with(built, 0, WEAPON, &[]);
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        let mut wire = native_hit(0x0380_0000, 77);
+        wire[4] = 7;
+        wire[25..29].copy_from_slice(&(100_f32 + distance).to_be_bytes());
+        dispatch(&mut engine, &wire, 1000).unwrap();
+        assert_eq!(health(&engine), Some(if expected == 7 { 240 } else { 320 }));
+        engine
+            .peers
+            .get_mut("synthetic-reservation-0000")
+            .unwrap()
+            .life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 40,
+        };
+        dispatch(&mut engine, &wire, 1200).unwrap();
+        let log = audits(&engine);
+        let event = log.iter().rev().find(|e| e["op"] == "event").unwrap();
+        if v212 {
+            assert_eq!(event["decoded"]["reported_hit_location"], 7);
+        }
+        assert_eq!(event["decoded"]["hit_location"], expected);
+        assert_eq!(event["death_notifications"][0]["hit_location"], expected);
+        assert_eq!(
+            event["death_notifications"][0]["head_region"],
+            expected == 7
+        );
+        assert_eq!(
+            victim(&engine).last_damage.last_location_and_type & 15,
+            expected
+        );
+    }
+}
+
+#[test]
+fn headshot_range_is_optional_and_checked_for_projected_guns() {
+    for range in [
+        None,
+        Some(json!(-1)),
+        Some(json!("far")),
+        Some(json!(1e80)),
+        Some(json!(4)),
+    ] {
+        let expected = (range == Some(json!(4))).then_some(4.);
+        let built = build_with_range(&[], &[], true, range);
+        let engine = engine_with(built, 0, 2, &[]);
+        engine.item_catalog.validate_v212_headshot_ranges().unwrap();
+        assert_eq!(engine.item_catalog.headshot_range(2), expected);
+    }
+}
+
+#[test]
+fn headshot_range_ignores_unmatched_catalogs_and_ammunition() {
+    for matching_source in [true, false] {
+        let mut built = build_with_range(&[], &[], matching_source, Some(json!(8)));
+        if matching_source {
+            built.metadata["bullets"]["2"]["ammo"]["name"] = json!("other_round");
+        }
+        let engine = engine_with(built, 0, 2, &[]);
+        engine.item_catalog.validate_v212_headshot_ranges().unwrap();
+        assert_eq!(engine.item_catalog.headshot_range(2), None);
+    }
+}
+
+#[test]
+fn mounted_headshot_range_does_not_grant_character_weapon_access() {
+    for usage in [
+        "ground_apc_primary",
+        "ground_escort_primary",
+        "hospital_primary",
+    ] {
+        let mut built = build_with_range(&[], &[], true, Some(json!(8)));
+        built.metadata["bullets"]["2"]["usage"] = json!(usage);
+        let mut engine = engine_with(built, 0, 2, &[]);
+        engine.v212 = dev_placement::tests::v212();
+        engine.item_catalog.validate_v212_headshot_ranges().unwrap();
+        assert_eq!(engine.item_catalog.headshot_range(2), Some(8.));
+        assert_eq!(engine.character_hit_location(2, 8., 7, false), 7);
+        assert_eq!(engine.character_hit_location(2, 9., 7, false), 3);
+        assert!(engine.item_catalog.retail_firearm_gear_role(0, 2).is_err());
+    }
+}
+
+#[test]
+fn teammate_head_hits_use_chest_even_up_close_in_1793() {
+    for (v212, expected) in [(true, 3), (false, 7)] {
+        let built = build_with_range(&[], &[], true, Some(json!(8)));
+        let mut engine = engine_with(built, 0, 2, &[]);
+        engine.active.as_mut().unwrap().squad_catalog =
+            std::sync::Arc::clone(&victim(&engine).squad_catalog);
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        let mut wire = native_hit(0x0380_0000, 77);
+        wire[4] = 7;
+        dispatch(&mut engine, &wire, 1000).unwrap();
+        assert_eq!(denial(&engine), None);
+        let log = audits(&engine);
+        let event = log
+            .iter()
+            .find(|e| e["op"] == "event" && e["decoded"]["type"] == "bullet_hit")
+            .unwrap();
+        assert_eq!(event["decoded"]["hit_location"], expected);
+        if v212 {
+            assert_eq!(event["decoded"]["reported_hit_location"], 7);
+        }
+    }
+}
+
+#[test]
+fn bot_rifle_obeys_the_same_headshot_range_for_damage_and_notice() {
+    use crate::bot_seats::tests::{at, records, stand};
+    let (mut engine, bot, _) = bot_shots::tests::armed();
+    engine.v212 = dev_placement::tests::v212();
+    let mut built = build_with_range(&[], &[], true, Some(json!(2)));
+    // Map the fixed bot aim point to the head in this synthetic body.
+    built.metadata["body"][0]["armor_area"] = json!(0);
+    built.metadata["body"][0]["multiplier"] = json!(2.);
+    engine.item_catalog = finish_combat_fixture(built.items, &built.metadata);
+    stand(&mut engine, bot, [15., 0., 20.]);
+    engine.bot_registry.config.as_mut().unwrap().firearms = bot_firearms::Policy {
+        reaction_ms: 1,
+        turn_degrees_per_second: 720.,
+        aim_tolerance_degrees: 15.,
+        accuracy_per_mille: 1000,
+        far_accuracy_per_mille: 1000,
+        acquisition_fov_degrees: 360.,
+        ..Default::default()
+    };
+    engine.tick_bot_firearms(at(1000), 1).unwrap();
+    engine.tick_bot_firearms(at(1050), 1).unwrap();
+    assert_eq!(records(&engine, "bot_firearm_shot")[0]["amount_hp"], 40.);
+    let death = &records(&engine, "bot_firearm_death_planned")[0]["notification"];
+    assert_eq!(death["head_region"], false);
+    assert_eq!(death["hit_location"], 3);
 }
