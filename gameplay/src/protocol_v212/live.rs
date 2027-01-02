@@ -1901,6 +1901,18 @@ pub fn stat_to_v212(v1: u8) -> Option<u8> {
     })
 }
 
+/// The number the 2.12 client reads for a [`stat_to_v212`] key in a stat
+/// array. The keys follow the order of the client's table of stat names. Its
+/// registered numbers put the weapon kills (71–87) after the other counters
+/// (88–129). Everything that is stored or compared with a rule uses the key.
+fn stat_wire_number(key: u8) -> u8 {
+    match key {
+        71..=87 => key + 42,
+        88..=129 => key - 17,
+        _ => key,
+    }
+}
+
 /// v1.0 StatUpdate (`0204`: u16 index, u8 count, count × (u8 ID, var-u32))
 /// → 2.12 CharacterStats (`0215`): IDs renumbered, entries without a 2.12 ID
 /// dropped (returned as `true`), then the trailing bit (`final_sheet`).
@@ -1945,7 +1957,7 @@ fn stats_to_v212(bytes: &[u8], final_sheet: bool) -> Result<(Vec<u8>, bool), &'s
     }
     out.push(kept.len() as u8);
     for (id, value) in &kept {
-        out.push(*id);
+        out.push(stat_wire_number(*id));
         out.extend_from_slice(value);
     }
     out.push(u8::from(final_sheet) << 7);
