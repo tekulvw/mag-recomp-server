@@ -197,3 +197,45 @@ fn friendly_human_knife_collapse_notifies_once_without_enemy_kill_credit() {
             .any(|r| r.kind == progression::RewardKind::EnemyKilled)
     );
 }
+
+#[test]
+fn v212_hit_modifier_knife_scales_only_the_attackers_swipe() {
+    let trained = skill_catalog::synthetic_owned(json!([
+        {"Modifier":"kCharModKnifeDamage","ModifierValue":0.125},
+        {"Modifier":"kCharModKnifeDamage","ModifierValue":0.25}
+    ]));
+    for (v212, attacker, hp) in [(true, true, 180), (false, true, 240), (true, false, 240)] {
+        let mut engine = fixture();
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        let target = engine.peers.get_mut("synthetic-reservation-0000").unwrap();
+        target.life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 400,
+        };
+        if attacker {
+            engine.active.as_mut().unwrap().modifiers = trained;
+        } else {
+            target.modifiers = trained;
+        }
+        hit(&mut engine, 1000, 3).unwrap();
+        assert_eq!(victim(&engine).life.damage_health(), Some((4, hp)));
+    }
+}
+
+#[test]
+fn knife_bonus_precedes_the_reported_penetration_fraction() {
+    let mut engine = fixture();
+    engine.v212 = dev_placement::tests::v212();
+    engine.active.as_mut().unwrap().modifiers = skill_catalog::synthetic_owned(json!([
+        {"Modifier":"kCharModKnifeDamage","ModifierValue":0.25}
+    ]));
+    let mut wire = human_kill_reward_tests::native_hit(0x0380_0000, 1);
+    wire[2] = 2;
+    wire[37..39].copy_from_slice(&300u16.to_be_bytes());
+    dispatch(&mut engine, &wire, 1000).unwrap();
+    // 40 boosted to 50, then multiplied by 0.3f32. Reversing these
+    // operations rounds the result to exactly 15 and leaves an extra quarter.
+    assert_eq!(victim(&engine).life.damage_health(), Some((4, 59)));
+}

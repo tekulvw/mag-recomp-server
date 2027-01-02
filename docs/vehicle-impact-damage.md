@@ -80,16 +80,35 @@ velocity from the two latest accepted positions: the driver's vehicle reports
 for the vehicle and the owner reports for a human victim. It divides by at
 least `minimum_motion_interval_ms` and treats a position older than
 `motion_freshness_ms` as standing still. Bots have no sampled motion here and
-count as standing still. When only one of the two moves, the closing speed is
-that one's speed. When both move, it is the vehicle's speed less the
-character's speed along the vehicle's direction of travel, as a magnitude: a
-victim running into the vehicle takes more, one running away takes less.
+count as standing still.
+
+For ordinary 1793 impacts a parked vehicle has zero closing speed, even if
+someone runs into it. With a moving vehicle the server subtracts one quarter
+of the victim's velocity along the direction of travel from the vehicle speed
+and takes the magnitude. It ignores weighted victim speeds below 0.001 m/s.
+For example, a vehicle travelling at 10 m/s meets a runner going 4 m/s
+towards it at a closing speed of 11 m/s. The 2.12 calculation reads vehicle
+speed at 0x69ad34, returns zero for nonpositive speed at 0x69adc0–0x69ae9c
+and weights the victim at 0x69aef4–0x69af04 before projection at 0x69ae00.
+
+Protocol 1740 retains its existing calculation. It uses the full velocity
+component and takes the moving party's speed when the other is stationary.
 
 ```
 raw = damage_per_mps * (closing_speed - minimum_velocity_mps)   when closing_speed > minimum_velocity_mps
 ```
 
 Slower collisions do nothing (outcome `below_minimum_speed`).
+
+In a 1793 world the current human driver’s Cow Catcher skills affect ordinary
+impacts on the opposing side only. Before comparing speeds, scale the minimum
+by one plus the owned `kCharModVehicleMinDamageCausingVel` sum and the factor
+by one plus the owned `kCharModVehicleImpactDamage` sum. Both come from the
+matching `--skill-catalog`. A zero minimum still requires positive closing
+speed. The 2.12 impact path skips driver scaling for allies and takes a
+separate catastrophic branch (0x69b0dc–0x69b158, 0x69b2c8–0x69b384).
+Bot drivers have no owned ranks. An invalid entry or one that takes the
+minimum below zero is ignored with a startup warning. Other ranks still apply.
 
 A catastrophic collision deals a flat `catastrophic_damage_hp`. When the victim
 is on the vehicle's side and the match's friendly-fire multiplier is above

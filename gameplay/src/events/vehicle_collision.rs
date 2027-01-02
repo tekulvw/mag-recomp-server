@@ -90,13 +90,14 @@ pub(crate) fn on_foot_in_the_world(player: &Active) -> bool {
 }
 
 /// The vehicle's side of an impact, its driver already checked.
-pub(crate) struct Source {
+pub(crate) struct Source<'a> {
     pub kind: ReportKind,
     pub vehicle: u16,
     pub vehicle_team: u8,
     pub vehicle_velocity: Option<[f32; 3]>,
     /// The driver's object ID, the attacker of record.
     pub driver: u32,
+    pub driver_modifiers: Option<&'a skill_catalog::OwnedModifiers>,
     /// The driver's life if it is a bot, whose kills are counted with its
     /// victim's death.
     pub bot_driver: Option<bot_firearm_kd::Life>,
@@ -198,6 +199,7 @@ fn apply<W: Write>(
         vehicle_team,
         vehicle_velocity: rules.estimated_velocity(previous, latest, ctx.now.as_millis() as u64),
         driver: 0x0380_0000 | u32::from(active.reservation.player),
+        driver_modifiers: engine.v212.is_some().then_some(&active.modifiers),
         bot_driver: None,
         world,
         sequence: ctx.next_sequence,
@@ -299,7 +301,7 @@ fn apply<W: Write>(
 pub(crate) fn plan_impact<W: Write>(
     engine: &Engine<W>,
     leadership: &leadership_runtime::LeadershipPlan,
-    source: &Source,
+    source: &Source<'_>,
     victim: &Victim<'_>,
     audit: &mut Value,
 ) -> Result<Option<Impact>, &'static str> {
@@ -326,7 +328,11 @@ pub(crate) fn plan_impact<W: Write>(
         // Bot motion has no sampled history here; it counts as standing still.
         Victim::Bot(_) => None,
     };
-    let speed = closing_speed(source.vehicle_velocity, victim_velocity);
+    let speed = if engine.v212.is_some() && source.kind == ReportKind::CharacterCollision {
+        crate::vehicle_collision::v212_closing_speed(source.vehicle_velocity, victim_velocity)
+    } else {
+        closing_speed(source.vehicle_velocity, victim_velocity)
+    };
     let friendly_fire = (victim.team() == source.vehicle_team).then(|| {
         engine
             .character_damage_rules
@@ -336,7 +342,9 @@ pub(crate) fn plan_impact<W: Write>(
     audit["closing_speed_mps"] = json!(speed);
     audit["vehicle_velocity"] = json!(source.vehicle_velocity);
     audit["target_velocity"] = json!(victim_velocity);
-    let Some(raw) = rules.raw_damage(source.kind, speed, friendly_fire) else {
+    let Some(raw) =
+        rules.raw_damage_with_driver(source.kind, speed, friendly_fire, source.driver_modifiers)
+    else {
         audit["outcome"] = json!("below_minimum_speed");
         return Ok(None);
     };
@@ -421,7 +429,7 @@ pub(crate) fn plan_impact<W: Write>(
 fn resolve<W: Write>(
     engine: &Engine<W>,
     leadership: &leadership_runtime::LeadershipPlan,
-    source: &Source,
+    source: &Source<'_>,
     victim: &Victim<'_>,
     raw: f32,
 ) -> Result<Option<Adjusted>, &'static str> {

@@ -577,3 +577,33 @@ fn human_medkit_and_bot_self_healing_never_overlap() {
         );
     }
 }
+
+#[test]
+fn v212_hit_modifier_heal_recharge_gates_a_different_patient() {
+    for (v212, name, ms) in [
+        (true, "medkit", 750),
+        (true, "first_aid_pack", 750),
+        (false, "medkit", 1000),
+    ] {
+        let (mut engine, _) = medkit_bot_fixture();
+        engine.item_catalog = Arc::new(healing_items(name));
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        engine.active.as_mut().unwrap().modifiers = skill_catalog::synthetic_owned(json!([
+            {"Modifier":"kCharModHealRechargeRate","ModifierValue":-0.25}
+        ]));
+        dispatch(&mut engine, &medkit_request(&[0x0380_0002]), 100).unwrap();
+        assert_eq!(
+            engine.active.as_ref().unwrap().next_heal_allowed,
+            Duration::from_millis(100 + ms)
+        );
+        if name == "medkit" {
+            let other = medkit_request(&[0x0380_0003]);
+            dispatch(&mut engine, &other, 99 + ms).unwrap();
+            assert!(engine.peers["synthetic-reservation-0003"].healing.is_none());
+            dispatch(&mut engine, &other, 100 + ms).unwrap();
+            assert!(engine.peers["synthetic-reservation-0003"].healing.is_some());
+        }
+    }
+}

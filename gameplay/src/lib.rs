@@ -1915,7 +1915,12 @@ impl<W: Write> Engine<W> {
                         active.modifiers.value("kCharModKnifeReach"),
                         attacker_yaw,
                         defender_yaw,
-                    )?,
+                    )?
+                    .with_damage_modifier(if self.v212.is_some() {
+                        active.modifiers.value("kCharModKnifeDamage")
+                    } else {
+                        0.
+                    }),
                 ));
             }
             let equipped = if active.primary_equipped {

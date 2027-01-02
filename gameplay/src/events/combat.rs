@@ -1095,8 +1095,13 @@ pub(super) fn heal<W: Write>(
         }
         if accepted {
             plan.combat.new_healing_sequence = Some(sequence);
+            let recharge = if ctx.engine.v212.is_some() {
+                active.modifiers.value("kCharModHealRechargeRate")
+            } else {
+                0.
+            };
             plan.combat.new_heal_allowed = Some(
-                now.checked_add(item.cooldown_with_catalog(&ctx.engine.item_catalog)?)
+                now.checked_add(item.cooldown_with_recharge(&ctx.engine.item_catalog, recharge)?)
                     .ok_or("healing_clock_overflow")?,
             );
         } else if active.healing.is_some()

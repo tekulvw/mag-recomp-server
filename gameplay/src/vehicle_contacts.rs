@@ -489,6 +489,7 @@ impl<W: Write> Engine<W> {
                 vehicle_team: team,
                 vehicle_velocity,
                 driver: 0x0380_0000 | u32::from(driver.index),
+                driver_modifiers: None,
                 bot_driver: Some(driver),
                 world,
                 sequence: 2,

@@ -89,6 +89,13 @@ impl RetailMeleeProfile {
         })
     }
 
+    pub(crate) fn with_damage_modifier(mut self, modifier: f32) -> Self {
+        // Scale base damage before the reported fraction (2.12 Hit
+        // 0x68f610, 0x68f644). Reordering can change quarter-HP truncation.
+        self.amount = self.amount.mul_add(modifier, self.amount);
+        self
+    }
+
     pub fn item_id(self) -> u16 {
         self.item_id
     }

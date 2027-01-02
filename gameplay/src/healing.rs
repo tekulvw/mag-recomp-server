@@ -70,9 +70,26 @@ impl HealItem {
         .expect("supported healing item")
     }
     pub fn cooldown_with_catalog(self, catalog: &ItemCatalog) -> Result<Duration, &'static str> {
-        // Authored cooldown enforced as local admission policy.
-        Duration::try_from_secs_f32(catalog.healing(self.item_id())?.cooldown_seconds)
-            .map_err(|_| "invalid_healing_cooldown")
+        self.cooldown_with_recharge(catalog, 0.)
+    }
+
+    pub(crate) fn cooldown_with_recharge(
+        self,
+        catalog: &ItemCatalog,
+        recharge: f32,
+    ) -> Result<Duration, &'static str> {
+        let base = catalog.healing(self.item_id())?.cooldown_seconds;
+        let seconds = if recharge != 0.
+            && let Ok(combat) = catalog.retail_combat()
+            && combat
+                .healing_metadata(self.item_id())
+                .is_some_and(|item| matches!(item.name.as_str(), "medkit" | "first_aid_pack"))
+        {
+            base.mul_add(recharge, base)
+        } else {
+            base
+        };
+        Duration::try_from_secs_f32(seconds).map_err(|_| "invalid_healing_cooldown")
     }
 }
 
