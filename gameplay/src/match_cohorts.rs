@@ -27,6 +27,7 @@ impl ResultsCohort {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics,
                     repair_credit: actor.repair_credit,
+                    award_career: actor.award_career,
                 },
             );
         }

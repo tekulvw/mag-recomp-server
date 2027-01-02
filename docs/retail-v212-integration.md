@@ -1725,7 +1725,8 @@ character record's item bitset (bit = wire ID & 1023) and cash in the record's
 `MAG_RETAIL_DEPOT_CATALOG` alone grants every UnlockTable product item (see
 the unlocks section). `MAG_V212_EVERYTHING_OWNED=1` additionally grants every
 2.12 character every depot item of its faction, merged on read and never stored,
-and shows 10,000,000 cash in every record (tail u32[1], u32[2] zero). Vehicle and
+and shows 10,000,000 plus earned ribbon cash, capped at the unsigned 32-bit
+maximum (tail u32[1], u32[2] zero). Vehicle and
 turret weapons and other items outside the depot stay unowned. Unset or `0`
 turns it off; any other value, or the switch without the depot catalog, fails
 startup.

@@ -263,6 +263,8 @@ impl<W: Write> Engine<W> {
             v212_holds: None,
             v212_game_state: Default::default(),
             v212_sequences: Default::default(),
+            award_catalog: None,
+            settled_awards: Default::default(),
             v212_final_rows: Default::default(),
             v212_followers: Default::default(),
             v212_surplus: Default::default(),

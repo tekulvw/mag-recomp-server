@@ -545,6 +545,36 @@ fn world_stream_publishes_archived_reward_after_end_and_before_final_statistics(
 }
 
 #[test]
+fn protocol_1740_still_waits_for_rewards_even_with_the_catalog_loaded() {
+    let mut engine = fixture(3, 4);
+    assert!(engine.v212.is_none());
+    engine.award_catalog = Some(serde_json::from_value(json!([])).unwrap());
+    let actor = engine.active.as_mut().unwrap();
+    ready(actor);
+    let kill = RewardRecipient::from_active(actor)
+        .unwrap()
+        .bot_killed(20, 1);
+    engine.commit_rewards(vec![kill.clone()]);
+    let mut terminal = engine.round.clone();
+    terminal.scores = Some([0, 1_000].into());
+    terminal.outcome = Some(match_flow::Outcome {
+        winner: 1,
+        major: true,
+        deadline: Duration::from_secs(3),
+        finalized: false,
+    });
+    engine
+        .commit_round_update(terminal, vec![], vec![], Duration::from_secs(1), 1)
+        .unwrap();
+    engine.archive_terminal_cohort();
+    engine
+        .tick_results_cohorts(Duration::from_secs(20), 20, vec![])
+        .unwrap();
+    let actor = &engine.results_cohorts[&kill.match_id].actors[&kill.reservation_id];
+    assert!(actor.end_announced && !actor.results_announced && !actor.postgame_announced);
+}
+
+#[test]
 fn fixed_terminal_release_preserves_pending_desired_kit_during_successor_reserve() {
     let mut engine = fixture(3, 4);
     engine.world_tick_enabled = true;

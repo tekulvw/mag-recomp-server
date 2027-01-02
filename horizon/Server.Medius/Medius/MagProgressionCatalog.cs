@@ -53,6 +53,7 @@ namespace Server.Medius
         internal bool FragoBonusEnabled => _fragoBonusModifier.HasValue;
         internal bool FragoActionBonusEnabled => FragoBonusEnabled && _optionalActionAwards.ContainsKey("teammate_resuscitated");
         internal bool RepairRewardsEnabled => _experiencePerRepairUnit.HasValue;
+        internal bool SupportsAwards212 { get; private set; }
         internal bool AssistRewardsEnabled => _enemyKillAssist.HasValue;
         internal bool ExtendedObjectiveRewardsEnabled => _objectiveAwards.Count == ObjectiveAwardKeys.Count + ExtendedObjectiveAwardKeys.Count;
         private MagProgressionCatalog() { }
@@ -108,6 +109,9 @@ namespace Server.Medius
                 result.InitialSkillPoints = (byte)Math.Min(byte.MaxValue, additional + result._levels.Where(entry => entry.Key <= result.InitialLevel).Sum(entry => (int)entry.Value.Points));
                 var awards = table.GetProperty("Awards");
                 ValidateAwards(awards);
+                result.SupportsAwards212 = applicationId == 20231 &&
+                    awards.TryGetProperty("RibbonEarned", out var ribbon) && ribbon.ValueKind == JsonValueKind.Number && ribbon.GetDouble() == 5 &&
+                    awards.TryGetProperty("MedalEarned", out var medal) && medal.ValueKind == JsonValueKind.Number && medal.GetDouble() == 0;
                 result._enemyKilled = awards.GetProperty("EnemyKilled").GetInt32();
                 result._healOther = awards.GetProperty("ExperienceToHealOtherRatio").GetSingle();
                 if (result._enemyKilled < 0 || !float.IsFinite(result._healOther) || result._healOther < 0)
@@ -286,8 +290,8 @@ namespace Server.Medius
             experience = 0;
             if (!ValidKindUnits(kind, units) || matchExperience < 0 || !_victoryModifiers.TryGetValue(kind, out float modifier)) return false;
             // Retail AwardExperience converts the original base to f32, multiplies, then truncates.
-            // This ledger currently contains action/objective XP only: ribbon, directive, shadow-war
-            // and veteran inputs are unavailable and are not invented here.
+            // Apply the victory modifier to prior action/objective XP. The final
+            // receipt adds the separate ribbon line after this calculation.
             float total = (float)matchExperience * modifier;
             if (!float.IsFinite(total) || total < 0 || (double)total > int.MaxValue) return false;
             experience = checked((int)MathF.Truncate(total));

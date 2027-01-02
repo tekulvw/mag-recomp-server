@@ -232,6 +232,11 @@ impl<W: Write> Engine<W> {
             .and_then(|key| self.round_participants.get(&key))
             .cloned()
             .unwrap_or_default();
+        // A checkpoint can include this round's restored counters. Keep the
+        // first medal baseline separate from the reservation used for retries.
+        let award_career = participation
+            .award_career
+            .or_else(|| candidate.character.award_career.clone());
         let nominations = self.initial_nominations(&candidate.character);
         let leadership_level = self
             .leadership_record(&candidate.character)
@@ -269,6 +274,7 @@ impl<W: Write> Engine<W> {
             match_experience: participation.match_experience,
             reward_statistics: participation.statistics,
             repair_credit: participation.repair_credit,
+            award_career,
             next_heal_allowed: Duration::ZERO,
             projectiles: projectile::ProjectileFlights::default(),
             hospital_rocket_flights: Default::default(),

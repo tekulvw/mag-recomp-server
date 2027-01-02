@@ -35,6 +35,7 @@ fn pending_reward(engine: &mut Engine<Vec<u8>>, reservation: &str, world: u32) {
         kind: progression::RewardKind::EnemyKilled,
         units: 1,
         leadership: None,
+        awards: None,
         frago: None,
     };
     engine.commit_rewards(vec![reward]);

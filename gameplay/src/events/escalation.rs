@@ -835,6 +835,7 @@ impl<W: Write> Engine<W> {
                 .collect();
             // End-of-round credits reach the final statistics and rewards.
             results = game.results(humans);
+            let credits = self.award_credits(&objective_rewards);
             for actor in self
                 .peers
                 .values()
@@ -842,7 +843,14 @@ impl<W: Write> Engine<W> {
                 .filter(|a| a.entered_game && a.claimed.is_some())
             {
                 if let Some(recipient) = progression::RewardRecipient::from_active(actor) {
-                    rewards.push(self.match_result_reward(actor, &recipient, &end));
+                    // Credits for the winning step install after the round commits.
+                    rewards.push(self.match_result_reward(
+                        actor,
+                        &recipient,
+                        &end,
+                        &credits,
+                        step.stats.iter().chain(&results).copied(),
+                    ));
                 }
             }
             next.outcome = Some(end);

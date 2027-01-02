@@ -10,6 +10,9 @@ use std::collections::BTreeSet;
 /// bootstrap drains. 128 evicted such joiners within seconds on live matches.
 pub(super) const MAX_PENDING_NOTIFICATIONS: usize = 512;
 
+/// Maximum extra wait for a complete scoreboard on an awards-enabled 1793 worker.
+const AWARD_RESULTS_GRACE: Duration = Duration::from_secs(12);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MatchTerminal {
@@ -92,6 +95,8 @@ pub(crate) struct Round {
     scored: BTreeSet<u16>,
     last_bleed: Option<i16>,
     pub outcome: Option<Outcome>,
+    // Keep the original round's cutoff when another match is configured.
+    results_deadline: Option<Duration>,
 }
 #[derive(Clone, Copy)]
 pub(crate) enum ScorePublication {
@@ -291,6 +296,7 @@ impl<W: Write> Engine<W> {
         let mut rewards = Vec::new();
         if beginning {
             let end = next.outcome.as_ref().unwrap();
+            let mut credits = self.award_credits(&[]);
             for actor in self
                 .peers
                 .values()
@@ -300,8 +306,16 @@ impl<W: Write> Engine<W> {
                 let Some(recipient) = progression::RewardRecipient::from_active(actor) else {
                     continue;
                 };
-                rewards.extend(self.end_objective_rewards(actor)?);
-                rewards.push(self.match_result_reward(actor, &recipient, end));
+                let objectives = self.end_objective_rewards(actor)?;
+                credits.include(&objectives);
+                rewards.extend(objectives);
+                rewards.push(self.match_result_reward(
+                    actor,
+                    &recipient,
+                    end,
+                    &credits,
+                    std::iter::empty(),
+                ));
             }
         }
         let objective_effect = !effects.is_empty();
@@ -315,6 +329,8 @@ impl<W: Write> Engine<W> {
         actor: &Active,
         recipient: &progression::RewardRecipient,
         end: &Outcome,
+        preceding: &ribbons::ObjectiveCredits,
+        credits: impl Iterator<Item = escalation_match_flow::StatCredit>,
     ) -> progression::RewardEvent {
         let kind = match (actor.team() == end.winner, end.major) {
             (true, true) => progression::RewardKind::MatchMajorVictory,
@@ -331,12 +347,13 @@ impl<W: Write> Engine<W> {
             1,
         );
         reward.leadership = self.leadership_reward_context(actor);
+        reward.awards = self.match_awards(actor, end, preceding, credits);
         reward
     }
 
     pub(crate) fn commit_round_update(
         &mut self,
-        next: Round,
+        mut next: Round,
         rewards: Vec<progression::RewardEvent>,
         effects: Vec<Value>,
         now: Duration,
@@ -349,6 +366,9 @@ impl<W: Write> Engine<W> {
         let finishing = next.outcome.as_ref().is_some_and(|o| o.finalized)
             && !self.round.outcome.as_ref().is_some_and(|o| o.finalized);
         let notice = if let Some(outcome) = start {
+            if self.v212.is_some() && self.award_catalog.is_some() {
+                next.results_deadline = Some(outcome.deadline.saturating_add(AWARD_RESULTS_GRACE));
+            }
             let world = self
                 .active
                 .as_ref()
@@ -402,10 +422,11 @@ impl<W: Write> Engine<W> {
         now: Duration,
         publication: ScorePublication,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        let settled = !self
-            .pending_rewards
-            .values()
-            .any(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref());
+        let settled = self.round.outcome.is_none()
+            || !self
+                .pending_rewards
+                .values()
+                .any(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref());
         queue_round_publications(
             &self.round,
             self.wire_profile,
@@ -550,8 +571,14 @@ pub(crate) fn queue_round_publications(
         ScorePublication::NativeScoreRate { before_bleed } => Some(PerTeam::from(before_bleed)),
         ScorePublication::Sabotage { .. } | ScorePublication::Escalation { .. } => None,
     };
+    // All recipients share one scoreboard. Expiry releases only publication,
+    // leaving every unacknowledged reward in the normal retry queue.
+    let results_ready = rewards_settled
+        || round
+            .results_deadline
+            .is_some_and(|deadline| now >= deadline);
     let needs_stats = round.outcome.is_some()
-        && rewards_settled
+        && results_ready
         && actors
             .iter()
             .any(|a| a.ready_for_updates && !a.results_announced);
@@ -667,7 +694,7 @@ pub(crate) fn queue_round_publications(
                 ));
                 recipient.end_announced = true;
             }
-            if rewards_settled && !recipient.results_announced {
+            if results_ready && !recipient.results_announced {
                 if recipient.pending_notifications.len() + final_stats.len() + 1
                     > MAX_PENDING_NOTIFICATIONS
                 {

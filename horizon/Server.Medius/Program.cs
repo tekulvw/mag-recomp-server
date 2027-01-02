@@ -516,6 +516,7 @@ namespace Server.Medius
             DmePortBudget = MagDmePortBudget.FromEnvironment();
             StartVoiceSanctions();
             StartAdminApi();
+            MagAwardService212.Start(Settings, CreateCharacterStore, message => Logger.Info(message));
             StartMetrics();
 
             if (registryPath!=null && !localDme)

@@ -165,6 +165,8 @@ pub struct RewardEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leadership: Option<crate::leadership_progression::AwardContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awards: Option<crate::ribbons::Awards>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frago: Option<bool>,
 }
 #[derive(Clone, Debug)]
@@ -261,6 +263,7 @@ impl RewardRecipient {
             kind,
             units,
             leadership: None,
+            awards: None,
             frago: None,
         }
     }
@@ -312,6 +315,7 @@ pub(crate) struct RoundParticipation {
     pub match_experience: u32,
     pub statistics: std::collections::BTreeMap<u8, i32>,
     pub repair_credit: crate::repair_rewards::State,
+    pub award_career: Option<crate::ribbons::Career>,
 }
 pub(crate) fn participant_key(reservation: &crate::Reservation) -> Option<ParticipantKey> {
     let character = &reservation.character;
@@ -342,7 +346,12 @@ impl RoundParticipation {
         if let Some(stat) = pending.kind.statistic() {
             stats.push((stat, add_units(stat)));
         } else if pending.kind.is_match_result() && match_total > self.match_experience {
-            stats.push((4, (match_total - self.match_experience) as i32));
+            // The client displays ribbon XP separately from the victory bonus.
+            let award_xp = pending.awards.as_ref().map_or(0, |a| a.xp);
+            let victory = (match_total - self.match_experience).saturating_sub(award_xp);
+            if victory != 0 {
+                stats.push((4, victory as i32));
+            }
         }
         if pending.kind.is_structural_destruction() {
             stats.push((61, add_units(61)));
@@ -379,6 +388,7 @@ struct RewardSubjectUpdate {
     progression: ProgressionSnapshot,
     leadership: Option<CommittedLeadership>,
     original_actor: bool,
+    results_announced: bool,
 }
 
 #[derive(Default)]
@@ -491,6 +501,7 @@ impl<W: Write> Engine<W> {
         // rebind and explicit Release) discard this recipient's wire lifecycle.
         self.v212_sequences.remove(reservation_id);
         self.v212_game_state.remove(reservation_id);
+        self.settled_awards.remove(reservation_id);
         self.v212_final_rows.remove(reservation_id);
         self.v212_followers.remove(reservation_id);
         self.v212_surplus.forget(reservation_id);
@@ -529,6 +540,7 @@ impl<W: Write> Engine<W> {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
                     repair_credit: actor.repair_credit,
+                    award_career: actor.award_career.clone(),
                 },
             );
         }
@@ -588,11 +600,15 @@ impl<W: Write> Engine<W> {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
                     repair_credit: actor.repair_credit,
+                    award_career: actor.award_career.clone(),
                 };
             }
             let stats = participation.settle(pending, receipt);
             if let Some(actor) = original_actor
                 && !stats.is_empty()
+                // A late delta could replace the queued owner sheet during
+                // a split drain or change only the owner's XP after PostGame.
+                && !(self.award_catalog.is_some() && actor.results_announced)
                 && (!ordered || (actor.initial_objects.is_some() && actor.ready_for_updates))
             {
                 let wire = protocol::StatUpdate {
@@ -691,6 +707,7 @@ impl<W: Write> Engine<W> {
             progression,
             leadership,
             original_actor: original_actor.is_some(),
+            results_announced: actor.results_announced,
         });
         Ok(plan)
     }
@@ -803,12 +820,25 @@ impl<W: Write> Engine<W> {
                 retained.push((match_id.clone(), plan));
             }
         }
+        // The same character may already have a successor reservation.
+        // A late ACK still updates progression, but cannot add masks to a
+        // results sheet already queued (even if it takes several ticks to drain).
+        let award_owner = pending.awards.as_ref().and_then(|awards| {
+            std::iter::once(&live)
+                .chain(retained.iter().map(|(_, plan)| plan))
+                .filter_map(|plan| plan.subject.as_ref())
+                .find(|subject| subject.original_actor && !subject.results_announced)
+                .map(|owner| (owner.reservation_id.clone(), awards.clone()))
+        });
         self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;
         live.install(
             self.peers.values_mut().chain(self.active.iter_mut()),
             &mut self.round_participants,
             &key,
         );
+        if let Some((id, awards)) = award_owner {
+            self.settled_awards.insert(id, awards);
+        }
         for (match_id, plan) in retained {
             let cohort = self.results_cohorts.get_mut(&match_id).unwrap();
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);

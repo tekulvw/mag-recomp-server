@@ -33,6 +33,7 @@ namespace Server.Medius
     }
     public sealed class StoredCharacter
     {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public StoredAwards212 Awards212 { get; set; }
         [JsonExtensionData] public Dictionary<string, JsonElement> ExtensionData { get; set; }
         public string Account { get; set; }
         [JsonRequired]
@@ -52,6 +53,13 @@ namespace Server.Medius
         public uint UniverseId { get; set; }
         [JsonRequired]
         public byte[] NpId { get; set; }
+        internal StoredCharacter WithProgressionDefaults()
+        {
+            var copy = (StoredCharacter)MemberwiseClone();
+            copy.Experience ??= 0;
+            copy.Level ??= 1;
+            return copy;
+        }
         // Null preserves legacy files and the existing native default-import path until the first save.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public StoredLoadout[] Loadouts { get; set; }
@@ -202,11 +210,12 @@ namespace Server.Medius
         [JsonRequired] public float MatchFraction { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public LeadershipRewardOutcome Leadership { get; set; }
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public int? MatchFragoPoints { get; set; }
-        [JsonIgnore] public bool ShouldNotifyCharacterRecord => ExperienceAwarded > 0 || Leadership?.Changed == true;
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public GameplayAwards212 Awards { get; set; }
+        [JsonIgnore] public bool ShouldNotifyCharacterRecord => ExperienceAwarded > 0 || Leadership?.Changed == true || Awards?.Cash > 0;
         internal ProgressionRewardOutcome Copy(bool duplicate) => new ProgressionRewardOutcome {
             Result = Result, Reason = Reason, Duplicate = duplicate, Experience = Experience, Level = Level,
             PreviousLevel = PreviousLevel, SkillPoints = SkillPoints, ExperienceAwarded = ExperienceAwarded,
-            MatchExperience = MatchExperience, MatchFraction = MatchFraction, Leadership = Leadership, MatchFragoPoints = MatchFragoPoints };
+            MatchExperience = MatchExperience, MatchFraction = MatchFraction, Leadership = Leadership, MatchFragoPoints = MatchFragoPoints, Awards = Awards };
     }
     /// <summary>Planned or applied operator level change; Refused carries a reason and no write.</summary>
     public sealed class AdminLevelChange
@@ -362,7 +371,7 @@ namespace Server.Medius
         /// <summary>The 2.12 "everything owned" switch: the Armory grants already include every depot item, so a
         /// 1793 Supply Depot purchase succeeds without changing the character.</summary>
         public bool EverythingOwned212 { get; set; }
-        /// <summary>The cash every 2.12 record shows under <see cref="EverythingOwned212"/>, so no price is greyed out.</summary>
+        /// <summary>The base cash every 2.12 record shows under <see cref="EverythingOwned212"/>, so no price is greyed out.</summary>
         public const uint EverythingOwnedCash212 = 10_000_000;
         // Local receipt bound: reject new awards when full. Active open matches keep every receipt; only
         // finalized and abandoned matches are compacted (see IsCompactable and CompactRewardLedger).
@@ -443,7 +452,10 @@ namespace Server.Medius
             character.RecordInitialSkillPoints = InitialSkillPoints;
             character.RecordRespecPointsFloor = RespecPointsFloor;
             character.RecordRespecFeeCap = RespecFeeCap;
-            character.RecordEconomyCash212 = EverythingOwned212 ? EverythingOwnedCash212 : null;
+            character.Awards212?.Validate();
+            character.RecordEconomyCash212 = EverythingOwned212
+                ? EverythingOwnedCash212 + Math.Min(uint.MaxValue - EverythingOwnedCash212, character.Awards212?.Cash ?? 0)
+                : character.Awards212?.Cash;
             character.RecordSkillCatalog = SkillCatalog;
             character.RecordProgressionCatalog = ProgressionCatalog;
             if (ProgressionCatalog != null && (character.Level ?? 1) != ProgressionCatalog.LevelForExperience(character.Experience ?? 0))
@@ -744,6 +756,7 @@ namespace Server.Medius
                     !ValidKindUnits(receipt.Kind, receipt.Units) || snapshot == null || snapshot.Result != MagNetResult.Success ||
                     !ValidLeadershipContext(receipt.Kind, receipt.Leadership) || !ValidLeadershipSnapshot(receipt.Leadership, snapshot.Leadership) ||
                     !MagProgressionCatalog.ValidFragoContext(receipt.Kind, receipt.Units, receipt.Frago) ||
+                    snapshot.Awards != null && (!MagProgressionCatalog.IsFinalRewardKind(receipt.Kind) || !snapshot.Awards.Valid()) ||
                     receipt.Frago.HasValue != snapshot.MatchFragoPoints.HasValue ||
                     snapshot.Reason != "reward-committed" || snapshot.Duplicate || snapshot.Experience < 0 || snapshot.ExperienceAwarded < 0 ||
                     snapshot.MatchExperience < snapshot.ExperienceAwarded || snapshot.Level < 1 || snapshot.PreviousLevel < 1 || snapshot.PreviousLevel > snapshot.Level ||
@@ -760,13 +773,14 @@ namespace Server.Medius
         /// <summary>Commit authoritative action XP immediately as local policy. IDs must be stable
         /// across delivery retries; matchKey isolates native fractional XP between match lifetimes.</summary>
         public ProgressionRewardOutcome ApplyRewardForAccount(string account, uint characterId, string rewardId, string matchKey, string kind, int units,
-            GameplayLeadershipResult leadership = null, bool? frago = null) =>
+            GameplayLeadershipResult leadership = null, bool? frago = null, GameplayAwards212 awards = null) =>
             // A PostgreSQL receipt-key race (the same reward id for another character) retries as a replay.
-            Retrying(() => ApplyRewardForAccountOnce(account, characterId, rewardId, matchKey, kind, units, leadership, frago));
+            Retrying(() => ApplyRewardForAccountOnce(account, characterId, rewardId, matchKey, kind, units, leadership, frago, awards));
         private ProgressionRewardOutcome ApplyRewardForAccountOnce(string account, uint characterId, string rewardId, string matchKey, string kind, int units,
-            GameplayLeadershipResult leadership, bool? frago)
+            GameplayLeadershipResult leadership, bool? frago, GameplayAwards212 awards)
         {
             ProgressionRewardOutcome Deny(string reason) => new ProgressionRewardOutcome { Result = MagNetResult.Error, Reason = reason };
+            if (awards != null && (!MagProgressionCatalog.IsFinalRewardKind(kind) || !awards.Valid())) return Deny("invalid-award-result");
             if (!MagDevelopmentAccountPolicy.ValidAccount(account) || characterId == 0 || !ValidRewardKey(rewardId) ||
                 !ValidRewardKey(matchKey) || !ValidKindUnits(kind, units) || !ValidLeadershipContext(kind, leadership) ||
                 !MagProgressionCatalog.ValidFragoContext(kind, units, frago)) return Deny("invalid-progression-reward");
@@ -782,7 +796,8 @@ namespace Server.Medius
             document.MatchRewardProgress = document.MatchRewardProgress ?? new Dictionary<string, MatchRewardProgress>(StringComparer.Ordinal);
             if (document.RewardReceipts.TryGetValue(rewardId, out var existing))
             {
-                if (existing.Account != account || existing.CharacterId != characterId || existing.MatchKey != matchKey || existing.Kind != kind || existing.Units != units || existing.Leadership != leadership || existing.Frago != frago)
+                if (existing.Account != account || existing.CharacterId != characterId || existing.MatchKey != matchKey || existing.Kind != kind || existing.Units != units || existing.Leadership != leadership || existing.Frago != frago ||
+                    (awards == null ? existing.Snapshot.Awards != null : !awards.Same(existing.Snapshot.Awards)))
                     return Deny("reward-receipt-mismatch");
                 return existing.Snapshot.Copy(true); // Historical response stays exact after further actions or purchases.
             }
@@ -797,6 +812,12 @@ namespace Server.Medius
             int awarded; float fraction = progress.Fraction;
             if (final ? !catalog.TryFinalAward(kind, units, progress.Experience, out awarded) :
                 !catalog.TryAward(kind, units, progress.Fraction, out awarded, out fraction)) return Deny("invalid-authored-reward");
+            if (awards != null)
+            {
+                if (!catalog.SupportsAwards212) return Deny("award-rates-unavailable");
+                if (awards.Xp > int.MaxValue - awarded) return Deny("experience-overflow");
+                awarded += awards.Xp;
+            }
             int? matchFragoPoints = null;
             if (frago == true)
             {
@@ -819,7 +840,9 @@ namespace Server.Medius
                 if (leadershipPoints > uint.MaxValue - (character.Leadership?.LeadershipPoints ?? 0)) return Deny("leadership-points-overflow");
                 matchLeadershipPoints = leadershipPoints;
             }
-            var outcome = new ProgressionRewardOutcome { Result = MagNetResult.Success, Reason = "reward-committed",
+            if (awards != null && !(character.Awards212 ??= new StoredAwards212()).Apply(awards))
+                return Deny("award-overflow");
+            var outcome = new ProgressionRewardOutcome { Result = MagNetResult.Success, Reason = "reward-committed", Awards = awards,
                 Experience = experience, Level = level, PreviousLevel = previousLevel, SkillPoints = points,
                 ExperienceAwarded = awarded, MatchExperience = progress.Experience + awarded, MatchFraction = fraction, MatchFragoPoints = matchFragoPoints,
                 Leadership = UpdateLeadership(character, catalog, level, leadership?.Baseline, matchLeadershipPoints) };

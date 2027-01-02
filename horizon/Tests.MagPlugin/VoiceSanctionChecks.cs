@@ -340,7 +340,7 @@ internal static partial class LeadershipProgressionChecks
         Sql(connection, "DROP SCHEMA mag CASCADE");
         Check(database.Migrate(1) == 1 && database.SchemaVersion() == 1, "Synthetic schema-1 database");
         Sql(connection, SchemaOneCharacters);
-        Check(database.Migrate() == database.LatestSchemaVersion - 1 && database.SchemaVersion() == database.LatestSchemaVersion,
+        Check(database.Migrate() == database.MigrationCount - 1 && database.SchemaVersion() == database.LatestSchemaVersion,
             "Migration 0002 and later apply to a schema-1 database");
         Check(pg.ReadAll().Count == 2 && pg.ReadVoiceSanctions().Count == 0, "The upgrade kept the characters");
         Check(pg.ChangeVoiceSanction("alpha", VoiceSanctionKind.Mute, false, null, "staff", null, true, null).Applied, "A sanction after the upgrade");

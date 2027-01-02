@@ -35,7 +35,7 @@ internal static partial class LeadershipProgressionChecks
         try
         {
             using var database = new PostgresCharacterDatabase(connectionString) { Clock = () => PostgresNow };
-            Check(database.Migrate() == database.LatestSchemaVersion, "Initial migrations were not applied");
+            Check(database.Migrate() == database.MigrationCount, "Initial migrations were not applied");
             test(database, connectionString);
         }
         finally

@@ -24,6 +24,7 @@ namespace Server.Medius
             if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled) return "repair-rewards-disabled-at-admission";
             if (reward.Kind == MagProgressionCatalog.AssistRewardKind &&
                 (!owner.AssistRewardsEnabled || reward.Frago == true && !owner.AssistFragoBonusEnabled)) return "assist-rewards-disabled-at-admission";
+            if (reward.Awards != null && !owner.Awards212Enabled) return "awards-disabled-at-admission";
             if (MagProgressionCatalog.IsExtendedObjectiveRewardKind(reward.Kind) && !owner.ExtendedObjectiveRewardsEnabled)
                 return "extended-objectives-disabled-at-admission";
             if (reward.Frago == true && MagProgressionCatalog.IsFragoSupportKind(reward.Kind) && !owner.FragoActionBonusEnabled)

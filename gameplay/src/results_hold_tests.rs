@@ -381,3 +381,296 @@ fn entering_unready_after_the_match_was_archived_opens_no_hold() {
     live.run(3_000);
     assert!(live.numbers(3).is_empty(), "{:04x?}", live.numbers(3));
 }
+
+impl Live {
+    fn enable_awards(&mut self) {
+        self.engine.award_catalog = Some(
+            serde_json::from_value(json!([
+                {"id":1,"scope":"match","stat":89,"threshold":1,"cash":55,"xp":5,"mode":"any"},
+                {"id":2,"scope":"career","stat":89,"threshold":1,"cash":0,"xp":0,"mode":"any"}
+            ]))
+            .unwrap(),
+        );
+        for &(player, _) in &self.playing {
+            actor_mut(&mut self.engine, player).award_career = Some(Default::default());
+        }
+    }
+
+    fn finish_for_results(&mut self, archive: bool) -> u64 {
+        self.finish_round();
+        let end = self.engine.round.outcome.as_ref().unwrap();
+        let cutoff = end.deadline.as_millis() as u64 + 12_000;
+        if archive {
+            self.configure("formation-next");
+        }
+        self.sent.clear();
+        cutoff
+    }
+
+    fn expect_results(&self, player: u16, awarded: bool) {
+        let numbers = self.numbers(player);
+        assert_eq!(numbers.contains(&0x025d), awarded, "ribbon for {player}");
+        assert_eq!(numbers.contains(&0x025e), awarded, "medal for {player}");
+        assert!(
+            numbers.ends_with(&[STATS_COMPLETE, OBJECT_UPDATE]),
+            "{player}: {numbers:04x?}"
+        );
+        let id = reservation(player);
+        let actor = self
+            .engine
+            .results_owner(&id)
+            .map(|c| &c.actors[&id])
+            .or_else(|| self.engine.reservation_actor(&id))
+            .unwrap();
+        assert!(actor.postgame_announced);
+    }
+
+    fn wait_for_cutoff(&mut self, cutoff: u64) {
+        self.run(cutoff - self.now - 50);
+        for &player in &self.finished {
+            assert!(
+                !self.numbers(player).contains(&STATS_COMPLETE),
+                "early results for {player}"
+            );
+        }
+        self.step();
+        assert_eq!(self.now, cutoff);
+    }
+}
+
+#[test]
+fn staggered_award_acks_give_all_three_players_the_same_final_xp() {
+    use crate::protocol_v212::first_match::CharacterStats;
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        live.enable_awards();
+        live.finish_for_results(archive);
+        let rewards = live.engine.pending_reward_batch();
+        assert_eq!(rewards.len(), 3);
+        for reward in &rewards {
+            live.settle(reward);
+            live.run(500);
+        }
+        live.run(1_000);
+        for player in 0..3 {
+            let mut xp = [None; 3];
+            for (_, wire) in live
+                .sent
+                .iter()
+                .filter(|(id, _)| *id == reservation(player))
+            {
+                if wire.starts_with(&STATS_COMPLETE.to_be_bytes()) {
+                    break;
+                }
+                if wire.starts_with(&CHARACTER_STATS.to_be_bytes()) {
+                    let row = CharacterStats::decode(OptIn::from_value(Some("1")).unwrap(), wire)
+                        .unwrap();
+                    if let Some(stat) = row.stats.iter().find(|stat| stat.stat == 2) {
+                        xp[usize::from(row.character_index)] = Some(stat.value);
+                    }
+                }
+            }
+            assert_eq!(xp, [Some(100); 3], "recipient {player}, archived {archive}");
+            live.expect_results(player, true);
+        }
+    }
+}
+
+#[test]
+fn refused_kill_of_departed_player_cannot_block_results_after_cutoff() {
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        live.enable_awards();
+        live.run_to_last(1_000);
+        let kill = crate::progression::RewardRecipient::from_active(actor_mut(&mut live.engine, 2))
+            .unwrap()
+            .bot_killed(20, 1);
+        live.engine.commit_rewards(vec![kill.clone()]);
+        live.release(2);
+        let cutoff = live.finish_for_results(archive);
+        for reward in live.engine.pending_reward_batch() {
+            if reward != kill {
+                live.settle(&reward);
+                live.step();
+            }
+        }
+        live.wait_for_cutoff(cutoff);
+        for player in 0..2 {
+            live.expect_results(player, true);
+        }
+        assert_eq!(live.engine.pending_reward_batch(), [kill]);
+    }
+}
+
+#[test]
+fn refused_final_award_times_out_without_masks_and_settles_late() {
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        live.enable_awards();
+        let cutoff = live.finish_for_results(archive);
+        let rewards = live.engine.pending_reward_batch();
+        for reward in rewards.iter().filter(|r| r.player_id != 0) {
+            live.settle(reward);
+        }
+        live.wait_for_cutoff(cutoff);
+        for player in 0..3 {
+            live.expect_results(player, player != 0);
+        }
+        let late = rewards.iter().find(|r| r.player_id == 0).unwrap();
+        assert_eq!(
+            live.engine.pending_reward_batch(),
+            std::slice::from_ref(late)
+        );
+        live.sent.clear();
+        live.settle(late);
+        live.settle(late);
+        live.run(500);
+        assert!(live.engine.pending_reward_batch().is_empty());
+        assert!(live.engine.settled_awards.is_empty());
+        for player in 0..3 {
+            assert!(
+                !live
+                    .numbers(player)
+                    .iter()
+                    .any(|n| matches!(*n, STATS_COMPLETE | 0x025d | 0x025e))
+            );
+        }
+    }
+}
+
+#[test]
+fn store_outage_across_cutoff_leaves_all_awards_pending_for_recovery() {
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        live.enable_awards();
+        let cutoff = live.finish_for_results(archive);
+        let pending = live.engine.pending_reward_batch();
+        assert_eq!(pending.len(), 3);
+        live.wait_for_cutoff(cutoff);
+        for player in 0..3 {
+            live.expect_results(player, false);
+        }
+        assert_eq!(live.engine.pending_reward_batch(), pending);
+        for reward in pending {
+            live.settle(&reward);
+        }
+        assert!(live.engine.pending_reward_batch().is_empty());
+        assert!(live.engine.settled_awards.is_empty());
+    }
+}
+
+#[test]
+fn late_commit_during_live_results_preserves_the_full_owner_sheet() {
+    settle_during_results_drain(false);
+}
+
+#[test]
+fn late_commit_during_archived_results_cannot_send_stats_after_postgame() {
+    settle_during_results_drain(true);
+}
+
+fn settle_during_results_drain(archive: bool) {
+    use crate::protocol_v212::first_match::CharacterStats;
+    let world = World::new();
+    let mut live = Live::new(&world, LiveConfig::default());
+    for player in 3..24 {
+        live.join(player, FACTIONS[usize::from(player) % 3]);
+    }
+    live.enable_awards();
+    let cutoff = live.finish_for_results(archive);
+    let pending = live.engine.pending_reward_batch();
+    assert_eq!(pending.len(), 24);
+    live.wait_for_cutoff(cutoff);
+
+    // The tick budget split this recipient's scoreboard after its own row
+    // but before CharacterStatsComplete. The store recovers in that gap.
+    let late = pending
+        .iter()
+        .find(|r| live.engine.v212_final_rows.contains_key(&r.reservation_id))
+        .expect("an owner row awaiting completion");
+    let owner = late.player_id;
+    assert!(!live.numbers(owner).contains(&STATS_COMPLETE));
+    live.settle(late);
+    live.run(1_000);
+    assert!(!live.engine.pending_rewards.contains_key(&late.reward_id));
+
+    let opt = OptIn::from_value(Some("1")).unwrap();
+    for player in 0..24 {
+        let id = reservation(player);
+        let rows: Vec<_> = live
+            .sent
+            .iter()
+            .filter(|(to, wire)| to == &id && wire.starts_with(&CHARACTER_STATS.to_be_bytes()))
+            .map(|(_, wire)| CharacterStats::decode(opt, wire).unwrap())
+            .filter(|row| row.character_index == owner)
+            .collect();
+        assert!(rows[0].stats.iter().any(|s| s.stat == 2 && s.value == 0));
+        if player == owner {
+            let sheet = rows.iter().find(|row| row.unnamed_trailing_flag).unwrap();
+            assert_eq!(sheet.stats, rows[0].stats);
+        }
+        assert_eq!(rows.len(), if player == owner { 2 } else { 1 }, "{rows:?}");
+        live.expect_results(player, false);
+    }
+}
+
+#[test]
+fn timed_out_round_cannot_delay_or_advance_the_next_round_on_the_worker() {
+    let world = World::new();
+    let mut live = Live::new(&world, LiveConfig::default());
+    live.enable_awards();
+    let cutoff = live.finish_for_results(true);
+    let first = live.engine.pending_reward_batch();
+    live.wait_for_cutoff(cutoff);
+    for player in 0..3 {
+        live.expect_results(player, false);
+        live.release(player);
+    }
+    live.play([3, 4, 5]);
+    live.enable_awards();
+    live.finish_for_results(false);
+    let second: Vec<_> = live
+        .engine
+        .pending_reward_batch()
+        .into_iter()
+        .filter(|r| r.match_id != first[0].match_id)
+        .collect();
+    assert_eq!(second.len(), 3);
+    live.settle(&second[0]);
+    live.run(3_000);
+    assert!(!live.numbers(second[0].player_id).contains(&STATS_COMPLETE));
+    for reward in &second[1..] {
+        live.settle(reward);
+    }
+    live.step();
+    for player in 3..6 {
+        live.expect_results(player, true);
+    }
+    assert_eq!(live.engine.pending_reward_batch(), first);
+}
+
+#[test]
+fn without_awards_the_shared_wait_still_requires_every_ack() {
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        let cutoff = live.finish_for_results(archive);
+        let pending = live.engine.pending_reward_batch();
+        for reward in &pending[1..] {
+            live.settle(reward);
+        }
+        live.run(cutoff - live.now + 1_000);
+        for player in 0..3 {
+            assert!(!live.numbers(player).contains(&STATS_COMPLETE));
+        }
+        live.settle(&pending[0]);
+        live.step();
+        for player in 0..3 {
+            live.expect_results(player, false);
+        }
+    }
+}

@@ -266,3 +266,33 @@ fn gameplay_objective_counters_follow_same_character_rejoin_and_new_round() {
     reserve(&mut engine, fresh, 2, account, character);
     assert!(actor_for(&engine, fresh).reward_statistics.is_empty());
 }
+
+#[test]
+fn award_career_on_reconnect_excludes_this_rounds_restored_kills() {
+    let mut engine = fixture(3, 4);
+    let career =
+        |kills: i32| serde_json::from_value(json!({"totals":{"14":kills},"medals":[]})).unwrap();
+    let actor = engine.active.as_mut().unwrap();
+    actor.reservation.character.award_career = Some(career(1995));
+    actor.award_career = Some(career(1995));
+    actor.reward_statistics.insert(10, 3);
+    let original = progression::RewardRecipient::from_active(actor)
+        .unwrap()
+        .event("synthetic-kills".into(), RewardKind::EnemyKilled, 1);
+    let account = actor.reservation.account;
+    let mut character = actor.reservation.character.clone();
+    let mut peer = character.clone();
+    peer.account_id = Some("synthetic-counter-peer".into());
+    peer.character_id = Some(2);
+    reserve(&mut engine, PEER, 1, 2, peer);
+    release(&mut engine, &original);
+    // Horizon already saved these three kills in the running career.
+    character.award_career = Some(career(1998));
+    reserve(&mut engine, RECONNECTED, 2, account, character.clone());
+    // Retrying the exact same reservation still succeeds.
+    reserve(&mut engine, RECONNECTED, 2, account, character);
+    let actor = actor_for(&engine, RECONNECTED);
+    assert_eq!(actor.reward_statistics[&10], 3);
+    assert_eq!(actor.reservation.character.award_career, Some(career(1998)));
+    assert_eq!(actor.award_career, Some(career(1995)));
+}

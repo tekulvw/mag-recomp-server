@@ -359,6 +359,7 @@ fn terminal_results_are_gated_by_own_rewards_instead_of_other_cohorts() {
         kind: progression::RewardKind::MatchMinorVictory,
         units: 1,
         leadership: None,
+        awards: None,
         frago: None,
     };
     e.commit_rewards(vec![pending]);
@@ -475,6 +476,7 @@ fn released_and_expired_results_keep_match_statistics_for_late_receipts() {
             kind: progression::RewardKind::EnemyKilled,
             units: 1,
             leadership: None,
+            awards: None,
             frago: None,
         }]);
         if expire {
@@ -523,6 +525,7 @@ fn final_terminal_release_preserves_receipts_history_and_old_identity_retirement
         kind: progression::RewardKind::EnemyKilled,
         units: 1,
         leadership: None,
+        awards: None,
         frago: None,
     }]);
     assert!(release(&mut e, "synthetic-reservation-0000").ok);
@@ -599,6 +602,7 @@ fn duplicate_old_reward_ack_never_announces_successors_terminal() {
         kind: progression::RewardKind::EnemyKilled,
         units: 1,
         leadership: None,
+        awards: None,
         frago: None,
     };
     e.commit_rewards(vec![reward.clone()]);
