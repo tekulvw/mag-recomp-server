@@ -54,6 +54,7 @@ impl<W: Write> Engine<W> {
             .reward_order
             .iter()
             .filter_map(|(id, _)| self.pending_rewards.get(id))
+            .chain(self.reward_backlog.sheets.values())
             .collect();
         let selections: Vec<&loadout_selection::CommittedLoadoutSelection> = self
             .active

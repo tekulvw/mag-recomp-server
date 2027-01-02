@@ -27,6 +27,10 @@ const NOTICE_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(crate) struct Backlog {
+    // An admitted owner can have only one match. Horizon caps outstanding
+    // owners at 4096. These never occupy XP slots or retain a results cohort.
+    pub next_sheet_offer: Duration,
+    pub sheets: BTreeMap<(String, u32), RewardEvent>,
     // Only until the last outstanding XP receipt for this character and round.
     pub detached: BTreeMap<(String, u32), (usize, progression::RoundParticipation)>,
     /// Rewards lost since the worker started: to a full queue, or with the
@@ -225,6 +229,7 @@ impl<W: Write> Engine<W> {
         self.reward_backlog.dropped += self.pending_rewards.len() as u64;
         self.pending_rewards.clear();
         self.reward_backlog.detached.clear();
+        self.reward_backlog.sheets.clear();
         self.reward_order.clear();
     }
 

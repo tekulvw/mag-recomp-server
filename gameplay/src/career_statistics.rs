@@ -1,4 +1,4 @@
-//! Absolute match checkpoints ride the same owner-fenced outbox as XP.
+//! Absolute checkpoints have their own retry queue behind XP.
 //! Keys in Active are engine keys. Convert exactly once, at the bridge.
 use crate::{
     Active, Engine,
@@ -15,12 +15,16 @@ use std::{collections::BTreeMap, io::Write, time::Duration};
 pub struct Sheet {
     mode: i8,
     values: BTreeMap<u8, i32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    weapons: BTreeMap<u16, [i32; 3]>,
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tracking {
     pub streak: i32,
     clock: Option<Duration>,
+    next: Option<Duration>,
+    pub weapons: BTreeMap<u16, [i32; 3]>,
     last: Option<Sheet>,
 }
 
@@ -37,20 +41,8 @@ fn snapshot(
     mode: i8,
     stats: &BTreeMap<u8, i32>,
     xp: u32,
-    last: &mut Option<Sheet>,
+    tracking: &Tracking,
 ) -> Option<RewardEvent> {
-    // The world ticks at 20 Hz. Avoid allocating or hashing another row
-    // when the last checkpoint already covers every monotonic value.
-    if let Some(previous) = last.as_ref()
-        && previous.mode == mode
-        && previous.values.get(&2).copied().unwrap_or_default() == xp as i32
-        && stats.iter().all(|(&id, &value)| {
-            value == 0
-                || stat_to_v212(id).is_none_or(|key| previous.values.get(&key) == Some(&value))
-        })
-    {
-        return None;
-    }
     let mut values: BTreeMap<_, _> = stats
         .iter()
         .filter(|(_, value)| **value > 0)
@@ -59,8 +51,14 @@ fn snapshot(
     if xp > 0 {
         values.insert(2, xp.min(i32::MAX as u32) as i32);
     }
-    let sheet = Sheet { mode, values };
-    if sheet.values.is_empty() || last.as_ref() == Some(&sheet) {
+    let sheet = Sheet {
+        mode,
+        values,
+        weapons: tracking.weapons.clone(),
+    };
+    if (sheet.values.is_empty() && sheet.weapons.is_empty())
+        || tracking.last.as_ref() == Some(&sheet)
+    {
         return None;
     }
     let mut event = owner.event(
@@ -68,12 +66,12 @@ fn snapshot(
             "career-{}-{}-{}",
             owner.reservation_id,
             mode,
-            serde_json::to_string(&sheet.values).expect("integer statistic keys")
+            serde_json::to_string(&sheet).expect("integer statistic keys")
         ),
         RewardKind::CareerStatistics,
         1,
     );
-    *last = Some(sheet.clone());
+    event.reward_id.insert_str(0, "career-");
     event.statistics = Some(sheet);
     Some(event)
 }
@@ -96,7 +94,7 @@ impl Active {
         }
         let start = self.career.clock.get_or_insert(now);
         let seconds = now.saturating_sub(*start).as_secs();
-        if seconds > 0 && (flush || seconds >= 30) {
+        if seconds > 0 && (flush || seconds >= 60) {
             let total = self.reward_statistics.entry(82).or_default();
             *total = total.saturating_add(seconds.min(i32::MAX as u64) as i32);
             *start += Duration::from_secs(seconds);
@@ -125,14 +123,32 @@ impl Active {
         }
     }
 
-    fn checkpoint(&mut self, mode: i8) -> Option<RewardEvent> {
+    fn enqueue(&mut self, mode: i8, queue: &mut crate::reward_outbox::Backlog) {
+        if let Some(event) = self.checkpoint(mode) {
+            self.career.last = Some(queue.queue_statistics(event).clone());
+        }
+    }
+
+    fn checkpoint(&self, mode: i8) -> Option<RewardEvent> {
         snapshot(
             &RewardRecipient::from_active(self)?,
             mode,
             &self.reward_statistics,
             self.match_experience,
-            &mut self.career.last,
+            &self.career,
         )
+    }
+}
+
+impl crate::reward_outbox::Backlog {
+    pub(crate) fn queue_statistics(&mut self, event: RewardEvent) -> &Sheet {
+        let key = (event.match_id.clone(), event.character_id);
+        let current = self.sheets.entry(key).insert_entry(event);
+        current
+            .into_mut()
+            .statistics
+            .as_ref()
+            .expect("career sheet")
     }
 }
 
@@ -144,7 +160,7 @@ impl<W: Write> Engine<W> {
         let Some(mode) = game_type_to_v212(self.match_profile().game_type) else {
             return;
         };
-        let mut events = Vec::new();
+        const INTERVAL: Duration = Duration::from_secs(60);
         for actor in self
             .active
             .iter_mut()
@@ -154,11 +170,12 @@ impl<W: Write> Engine<W> {
             if self.match_started && self.match_terminal.is_none() {
                 actor.play_time(now, false);
             }
-            if let Some(event) = actor.checkpoint(mode) {
-                events.push(event);
+            let due = actor.career.next.get_or_insert(now + INTERVAL);
+            if now >= *due {
+                *due = now + INTERVAL;
+                actor.enqueue(mode, &mut self.reward_backlog);
             }
         }
-        self.commit_rewards(events);
     }
 
     pub(crate) fn result_statistics(&mut self, now: Duration, end: &Outcome) {
@@ -183,6 +200,7 @@ impl<W: Write> Engine<W> {
         {
             actor.play_time(now, true);
             actor.result(mode, end, roles[&actor.reservation.player]);
+            actor.enqueue(mode, &mut self.reward_backlog);
         }
     }
 
@@ -193,10 +211,8 @@ impl<W: Write> Engine<W> {
         if self.match_started && self.match_terminal.is_none() {
             actor.play_time(now, true);
         }
-        if let Some(mode) = game_type_to_v212(self.match_profile().game_type)
-            && let Some(event) = actor.checkpoint(mode)
-        {
-            self.commit_rewards(vec![event]);
+        if let Some(mode) = game_type_to_v212(self.match_profile().game_type) {
+            actor.enqueue(mode, &mut self.reward_backlog);
         }
     }
 }
@@ -221,7 +237,7 @@ pub(crate) fn settled(
         mode,
         &participation.statistics,
         participation.match_experience,
-        &mut participation.career.last.clone(),
+        &participation.career,
     )
 }
 #[cfg(test)]
@@ -233,6 +249,87 @@ mod tests {
             live::{Dialect, LiveConfig},
         },
     };
+
+    #[test]
+    fn career_minute_checkpoints_coalesce_during_two_minute_stall() {
+        use std::time::Duration;
+        let mut e = fixture();
+        e.v212 = Some(Dialect::new(
+            OptIn::from_value(Some("1")).unwrap(),
+            LiveConfig::default(),
+        ));
+        e.active
+            .as_mut()
+            .unwrap()
+            .reservation
+            .character
+            .career_statistics = Some(true);
+        e.checkpoint_statistics(Duration::ZERO);
+        let mut seen = std::collections::BTreeSet::new();
+        let owner = super::RewardRecipient::from_active(e.active.as_ref().unwrap()).unwrap();
+        for second in 1..=600 {
+            e.active
+                .as_mut()
+                .unwrap()
+                .reward_statistics
+                .insert(10, second);
+            let now = Duration::from_secs(second as u64);
+            let event = owner.event(format!("kill-{second}"), super::RewardKind::EnemyKilled, 1);
+            e.commit_rewards(vec![event.clone()]);
+            assert_eq!(e.pending_reward_batch()[0].reward_id, event.reward_id);
+            e.acknowledge_progression(
+                crate::Request::ProgressionCommitted {
+                    v: 2,
+                    request_id: "synthetic-request".into(),
+                    reservation_id: event.reservation_id,
+                    world_id: event.world_id,
+                    player_id: event.player_id,
+                    reward_id: event.reward_id,
+                    progression: Default::default(),
+                    match_experience: second as u32,
+                    leadership: None,
+                    match_leadership_points: None,
+                    match_frago_points: None,
+                },
+                now,
+                1,
+            )
+            .unwrap();
+            e.checkpoint_statistics(now);
+            let batch = e.pending_reward_batch();
+            assert!(batch.len() <= 1);
+            if let Some(reward) = batch.first() {
+                seen.insert(reward.reward_id.clone());
+            }
+            if second == 120 {
+                assert_eq!(batch[0].statistics.as_ref().unwrap().values[&14], 120);
+            }
+        }
+        assert_eq!(seen.len(), 10);
+        assert_eq!(e.offered_rewards(Duration::from_secs(600)).len(), 1);
+        assert!(e.offered_rewards(Duration::from_millis(600050)).is_empty());
+        assert_eq!(e.offered_rewards(Duration::from_secs(601)).len(), 1);
+        assert!(e.pending_rewards.is_empty());
+        crate::reward_outbox::tests::stall(&mut e, crate::reward_outbox::MAX_PENDING_REWARDS);
+        assert!(
+            e.pending_reward_batch()
+                .iter()
+                .all(|r| r.statistics.is_none())
+        );
+        let mut actor = e.active.take().unwrap();
+        actor.reward_statistics.insert(83, 1);
+        e.departing_statistics(&mut actor, Duration::from_secs(601));
+        e.pending_rewards.clear();
+        e.reward_order.clear();
+        assert_eq!(
+            e.pending_reward_batch()[0]
+                .statistics
+                .as_ref()
+                .unwrap()
+                .values[&89],
+            1
+        );
+    }
 
     #[test]
     fn career_statistics_needs_both_1793_and_admission_and_counts_victim_without_xp() {
@@ -249,7 +346,7 @@ mod tests {
             }
             hit(&mut e, 10, 1000).unwrap();
             e.checkpoint_statistics(std::time::Duration::from_secs(1));
-            e.checkpoint_statistics(std::time::Duration::from_secs(1));
+            e.checkpoint_statistics(std::time::Duration::from_secs(61));
             let batch = e.pending_reward_batch();
             let stats: Vec<_> = batch.iter().filter_map(|r| r.statistics.as_ref()).collect();
             if retail && enabled {
@@ -290,6 +387,10 @@ mod tests {
         hit(&mut e, 55, 1000).unwrap();
         let a = e.active.as_ref().unwrap();
         assert_eq!(a.reward_statistics.get(&65), Some(&1));
+        assert_eq!(
+            a.career.weapons.values().copied().collect::<Vec<_>>(),
+            [[1, 0, 1]]
+        );
         let row = crate::protocol::StatUpdate {
             character_index: a.reservation.player,
             stats: a

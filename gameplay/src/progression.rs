@@ -580,9 +580,31 @@ impl<W: Write> Engine<W> {
     }
 
     pub(crate) fn pending_reward_batch(&self) -> Vec<RewardEvent> {
+        self.reward_batch(true)
+    }
+
+    // The host polls the complete batch via hello. During an outage avoid
+    // serializing every pending sheet on every client event and world frame.
+    pub(crate) fn offered_rewards(&mut self, now: Duration) -> Vec<RewardEvent> {
+        let due =
+            !self.reward_backlog.sheets.is_empty() && now >= self.reward_backlog.next_sheet_offer;
+        if due {
+            self.reward_backlog.next_sheet_offer = now + Duration::from_secs(1);
+        }
+        self.reward_batch(due)
+    }
+
+    fn reward_batch(&self, include_sheets: bool) -> Vec<RewardEvent> {
         self.reward_order
             .list(MAX_REWARD_BATCH)
-            .filter_map(|id| self.pending_rewards.get(id).cloned())
+            .filter_map(|id| self.pending_rewards.get(id))
+            .chain(self.reward_backlog.sheets.values().take(if include_sheets {
+                MAX_REWARD_BATCH
+            } else {
+                0
+            }))
+            .take(MAX_REWARD_BATCH)
+            .cloned()
             .collect()
     }
     /// Whether a tick of this heal still earns its healer something. One who
@@ -788,6 +810,27 @@ impl<W: Write> Engine<W> {
                 Err("reward_ack_conflict")
             };
         }
+        if reward_id.starts_with("career-") {
+            // A DB commit can race a newer checkpoint. Its ACK may never
+            // remove the replacement. Old or repeated ACKs are harmless.
+            if let Some((key, pending)) = self
+                .reward_backlog
+                .sheets
+                .iter()
+                .find(|(_, e)| e.reward_id == reward_id)
+            {
+                if pending.reservation_id != reservation_id
+                    || pending.world_id != world_id
+                    || pending.player_id != player_id
+                {
+                    return Err("reward_identity_mismatch");
+                }
+                let key = key.clone();
+                self.record(json!({"op":"career_statistics_committed","reward_id":reward_id,"player_id":player_id,"match_id":key.0}),wall)?;
+                self.reward_backlog.sheets.remove(&key);
+            }
+            return Ok(Vec::new());
+        }
         let pending = self
             .pending_rewards
             .get(&reward_id)
@@ -798,11 +841,6 @@ impl<W: Write> Engine<W> {
             || pending.player_id != player_id
         {
             return Err("reward_identity_mismatch");
-        }
-        if pending.kind == RewardKind::CareerStatistics {
-            self.record(json!({"op":"career_statistics_committed","reward_id":reward_id,"player_id":player_id,"match_id":pending.match_id}),wall)?;
-            self.retire_reward(pending, receipt);
-            return Ok(Vec::new());
         }
         if pending.leadership.is_some() {
             if !pending.kind.is_match_result()
@@ -874,9 +912,15 @@ impl<W: Write> Engine<W> {
         ) {
             self.reward_backlog.detached.remove(&detached_key);
         }
+        // Live counters are sampled on the minute. After departure or
+        // outcome the final XP receipt must still update the old match.
         let checkpoint = live
             .participation
             .as_ref()
+            .filter(|_| {
+                self.match_terminal.is_some()
+                    || !live.subject.as_ref().is_some_and(|s| s.original_actor)
+            })
             .or_else(|| retained.iter().find_map(|(_, p)| p.participation.as_ref()))
             .and_then(|p| crate::career_statistics::settled(&pending, p))
             .or(detached);
@@ -891,7 +935,7 @@ impl<W: Write> Engine<W> {
         }
         self.retire_reward(pending, receipt);
         if let Some(event) = checkpoint {
-            self.commit_rewards(vec![event]);
+            self.reward_backlog.queue_statistics(event);
         }
         Ok(messages)
     }

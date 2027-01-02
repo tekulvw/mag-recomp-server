@@ -42,7 +42,9 @@ impl<W: Write> Engine<W> {
 
     /// Rewards and loadout selections still waiting for Horizon's acknowledgement.
     pub fn unsettled_receipts(&self) -> usize {
-        self.pending_rewards.len() + self.pending_loadout_selections().len()
+        self.pending_rewards.len()
+            + self.reward_backlog.sheets.len()
+            + self.pending_loadout_selections().len()
     }
 
     /// Nothing left that a clean exit would cut short.

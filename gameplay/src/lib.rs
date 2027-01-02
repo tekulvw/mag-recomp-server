@@ -2905,6 +2905,9 @@ impl<W: Write> Engine<W> {
                         .contains(reservation_id)
                         .then_some(None)
                 }),
+            Request::ProgressionCommitted { reward_id, .. } if reward_id.starts_with("career-") => {
+                Some(None)
+            }
             Request::ProgressionCommitted { reward_id, .. } => self
                 .pending_rewards
                 .get(reward_id)
@@ -2925,7 +2928,11 @@ impl<W: Write> Engine<W> {
             Ok(_) if refresh => Response::success(request_id),
             Ok(messages) => Response {
                 messages,
-                rewards: self.pending_reward_batch(),
+                rewards: if hello {
+                    self.pending_reward_batch()
+                } else {
+                    self.offered_rewards(now)
+                },
                 loadout_selections: self.pending_loadout_selections(),
                 selected_match: if selection {
                     self.selected_match.clone()
@@ -3071,6 +3078,9 @@ impl<W: Write> Engine<W> {
             firearm_assists::XP_CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
+        if self.v212.is_some() {
+            capabilities.push("career_statistics_v1".into());
+        }
         if self.per_recipient_reply_budget {
             capabilities.push(reply_budget::CAPABILITY.into());
         }
