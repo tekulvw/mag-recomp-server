@@ -1863,6 +1863,7 @@ fn two_guns_share_a_kill() {
     let (engine, bot, _) = manned();
     let mut engine = engine
         .with_firearm_assist_rules(firearm_assists::Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: 60_000,

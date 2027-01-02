@@ -535,6 +535,7 @@ fn firearm_assists_discard_credit_from_another_damage_path_before_same_life_revi
 
     let mut engine = two_actors(0.4)
         .with_firearm_assist_rules(Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: 8000,

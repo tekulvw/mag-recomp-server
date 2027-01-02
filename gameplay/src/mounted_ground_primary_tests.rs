@@ -938,6 +938,7 @@ const ASSIST_DRIVER: &str = "synthetic-ground-assist-driver";
 fn mounted_assist_fixture(item: u16) -> Engine<Vec<u8>> {
     let mut engine = mounted_notice_fixture_with_drivers(item, true)
         .with_firearm_assist_rules(firearm_assists::Rules {
+            v212: None,
             schema_version: 1,
             application_id: 20231,
             assist_timeout_ms: 5_000,
@@ -1077,6 +1078,109 @@ fn ground_primary_denies_an_unassociated_or_friendly_driver_assist() {
             !engine.peers[ASSIST_DRIVER]
                 .reward_statistics
                 .contains_key(&11)
+        );
+    }
+}
+
+#[test]
+fn v212_assist_nonlethal_ground_and_hospital_rounds_contribute() {
+    for item in [4, 5, 6] {
+        let mut engine = mounted_notice_fixture(item)
+            .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+            .unwrap();
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        engine.peers.get_mut(NOTICE_VICTIM).unwrap().life = CharacterLife::Alive {
+            generation: 4,
+            health_quarter_points: 400,
+        };
+        let mut ally = human_kill_reward_tests::fixture().active.take().unwrap();
+        let gunner = engine.active.as_ref().unwrap();
+        let world = gunner.reservation.world;
+        let shooter = gunner.reservation.id.clone();
+        ally.reservation.id = "synthetic-other-gunner".into();
+        ally.reservation.player = 9;
+        ally.reservation.world = world;
+        ally.squad_catalog = gunner.squad_catalog.clone();
+        engine.peers.insert(ally.reservation.id.clone(), ally);
+        dispatch_hit(
+            &mut engine,
+            &native_hit(0x0380_0002, 190),
+            Transport::Tcp,
+            3300,
+        )
+        .unwrap();
+        assert_eq!(last_record(&engine)["gameplay_denial"], Value::Null);
+        let victim = &engine.peers[NOTICE_VICTIM];
+        assert!(victim.life.is_alive());
+        let death = firearm_assists::Plan::prepare(
+            &engine,
+            world,
+            Duration::from_millis(3400),
+            firearm_assists::Fighter::human(&engine.peers["synthetic-other-gunner"]),
+            firearm_assists::Fighter::human(victim),
+            true,
+        )
+        .unwrap();
+        assert!(death.humans().any(|id| id == shooter), "item {item}");
+    }
+}
+
+#[test]
+fn v212_assist_mounted_bullet_then_vehicle_decay_waits_for_zero_hp() {
+    let mut engine = domination(false)
+        .with_firearm_assist_rules(firearm_assists::Rules::synthetic_1793())
+        .unwrap();
+    engine.v212 = Some(protocol_v212::live::Dialect::new(
+        protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+        Default::default(),
+    ));
+    manual_ground_repair_domination_tests::add_peer(&mut engine, 1, 0, 0);
+    dispatch_hit(
+        &mut engine,
+        &native_hit(MOTOR_POOL, 181),
+        Transport::Tcp,
+        3300,
+    )
+    .unwrap();
+    let world = engine.active.as_ref().unwrap().reservation.world;
+    let mut after = engine.ground_runtime.clone().unwrap();
+    let target = target(&engine, MOTOR_POOL);
+    let key = target.key;
+    after
+        .apply_bullet_damage(key, target.health_hp() - 4., 0x0380_0001, 1, 0)
+        .unwrap();
+    assert!(after.get(key.index).unwrap().is_dying());
+    let hits = engine.vehicle_assist_damage(Some(&after), None, None);
+    engine.credit_vehicle_hits(world, 1, hits, Duration::from_millis(3301));
+    engine.ground_runtime = Some(after);
+    engine
+        .tick_vehicle_assists(Duration::from_millis(3302), 1)
+        .unwrap();
+    let stat = firearm_assists::VEHICLE_STAT;
+    assert!(
+        !engine
+            .active
+            .as_ref()
+            .unwrap()
+            .reward_statistics
+            .contains_key(&stat)
+    );
+    engine
+        .ground_runtime
+        .as_mut()
+        .unwrap()
+        .critical_decay(key, 100., 1.)
+        .unwrap();
+    for ms in [3303, 3304] {
+        engine
+            .tick_vehicle_assists(Duration::from_millis(ms), 1)
+            .unwrap();
+        assert_eq!(
+            engine.active.as_ref().unwrap().reward_statistics.get(&stat),
+            Some(&1)
         );
     }
 }

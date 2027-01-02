@@ -674,3 +674,32 @@ fn infantry_rocket_reuses_completed_frag_slot_only_after_removal_delivery() {
     launch(&mut engine, u16::from(slot), 64, 60_002);
     assert_eq!(rounds(&engine), 3);
 }
+
+#[test]
+fn v212_assist_infantry_rocket_hits_ground() {
+    let mut engine = fixture();
+    launch(&mut engine, 3, 64, 1000);
+    engine.enable_test_vehicle_assists();
+    let flight = &mut engine.active.as_mut().unwrap().infantry_rocket_state.slots[3]
+        .as_mut()
+        .unwrap()
+        .flight;
+    let Variant::Rocket(rocket) = &mut flight.variant else {
+        panic!()
+    };
+    rocket.blast.vehicle_hp = 80.;
+    let hp = |e: &Engine<Vec<u8>>| {
+        e.ground_runtime
+            .as_ref()
+            .unwrap()
+            .get(0)
+            .unwrap()
+            .health_hp()
+    };
+    let before = hp(&engine);
+    engine
+        .tick_infantry_rockets(Duration::from_millis(1500), 1)
+        .unwrap();
+    assert!(hp(&engine) < before);
+    engine.assert_active_contributed(0x0100_0000);
+}

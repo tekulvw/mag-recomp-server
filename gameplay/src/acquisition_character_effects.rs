@@ -121,6 +121,7 @@ pub struct Plan {
     life: Option<CharacterLife>,
     packets: Option<weapon_scavenge::CharacterPackets>,
     consequences: Option<events::CharacterEffectConsequences>,
+    assists: Option<firearm_assists::Settlement>,
     notice: Option<death_notifications::CharacterEffectNotice>,
     audit: Value,
     clear_healing: bool,
@@ -129,6 +130,28 @@ pub struct Plan {
     vehicle_death: bool,
 }
 impl Plan {
+    fn fighter(&self) -> firearm_assists::Fighter<'_> {
+        firearm_assists::Fighter {
+            index: self.target.character_id as u16,
+            reservation: self.expected.reservation.as_deref(),
+            generation: self.target.generation,
+        }
+    }
+
+    fn position<W: Write>(&self, engine: &Engine<W>) -> Option<[f32; 3]> {
+        if self.expected.reservation.is_some() {
+            engine.acquisition_character_position(self.target).ok()
+        } else {
+            engine
+                .bot_registry
+                .bots
+                .get(&(self.target.character_id as u16))?
+                .target
+                .runtime
+                .map(|r| r.physical_position().map(|v| v as f32))
+        }
+    }
+
     pub fn outcome(&self) -> Outcome {
         self.outcome
     }
@@ -536,6 +559,7 @@ impl<W: Write> Engine<W> {
             life: None,
             packets: None,
             consequences: None,
+            assists: None,
             notice: None,
             audit: Value::Null,
             clear_healing: false,
@@ -737,6 +761,23 @@ impl<W: Write> Engine<W> {
                 audit["life_after"] = json!(format!("{:?}", plan.life));
                 audit["consequences"] = plan.consequences.as_ref().unwrap().audit();
                 audit["death_notice"] = plan.notice.as_ref().map_or(Value::Null, |n| n.audit());
+                if matches!(
+                    request,
+                    Request::AirStrikeExplosion { .. }
+                        | Request::AirStrikeGas { .. }
+                        | Request::GrenadeGasPulse { .. }
+                ) && damage.health_quarter_points < plan.expected.health
+                    && let Some(assist) = firearm_assists::Plan::prepare_command(
+                        self,
+                        target.world,
+                        attacker,
+                        now,
+                        plan.fighter(),
+                        damage.health_quarter_points == 0,
+                    )
+                {
+                    plan.assists = Some(assist.stage(self, plan.position(self), &mut audit)?);
+                }
                 plan.damage = Some(damage);
                 plan.outcome = Outcome::Applied;
             }
@@ -828,7 +869,11 @@ impl<W: Write> Engine<W> {
             notice.commit(self);
         }
         *native = plan.native_after;
-        Ok(plan.consequences.map_or_else(Vec::new, |c| c.commit(self)))
+        let mut messages = plan.consequences.map_or_else(Vec::new, |c| c.commit(self));
+        if let Some(assists) = plan.assists {
+            messages.extend(assists.commit(self)?);
+        }
+        Ok(messages)
     }
 }
 
@@ -955,8 +1000,8 @@ pub const MAX_CHARACTER_EFFECTS: usize = 2048;
 type NativeMap = std::collections::BTreeMap<u32, NativeState>;
 #[derive(PartialEq, Eq)]
 struct Topology {
-    humans: std::collections::BTreeMap<String, (u32, u16, u64, String)>,
-    bots: std::collections::BTreeMap<u16, (u32, u16, u32)>,
+    humans: std::collections::BTreeMap<String, (u32, u16, u64, String, u8)>,
+    bots: std::collections::BTreeMap<u16, (u32, u16, u32, u8)>,
 }
 impl Topology {
     fn capture<W: Write>(engine: &Engine<W>) -> Self {
@@ -973,6 +1018,7 @@ impl Topology {
                             actor.reservation.player,
                             actor.allocation_sequence,
                             format!("{:?}", actor.life),
+                            actor.team(),
                         ),
                     )
                 })
@@ -988,6 +1034,7 @@ impl Topology {
                             bot.target.runtime.map_or(0, |r| r.generation),
                             bot.health,
                             bot.allocation_generation,
+                            bot.target.squad.team(),
                         ),
                     )
                 })
@@ -1210,43 +1257,16 @@ impl<W: Write> Engine<W> {
                             engine,
                             source,
                             now,
-                            firearm_assists::Fighter {
-                                index: target.character_id as u16,
-                                reservation: plan.expected.reservation.as_deref(),
-                                generation: target.generation,
-                            },
+                            plan.fighter(),
                             damage.health_quarter_points == 0,
                         )
                     });
-                let statistic = assist
-                    .as_ref()
-                    .map(|assist| {
-                        assist.check_before_record(engine)?;
-                        let victim_position = if plan.expected.reservation.is_some() {
-                            engine.acquisition_character_position(target).ok()
-                        } else {
-                            engine
-                                .bot_registry
-                                .bots
-                                .get(&(target.character_id as u16))
-                                .and_then(|bot| bot.target.runtime)
-                                .map(|runtime| {
-                                    runtime.physical_position().map(|value| value as f32)
-                                })
-                        };
-                        events::plan_bot_firearm_assists(engine, assist, victim_position)
-                    })
-                    .transpose()?;
-                let mut effect_audit = plan.audit().clone();
-                messages.extend(engine.commit_acquisition_character_effect(plan, state)?);
-                if let (Some(assist), Some(statistic)) = (assist, statistic) {
-                    effect_audit["assists"] = json!(assist.audit());
-                    statistic.validate()?;
-                    effect_audit["assist_settlement"] = statistic.audit();
-                    messages.extend(statistic.commit(engine));
-                    assist.install(engine)?;
+                if let Some(assist) = assist {
+                    plan.assists =
+                        Some(assist.stage(engine, plan.position(engine), &mut plan.audit)?);
                 }
-                audit.push(effect_audit);
+                audit.push(plan.audit().clone());
+                messages.extend(engine.commit_acquisition_character_effect(plan, state)?);
             }
             Ok((audit, messages))
         })
@@ -1315,7 +1335,7 @@ impl<W: Write> Engine<W> {
         native: &mut NativeMap,
     ) -> Vec<OutboundMessage> {
         candidate.state.install(self);
-        self.prune_firearm_assist_victims();
+        self.prune_firearm_assist_victims(candidate.now);
         *native = candidate.native;
         candidate.messages
     }

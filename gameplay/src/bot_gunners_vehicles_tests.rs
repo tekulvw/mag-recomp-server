@@ -1051,3 +1051,47 @@ fn a_client_that_missed_the_last_gunner_is_told_the_gun_is_full_and_free() {
     assert_eq!((rows[0].0, rows[0].1.primary), (vehicle, full));
     assert_eq!(rows[0].1.yaw, turret.shown().yaw);
 }
+
+#[test]
+fn v212_assist_bot_gunner_shares_kill_with_confirmed_driver() {
+    for confirmed in [false, true] {
+        let mut scene = scene(Escort);
+        let engine = &mut scene.engine;
+        engine.enable_test_vehicle_assists();
+        walk_to(engine, from_middle([4., 0., -3.]), 1010);
+        assert_eq!(
+            ask(engine, &mut Clients::default(), scene.vehicle, 0, 1020),
+            None
+        );
+        let driver = engine.active.as_mut().unwrap();
+        driver.owner_fields.state =
+            confirmed.then(|| driver.ground_seat.unwrap().character_state());
+        driver.reservation.character.assist_rewards_enabled = Some(true);
+        driver.reservation.character.account_id = Some("synthetic-driver".into());
+        driver.reservation.character.character_id = Some(42);
+        assert!(engine.ground_driver_authority(engine.active.as_ref().unwrap(), scene.vehicle));
+        run(engine, 1050, 9000);
+        assert_eq!(engine.bot_registry.bots[&scene.gunner].firearm_kd.kills, 1);
+        assert_eq!(
+            engine
+                .active
+                .as_ref()
+                .unwrap()
+                .reward_statistics
+                .get(&firearm_assists::STAT)
+                .copied()
+                .unwrap_or(0),
+            i32::from(confirmed)
+        );
+        assert_eq!(
+            engine
+                .pending_reward_batch()
+                .iter()
+                .filter(
+                    |r| r.kind == progression::RewardKind::EnemyKillAssist && r.character_id == 42
+                )
+                .count(),
+            usize::from(confirmed)
+        );
+    }
+}

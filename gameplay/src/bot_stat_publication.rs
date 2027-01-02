@@ -244,6 +244,7 @@ mod tests {
         let (engine, slot) = fixture();
         let mut engine = engine
             .with_firearm_assist_rules(crate::firearm_assists::Rules {
+                v212: None,
                 schema_version: 1,
                 application_id: 20231,
                 assist_timeout_ms: 17,

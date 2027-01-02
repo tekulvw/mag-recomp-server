@@ -1252,6 +1252,7 @@ impl<W: Write> Engine<W> {
                             world,
                             attacker,
                             source_team: output.bot_plant.map(|origin| origin.team),
+                            command_allocation: None,
                             damage: item_catalog::TargetDamageParameters {
                                 amount: blast.damage,
                                 armor_pierce: 0.,
@@ -1373,6 +1374,21 @@ impl DamageOutput<'_> {
             .ok_or("domination_ground_blast_runtime_missing")?
             .apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
         if !changes.is_empty() {
+            if let Some((id, strike_world, side)) = engine.active_ability_damage_team
+                && (id, strike_world) == (attacker, world)
+                && engine.active.iter().chain(engine.peers.values()).any(|a| {
+                    a.reservation.world == world
+                        && a.team() == side
+                        && id == 0x0380_0000 | u32::from(a.reservation.player)
+                })
+                && let Some(vehicle) = engine
+                    .ground_runtime
+                    .as_ref()
+                    .and_then(|r| r.get(key.index))
+            {
+                let hit = firearm_assists::VehicleDamage::ground(vehicle, team);
+                engine.credit_vehicle_hits(world, attacker as u16, vec![hit], self.now);
+            }
             self.ground_changes.insert(key.index);
             self.audit
                 .push(json!({"op":"domination_ground_radial_damage",
@@ -2886,6 +2902,54 @@ impl SequenceCollisionState {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn v212_assist_command_blast_hits_ground() {
+        let mut engine = combined_ground_rocket_fixture(true);
+        engine.enable_test_vehicle_assists();
+        let actor = engine.active.as_ref().unwrap();
+        let world = actor.reservation.world;
+        let attacker = 0x0380_0000 | u32::from(actor.reservation.player);
+        engine.active_ability_damage_team = Some((attacker, world, actor.team()));
+        let vehicle = engine.ground_runtime.as_ref().unwrap().get(0).unwrap();
+        let before = vehicle.health_hp();
+        let target = GroundBlastTarget {
+            key: vehicle.key,
+            world,
+            team: engine.current_ground_vehicle(0).unwrap().team,
+        };
+        let policy = engine
+            .domination_gameplay
+            .as_ref()
+            .unwrap()
+            .state
+            .ground_damage
+            .clone();
+        let mut output = DamageOutput {
+            now: Duration::from_secs(1),
+            native: &mut BTreeMap::new(),
+            audit: vec![],
+            messages: vec![],
+            ground_policy: Some(&policy),
+            ground_changes: BTreeSet::new(),
+            helo_doses: vec![],
+            bot_plant: None,
+        };
+        output
+            .apply_ground(&mut engine, target, attacker, 50., 1.)
+            .unwrap();
+        assert!(
+            engine
+                .ground_runtime
+                .as_ref()
+                .unwrap()
+                .get(0)
+                .unwrap()
+                .health_hp()
+                < before
+        );
+        engine.assert_active_contributed(0x0100_0000);
+    }
 
     #[test]
     fn command_blast_falloff_retains_authored_edge_values_after_overlap() {

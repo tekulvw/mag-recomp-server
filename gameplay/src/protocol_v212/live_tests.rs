@@ -1446,3 +1446,25 @@ fn bot_crews_take_turrets_escorts_and_apcs_and_refuse_the_rest() {
         assert_eq!(config.err(), error, "{families} {value}");
     }
 }
+
+#[test]
+fn v212_assist_scoreboard_and_results_keep_separate_counters_and_xp() {
+    let row = protocol::StatUpdate {
+        character_index: 7,
+        stats: [
+            (2, 13),
+            (11, 1),
+            (crate::firearm_assists::VEHICLE_STAT, 2),
+            (crate::firearm_assists::TURRET_STAT, 3),
+        ]
+        .into_iter()
+        .map(|(stat, value)| protocol::StatValue { stat, value })
+        .collect(),
+    }
+    .encode_with_profile(WireProfileCatalog::embedded().profile(20231).unwrap())
+    .unwrap();
+    let mut expected = vec![2, 0x15, 0, 7, 5, 2, 13, 15, 1, 23, 2, 26, 3, 3, 13, 0];
+    assert_eq!(one(dialect().outbound(&row)), expected);
+    *expected.last_mut().unwrap() = 0x80;
+    assert_eq!(one(dialect().final_sheet(&row)), expected);
+}

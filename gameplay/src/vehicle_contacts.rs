@@ -301,6 +301,7 @@ struct Planned {
     reservation: Option<String>,
     generation: u32,
     death: Option<events::BotKilledHuman>,
+    assists: Option<firearm_assists::Settlement>,
     receipt: Value,
 }
 
@@ -480,7 +481,7 @@ impl<W: Write> Engine<W> {
         let mut receipt = json!({"op":"bot_run_over","timestamp_ms":now.as_millis() as u64,
             "vehicle_id":vehicle_id,"driver":driver.index,"driver_generation":driver.generation,
             "target_id":defender});
-        let Some(impact) = events::plan_vehicle_impact(
+        let Some(mut impact) = events::plan_vehicle_impact(
             self,
             &self.plan_leadership(now)?,
             &events::ImpactSource {
@@ -520,7 +521,21 @@ impl<W: Write> Engine<W> {
         receipt["health_before_quarter_points"] = json!(health);
         receipt["killed"] = json!(impact.killed);
         receipt["bot_firearm_kd"] = json!(impact.bot_kd.as_ref().map(|kd| kd.audit()));
+        let assists = impact
+            .assists
+            .take()
+            .map(|assist| {
+                let position = match victim {
+                    events::ImpactVictim::Human(player) => {
+                        self.frago_character_position(player, frago::Frame::default())
+                    }
+                    events::ImpactVictim::Bot(bot) => Some(frago::point(bot.position)),
+                };
+                assist.stage(self, position, &mut receipt)
+            })
+            .transpose()?;
         Ok(Some(Planned {
+            assists,
             impact,
             reservation,
             generation,
@@ -556,6 +571,7 @@ impl<W: Write> Engine<W> {
             reservation,
             generation,
             death,
+            assists,
             receipt: _,
         } = planned;
         if let Some(reservation) = &reservation {
@@ -584,21 +600,26 @@ impl<W: Write> Engine<W> {
         if let Some(notice) = impact.notice {
             notice.commit(self);
         }
-        if let Some(death) = death {
-            // After the notice, in the same queue.
-            for row in death.install(self)? {
-                if let Some(player) = self
-                    .active
-                    .iter_mut()
-                    .chain(self.peers.values_mut())
-                    .find(|player| player.reservation.id == row.reservation_id)
-                {
-                    let row = protocol::decode_hex(&row.payload_hex);
-                    player.queue_round(match_flow::Publication::Application(row));
-                }
+        let mut rows = death
+            .map(|plan| plan.install(self))
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(assists) = assists {
+            rows.extend(assists.commit(self)?);
+        }
+        // After the notice, in the same queue.
+        for row in rows {
+            if let Some(player) = self
+                .active
+                .iter_mut()
+                .chain(self.peers.values_mut())
+                .find(|player| player.reservation.id == row.reservation_id)
+            {
+                let row = protocol::decode_hex(&row.payload_hex);
+                player.queue_round(match_flow::Publication::Application(row));
             }
         }
-        self.prune_firearm_assist_victims();
+        self.prune_firearm_assist_victims(now);
         self.vehicle_contacts.note_hit(victim, now);
         Ok(())
     }

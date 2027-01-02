@@ -50,6 +50,8 @@ impl ProgressionSnapshot {
 pub enum RewardKind {
     EnemyKilled,
     EnemyKillAssist,
+    EnemyVehicleAssist,
+    EnemyTurretAssist,
     EnemyFinished,
     TeammateHealed,
     TeammateResuscitated,

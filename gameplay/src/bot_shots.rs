@@ -154,16 +154,23 @@ impl<W: Write> Engine<W> {
             resolved,
         } = shot;
         // Without the grant the death notice would be left out in silence.
-        if matches!(weapon, death_notifications::Weapon::MountedPrimary(_))
-            && self
-                .gun_of_bot(shooter.life.id, shooter.life.generation)
-                .is_none()
-        {
-            return Err("bot_shot_requires_a_turret_grant");
-        }
+        let mount = if matches!(weapon, death_notifications::Weapon::MountedPrimary(_)) {
+            Some(
+                self.gun_of_bot(shooter.life.id, shooter.life.generation)
+                    .ok_or("bot_shot_requires_a_turret_grant")?,
+            )
+        } else {
+            None
+        };
+        let prepare =
+            if self.v212.is_some() && matches!(mount, Some(bot_gunners::GunMount::Ground(_))) {
+                firearm_assists::Plan::prepare_bot_ground_primary
+            } else {
+                firearm_assists::Plan::prepare
+            };
         let mut firearm_assists = None;
         let mut assist_statistics = None;
-        if let Some(assists) = firearm_assists::Plan::prepare(
+        if let Some(assists) = prepare(
             self,
             world,
             now,

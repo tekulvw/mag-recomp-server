@@ -235,11 +235,26 @@ Cutover, with no matches running:
    the import shows up here; `import --replace` then brings the database up to date.
 4. Set `characterStore.backend: postgres` and roll Medius.
 
-To roll back, stop play, run
-`mag-admin character-store export --to /accounts/characters.json --replace`, then
-set `characterStore.backend: json`. To cut over again later, import with
+**Before exporting vehicle or turret assist receipts**, use this lobby
+version or newer for both export and JSON play. An older exporter writes
+the file before failing with `Malformed immutable reward receipt`. A single
+such receipt makes the JSON store unreadable for every account on older
+lobbies. The only recovery on those versions is to restore a backup from
+before the first such receipt.
+
+To switch from PostgreSQL back to JSON, finish matches and let rewards settle.
+Run `mag-admin character-store export --to /accounts/characters.json --replace`
+and confirm verification succeeds before setting `characterStore.backend: json`.
+To cut over again later, import with
 `--replace --discard-postgres-changes`. The database then holds rows the server wrote
 before the rollback, which the export already carried into the JSON store.
+
+Follow the [assist rollout and rollback order](firearm-assist-credit.md#rollout-and-rollback)
+for either backend. Upgrade all lobbies, then workers, then enable
+`--firearm-assist-rules`. An older lobby rejects the whole worker reply
+if it lists even one pending vehicle or turret assist reward. To downgrade,
+finish matches, let rewards settle, remove the flag and its path, then roll
+back workers. Downgrade lobbies last and only on PostgreSQL.
 
 ## Admin API
 

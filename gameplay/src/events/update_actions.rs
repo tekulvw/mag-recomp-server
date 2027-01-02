@@ -186,25 +186,6 @@ pub(super) fn plan_pending_damage<W: Write>(
                     .plan_human_damage(victim, pending.damage.amount_hp, resolved, now)?;
             resolved = model;
             human_life = Some(life);
-            if ctx.accepted_owner_route
-                && let PendingDamageSource::OrdinaryRetailFrag { owner, .. } = pending.source
-                && let Some(assists) = firearm_assists::Plan::prepare_ordinary_frag(
-                    ctx.engine,
-                    now,
-                    active,
-                    owner,
-                    victim,
-                    resolved.health_quarter_points == 0,
-                )
-            {
-                let frame = plan.frago_frame(ctx.engine);
-                let victim_position = ctx.engine.frago_character_position(victim, frame);
-                plan.combat
-                    .new_rewards
-                    .extend(assists.rewards(ctx.engine, victim_position, frame));
-                statistics::firearm_assists(plan, &assists);
-                plan.combat.firearm_assists = Some(assists);
-            }
             if matches!(victim.life,CharacterLife::Incapacitated{downed,..} if !downed.is_expired(now))
                 && matches!(life, CharacterLife::AwaitingRespawn { .. })
                 && let Some(killer) = ctx
@@ -231,6 +212,34 @@ pub(super) fn plan_pending_damage<W: Write>(
                     ));
                 }
             }
+        }
+        if ctx.accepted_owner_route
+            && let PendingDamageSource::OrdinaryRetailFrag { owner, .. } = pending.source
+            && let Some(target) = human_target
+                .map(firearm_assists::Fighter::human)
+                .or_else(|| {
+                    ctx.engine.v212?;
+                    registry_target.map(|bot| firearm_assists::Fighter {
+                        index: bot.object_index,
+                        reservation: None,
+                        generation: bot.generation,
+                    })
+                })
+            && let Some(assists) = firearm_assists::Plan::prepare_retained_hit(
+                ctx.engine,
+                now,
+                active,
+                owner,
+                target,
+                resolved.health_quarter_points == 0,
+            )
+        {
+            plan.stage_assists(
+                ctx.engine,
+                assists,
+                human_target,
+                registry_target.map(|bot| bot.position),
+            );
         }
         let lethal = resolved.health_quarter_points == 0;
         if pending.source == PendingDamageSource::Falling

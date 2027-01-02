@@ -162,6 +162,7 @@ impl HeloDamageProfile {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct HullDamage {
+    pub(crate) life: u32,
     hp: f32,
     pub(crate) wire: replication::VehicleDamage,
     pub(crate) state: replication::VehicleState,
@@ -180,6 +181,7 @@ pub(crate) struct DamageDose {
 impl HullDamage {
     pub(crate) fn fresh(quarters: u16) -> Self {
         Self {
+            life: 0,
             hp: f32::from(quarters) / 4.0,
             wire: replication::VehicleDamage {
                 last_location_and_type: 0,
@@ -314,6 +316,7 @@ impl HullDamage {
                 && self.destroyed_age > profile.destruction.effect_seconds
             {
                 let mut reset = Self::fresh((profile.max_health * 4.0) as u16);
+                reset.life = self.life.wrapping_add(1);
                 reset.state = Destroyed;
                 *self = reset;
                 return Ok(HullTransition::Recovered);
@@ -496,9 +499,16 @@ pub(crate) struct RadialDose {
     pub world: u32,
     pub attacker: u32,
     pub source_team: Option<u8>,
+    pub command_allocation: Option<u64>,
     pub damage: TargetDamageParameters,
     pub scale: f32,
     pub source_object: u32,
+}
+
+pub(crate) struct RadialResult {
+    pub packets: Vec<Vec<u8>>,
+    pub audit: Vec<serde_json::Value>,
+    pub command_hits: Vec<(u32, u16, firearm_assists::VehicleDamage)>,
 }
 
 impl<W: Write> Engine<W> {
@@ -509,7 +519,8 @@ impl<W: Write> Engine<W> {
         catalog: &structure_catalog::StructureCatalog,
         doses: &[RadialDose],
         now: Duration,
-    ) -> Result<(Vec<Vec<u8>>, Vec<serde_json::Value>), &'static str> {
+    ) -> Result<RadialResult, &'static str> {
+        let mut command_hits = Vec::new();
         let mut changed = BTreeMap::new();
         let mut audit = Vec::new();
         for dose in doses {
@@ -546,6 +557,22 @@ impl<W: Write> Engine<W> {
                     user_data: 0,
                 },
             )? {
+                // Keep each successful hit in order, even if the packet coalesces
+                // several commanders' doses. A later invalid dose rejects the batch.
+                if let Some(allocation) = dose.command_allocation
+                    && self.active.iter().chain(self.peers.values()).any(|a| {
+                        a.allocation_sequence == allocation
+                            && a.reservation.world == dose.world
+                            && Some(a.team()) == dose.source_team
+                            && dose.attacker == 0x0380_0000 | u32::from(a.reservation.player)
+                    })
+                {
+                    command_hits.push((
+                        dose.world,
+                        dose.attacker as u16,
+                        firearm_assists::VehicleDamage::helo(carrier),
+                    ));
+                }
                 changed.insert(dose.index, carrier.damage.wire);
                 audit.push(serde_json::json!({
                     "op": "domination_helo_radial_damage", "index": dose.index,
@@ -558,7 +585,11 @@ impl<W: Write> Engine<W> {
             .into_iter()
             .map(|(index, wire)| damage_delta(index, None, Some(wire), now, self.wire_profile))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((packets, audit))
+        Ok(RadialResult {
+            packets,
+            audit,
+            command_hits,
+        })
     }
 }
 
@@ -654,6 +685,7 @@ impl<W: Write> Engine<W> {
                     world,
                     attacker,
                     source_team: None,
+                    command_allocation: None,
                     damage,
                     scale: blast.scale(distance)?,
                     source_object: ((16 + u32::from(terminal.slot)) << 24) | 0x0080_0000 | player,
@@ -663,7 +695,7 @@ impl<W: Write> Engine<W> {
         if doses.is_empty() {
             return Ok(None);
         }
-        let (packets, audit) =
+        let RadialResult { packets, audit, .. } =
             self.stage_helo_radial_doses(&mut fleet, rules, catalog, &doses, now)?;
         Ok(Some(PreparedGrenades {
             fleet,

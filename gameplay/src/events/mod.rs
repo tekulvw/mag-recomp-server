@@ -1170,6 +1170,15 @@ impl<W: Write> Engine<W> {
         mut plan: EventPlan,
         now: Duration,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
+        let vehicle_hits = self.vehicle_assist_damage(
+            plan.ground_runtime
+                .as_ref()
+                .filter(|_| plan.ground_damage_relay.is_some()),
+            plan.helo_runtime
+                .as_ref()
+                .filter(|_| !plan.helo_damage_relay.is_empty()),
+            plan.hospital_blast.as_ref().map(|b| &b.patch),
+        );
         let previously_driving = self.active_ground_drivers();
         let takes_seat = plan.session.takes_seat();
         let respawned = plan.replication.spawn_delta.is_some();
@@ -1943,7 +1952,8 @@ impl<W: Write> Engine<W> {
         if let Some(assists) = plan.combat.firearm_assists {
             assists.install(self)?;
         }
-        self.prune_firearm_assist_victims();
+        self.credit_vehicle_hits(event.world_id, event.player_id, vehicle_hits, now);
+        self.prune_firearm_assist_victims(now);
         if let Some(packet) = plan.hospital_redeploy_ownership {
             for recipient in self
                 .active

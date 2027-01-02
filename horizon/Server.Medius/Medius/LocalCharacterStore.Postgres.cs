@@ -555,7 +555,7 @@ namespace Server.Medius
             string field = Has(document.ExtensionData) ? "document"
                 : document.Characters.Any(c => Has(c.ExtensionData)) ? "character"
                 : document.Characters.Any(c => c.Loadouts?.Any(l => Has(l.ExtensionData)) == true) ? "loadout"
-                : document.RewardReceipts?.Values.Any(r => Has(r.ExtensionData) || Has(r.Snapshot.ExtensionData)) == true ? "reward receipt"
+                : document.RewardReceipts?.Values.Any(r => r.OpaqueJson != null || Has(r.ExtensionData) || Has(r.Snapshot.ExtensionData)) == true ? "reward receipt"
                 : document.MatchRewardProgress?.Values.Any(r => Has(r.ExtensionData)) == true ? "match row"
                 : document.VoiceSanctions?.Any(s => Has(s.ExtensionData)) == true ? "voice sanction" : null;
             if (field != null)

@@ -11,6 +11,10 @@ namespace Server.Medius
     public sealed class MagProgressionCatalog
     {
         internal const string RepairRewardKind = "repair_units";
+        internal const string VehicleAssist = "enemy_vehicle_assist";
+        internal const string TurretAssist = "enemy_turret_assist";
+        internal bool VehicleAssistRewardsEnabled => _optionalActionAwards.ContainsKey(VehicleAssist) &&
+            _optionalActionAwards.ContainsKey(TurretAssist);
         internal const string AssistRewardKind = "enemy_kill_assist";
         private sealed class LevelRow { public int Threshold; public byte Points; }
         private readonly SortedDictionary<byte, LevelRow> _levels = new SortedDictionary<byte, LevelRow>();
@@ -34,6 +38,7 @@ namespace Server.Medius
             { "motor_pools_destroyed", "MotorPoolsDestroyed" },
             { "escort_vehicle_delivered", "EscortVehicleDelivered" } };
         private static readonly Dictionary<string, string> OptionalActionAwardKeys = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { VehicleAssist, "EnemyVehicleAssist" }, { TurretAssist, "EnemyTurretAssist" },
             { "enemy_finished", "FinishingMoves" }, { "teammate_resuscitated", "Resuscitations" } };
         private static readonly Dictionary<string, string> VictoryModifierKeys = new Dictionary<string, string>(StringComparer.Ordinal) {
             { "match_major_victory", "MajorVictory" }, { "match_minor_victory", "MinorVictory" },
@@ -139,8 +144,11 @@ namespace Server.Medius
                     result._objectiveAwards.Add(entry.Key, value);
                 }
                 result.LoadExtendedObjectiveAwards(awards);
+                bool vehicleAssists = applicationId == 20231 && root.TryGetProperty("protocol_version", out var protocol) &&
+                    protocol.ValueKind == JsonValueKind.Number && protocol.TryGetInt32(out int version) && version == 1793;
                 foreach (var entry in OptionalActionAwardKeys)
                 {
+                    if (!vehicleAssists && entry.Key is VehicleAssist or TurretAssist) continue;
                     if (!awards.TryGetProperty(entry.Value, out var authored)) continue;
                     float value = authored.GetSingle();
                     if (!float.IsFinite(value) || value < 0 || (double)value > int.MaxValue) throw new InvalidDataException("Invalid optional action reward field.");

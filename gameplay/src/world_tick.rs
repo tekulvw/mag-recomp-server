@@ -125,6 +125,7 @@ impl<W: Write> Engine<W> {
                 Phase::Projectiles,
                 self.tick_guided_warnings(now, wall)
             )?;
+            self.tick_vehicle_assists(now, wall)?;
             messages.extend(timed!(
                 self,
                 Phase::MatchClock,

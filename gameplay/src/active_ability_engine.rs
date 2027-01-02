@@ -206,6 +206,7 @@ struct Unit {
 }
 #[derive(Clone, Debug)]
 struct Running {
+    assist_owner: Option<(u64, u8)>,
     effect: Effect,
     invoker: u16,
     world: u32,
@@ -633,6 +634,8 @@ impl<W: Write> Engine<W> {
         next.effects.insert(
             key,
             Running {
+                assist_owner: (self.v212.is_some() && self.firearm_assists.enabled())
+                    .then_some((actor.allocation_sequence, actor.team())),
                 effect,
                 invoker: actor.reservation.player,
                 world: actor.reservation.world,
@@ -733,6 +736,8 @@ impl<W: Write> Engine<W> {
         runtime.effects.insert(
             (scope, ability.code()),
             Running {
+                assist_owner: (self.v212.is_some() && self.firearm_assists.enabled())
+                    .then_some((actor.allocation_sequence, actor.team())),
                 effect: Effect::new(ability, side, now_ms, true, position, rules)?,
                 invoker: player,
                 world,
@@ -765,7 +770,10 @@ impl<W: Write> Engine<W> {
 
     fn command_source(&self, running: &Running) -> (u32, Option<crate::structure_damage::Source>) {
         let actor = self.active.iter().chain(self.peers.values()).find(|a| {
-            a.reservation.player == running.invoker
+            running
+                .assist_owner
+                .is_none_or(|identity| identity == (a.allocation_sequence, a.team()))
+                && a.reservation.player == running.invoker
                 && a.reservation.id == running.reservation
                 && a.reservation.world == running.world
         });
@@ -822,7 +830,9 @@ impl<W: Write> Engine<W> {
             Vec::new()
         };
         let attacker = self.command_source(running).0;
-        let team = u8::from(running.platoon >= 4);
+        let team = running
+            .assist_owner
+            .map_or(u8::from(running.platoon >= 4), |(_, team)| team);
         let previous = self
             .active_ability_damage_team
             .replace((attacker, running.world, team));
@@ -846,6 +856,10 @@ impl<W: Write> Engine<W> {
             }
             for dose in &mut commit.helo_doses {
                 dose.source_team = Some(team);
+                if self.firearm_assists.vehicle_rules().is_some() {
+                    dose.command_allocation =
+                        running.assist_owner.map(|(allocation, _)| allocation);
+                }
             }
             Ok(commit)
         })();
@@ -1387,10 +1401,12 @@ impl<W: Write> Engine<W> {
                     runtime.gas.register(
                         volume,
                         crate::active_ability_gas_world::GasSource {
-                            allocation: None,
+                            allocation: running.assist_owner.map(|(allocation, _)| allocation),
                             attacker,
                             world: running.world,
-                            team: u8::from(running.platoon >= 4),
+                            team: running
+                                .assist_owner
+                                .map_or(u8::from(running.platoon >= 4), |(_, team)| team),
                             reservation: running.reservation.clone(),
                         },
                         now,

@@ -569,6 +569,7 @@ impl HospitalPlacements {
 
 #[derive(Clone)]
 struct Bunker {
+    assist_generation: u32,
     id: String,
     spawn: u16,
     faction: u8,
@@ -766,6 +767,23 @@ struct HospitalDamageState {
 }
 
 impl HospitalDamagePatch {
+    pub(crate) fn assist_damage<'a>(
+        &'a self,
+        world: &'a BunkerWorld,
+    ) -> impl Iterator<Item = firearm_assists::VehicleDamage> + 'a {
+        self.changes.iter().filter_map(|(index, state)| {
+            let old = world.bunkers.get(index)?;
+            (state.health.hp() < old.health.hp()).then(|| {
+                firearm_assists::VehicleDamage::turret(
+                    *index,
+                    old.assist_generation,
+                    old.team,
+                    state.damage,
+                )
+            })
+        })
+    }
+
     pub(crate) fn install(self, world: &mut BunkerWorld) {
         for (index, state) in self.changes {
             let bunker = world
@@ -912,6 +930,7 @@ impl BunkerWorld {
             bunkers.insert(
                 bunkers.len() as u16,
                 Bunker {
+                    assist_generation: 0,
                     id: p.catalog_id,
                     spawn,
                     faction: profile.faction,
@@ -1017,6 +1036,7 @@ impl BunkerWorld {
             bunkers.insert(
                 placement.object_index,
                 Bunker {
+                    assist_generation: 0,
                     id: format!("{:08x}", placement.spawn_token),
                     spawn: placement.spawn_index,
                     faction,
@@ -1160,6 +1180,22 @@ impl BunkerWorld {
                 destroys_turret: false,
                 restores_turret: false,
             }))
+    }
+
+    pub(crate) fn turret_assist_damage(
+        &self,
+        index: u16,
+    ) -> Option<firearm_assists::VehicleDamage> {
+        let bunker = self.bunkers.get(&index)?;
+        let mut wire = bunker.damage;
+        wire.health_quarter_points = bunker.health.wire_health();
+        wire.conditions = bunker.health.conditions();
+        Some(firearm_assists::VehicleDamage::turret(
+            index,
+            bunker.assist_generation,
+            bunker.team,
+            wire,
+        ))
     }
 
     pub(crate) fn hospital_damageable(&self, index: u16) -> bool {
@@ -1414,6 +1450,7 @@ impl BunkerWorld {
             bunker.turret_destruction_started = false;
             if state_changed {
                 bunker.health = BunkerHealth::for_profile(&bunker.profile, &self.catalog)?;
+                bunker.assist_generation = bunker.assist_generation.wrapping_add(1);
                 bunker.damage.last_location_and_type = 0;
                 bunker.damage.last_attacker = u32::MAX;
             }
@@ -1906,6 +1943,11 @@ impl<W: Write> Engine<W> {
                 audit["weapon_item"] = json!(item_id);
                 audit["amount_hp"] = json!(amount);
                 self.record(audit, wall)?;
+                if packet.is_some()
+                    && let Some(hit) = candidate.turret_assist_damage(index)
+                {
+                    self.credit_vehicle_hits(world, attacker as u16, vec![hit], now);
+                }
                 self.bunker_world = Some(candidate);
                 if let Some(active) = self.active.as_mut() {
                     active.last_event = now;
@@ -2091,6 +2133,7 @@ impl<W: Write> Engine<W> {
                 next.health.repair(amount)?;
                 if next.turret_wrecked && !next.health.destroyed {
                     next.turret_wrecked = false;
+                    next.assist_generation = next.assist_generation.wrapping_add(1);
                     turret_restored = true;
                 }
                 // The health change is measured before quarter-point wire projection.
@@ -2234,6 +2277,15 @@ impl<W: Write> Engine<W> {
                     self.active.as_mut().unwrap().remember(packet.clone())?;
                 }
                 self.active.as_mut().unwrap().last_event = now;
+                if !repair && !pending && !critical && amount > 0. {
+                    let hit = firearm_assists::VehicleDamage::turret(
+                        index,
+                        next.assist_generation,
+                        next.team,
+                        next.damage,
+                    );
+                    self.credit_vehicle_hits(world, player, vec![hit], now);
+                }
                 self.bunker_world
                     .as_mut()
                     .unwrap()
