@@ -220,6 +220,7 @@ impl<W: std::io::Write> crate::Engine<W> {
                     )?
                     .is_some();
                 if progressed {
+                    objectives.attribute_operation(key.0, actor);
                     triggers.remove_phantom(key)?;
                 }
             }

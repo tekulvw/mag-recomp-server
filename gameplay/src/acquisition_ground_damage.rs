@@ -311,6 +311,7 @@ impl<W: Write> Engine<W> {
         let packet = if changes.is_empty() {
             None
         } else {
+            after.bind_attacker(index, Some(actor.allocation_sequence));
             self.encode_ground_changes(&after, &[(index, 1 << 18)].into(), now)?
         };
         let audit = json!({
@@ -446,6 +447,7 @@ impl<W: Write> Engine<W> {
                     .apply_grenade_damage(key, amount, attacker, source)?
                     .is_empty()
                 {
+                    runtime.bind_attacker(index, Some(actor.allocation_sequence));
                     changes.insert(index, 1 << 18);
                 }
                 audit.push(json!({"vehicle_index":index,"slot":terminal.slot,"generation":terminal.generation,

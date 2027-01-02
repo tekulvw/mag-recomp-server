@@ -17,6 +17,7 @@ pub(crate) struct HospitalBlastCandidate {
 }
 
 struct HospitalBlastCredit {
+    allocation: u64,
     world: u32,
     attacker: u32,
     team: u8,
@@ -78,6 +79,7 @@ impl<W: Write> Engine<W> {
         }
         self.prepare_hospital_vehicle_blasts(
             HospitalBlastCredit {
+                allocation: actor.allocation_sequence,
                 world: actor.reservation.world,
                 attacker: 0x0380_0000 | player,
                 team: actor.team(),
@@ -123,6 +125,7 @@ impl<W: Write> Engine<W> {
         let attacker = self.hospital_rocket_blast_attacker(source)?;
         self.prepare_hospital_vehicle_blasts(
             HospitalBlastCredit {
+                allocation: source.allocation_sequence,
                 world: source.world,
                 attacker,
                 team: source.team,
@@ -293,6 +296,7 @@ impl<W: Write> Engine<W> {
                             radial_scale: scale,
                             source_team: credit.team,
                             attacker: credit.attacker,
+                            allocation: credit.allocation,
                             location,
                             user_data,
                         },

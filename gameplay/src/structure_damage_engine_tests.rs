@@ -120,7 +120,11 @@ fn state(engine: &Engine<Vec<u8>>) -> ObjectiveState {
 #[test]
 fn timed_cluster_crosses_the_threshold_then_ordinary_objective_ticks_arm_and_complete() {
     let mut engine = armed_world();
-    assert_eq!(actor_mut(&mut engine, 0).team(), 1);
+    let actor = actor_mut(&mut engine, 0);
+    assert_eq!(actor.team(), 1);
+    actor.reservation.character.account_id = Some("synthetic-invoker".into());
+    actor.reservation.character.character_id = Some(71);
+    let allocation = actor.allocation_sequence;
     let first = strike(&mut engine, 47, "Accumulated", false);
     engine
         .record_acquisition_character_effects(first, &mut BTreeMap::new(), 1)
@@ -144,6 +148,7 @@ fn timed_cluster_crosses_the_threshold_then_ordinary_objective_ticks_arm_and_com
         .record_acquisition_character_effects(third, &mut BTreeMap::new(), 1)
         .unwrap();
 
+    actor_mut(&mut engine, 0).allocation_sequence += 1;
     let world = engine.objective_world.as_mut().unwrap();
     for (millis, expected) in [
         (64, ARMING),
@@ -161,6 +166,7 @@ fn timed_cluster_crosses_the_threshold_then_ordinary_objective_ticks_arm_and_com
     assert_eq!(entries[0].reward_actor, None);
     assert_eq!(entries[1].reward_actor, Some(0));
     assert_eq!(entries[2].reward_actor, Some(0));
+    assert_eq!(entries[2].blast_allocation, Some(allocation));
     assert!(world.take_reward_actions().is_empty());
 }
 
@@ -260,6 +266,7 @@ fn precision_source_uses_the_allocated_slot_at_request_time() {
         assert_eq!(entries[1].reward_actor, None);
         assert_eq!(entries[2].reward_actor, credited);
         assert_eq!(entries[2].delta.state_actor.actor_index, u16::MAX);
+        assert_eq!(entries[2].blast_allocation, None);
     }
 }
 
@@ -326,4 +333,37 @@ fn trigger_damage_and_owner_callback_do_not_require_a_source_position_sample() {
         .unwrap();
     assert_eq!(second[0]["owner_progressed"], true);
     assert_eq!(objectives.state(STRUCTURAL), Some(ARMING));
+}
+
+#[test]
+fn vehicle_xp_precision_keeps_its_allocation_across_structural_entries() {
+    let mut engine = armed_world();
+    let mut world = engine.objective_world.take().unwrap();
+    let actor = actor_mut(&mut engine, 0);
+    let allocation = actor.allocation_sequence;
+    engine
+        .stage_precision_strike(
+            &mut world,
+            &[crate::active_ability_precision::PrecisionTarget {
+                object_index: STRUCTURAL,
+                team: 0,
+            }],
+            0x0c80_0000 | u32::from(STRUCTURAL),
+            Some(structure_damage::Source {
+                player: 0,
+                generation: 1,
+            }),
+            0,
+            1,
+        )
+        .unwrap();
+    actor_mut(&mut engine, 0).allocation_sequence += 1;
+    for ms in 100..103 {
+        let now = Duration::from_millis(ms);
+        world.begin_native_tick(now);
+        world.tick_native_object(STRUCTURAL, now, &BTreeMap::new());
+    }
+    let entry = world.take_native_entries().pop().unwrap();
+    assert!(entry.requires_authored_explosion());
+    assert_eq!(entry.blast_allocation, Some(allocation));
 }

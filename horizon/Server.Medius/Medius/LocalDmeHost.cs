@@ -23,6 +23,7 @@ namespace Server.Medius
         sealed class Reservation
         {
             public string Id; public uint AccountId; public string Account; public uint CharacterId; public Action<MagCharacterRecord> Notify; public DmeClient Client; public DateTime Deadline; public byte Faction; public bool Accepted; public bool Claimed; public bool Invalidated; public string ReleaseReason; public string TerminalMatchId; public bool FragoActionBonusEnabled; public bool FragoObjectiveBonusEnabled; public bool ExtendedObjectiveRewardsEnabled; public bool RepairRewardsEnabled; public bool AssistRewardsEnabled; public bool AssistFragoBonusEnabled;
+            public bool VehicleRewardsEnabled; public bool VehicleFragoBonusEnabled;
             public MagMlsSession QueueSession;
             public MagJoinGameRequest QueueRequest;
             // This human's DME UDP port, held until its transport has stopped.
@@ -103,6 +104,7 @@ namespace Server.Medius
         bool _supportsExtendedObjectiveRewards;
         bool _supportsRepairRewards;
         bool _supportsAssistRewards;
+        bool _supportsVehicleRewards;
         bool _ready; bool _started; bool _disposed;
         bool _ownsIntegratedDme;
         public DmeWorld World { get; private set; }
@@ -275,6 +277,7 @@ namespace Server.Medius
             _supportsFragoObjectiveBonus = hello.Capabilities.Contains("frago_objective_bonus_v1", StringComparer.Ordinal);
             _supportsExtendedObjectiveRewards = hello.Capabilities.Contains("extended_objective_rewards_v1", StringComparer.Ordinal);
             _supportsRepairRewards = hello.Capabilities.Contains("repair_rewards_v1", StringComparer.Ordinal);
+            _supportsVehicleRewards = hello.Capabilities.Contains("vehicle_destroyed_rewards_v1", StringComparer.Ordinal);
             _supportsAssistRewards = hello.Capabilities.Contains("assist_rewards_v1", StringComparer.Ordinal);
             _supportsWorldStreamResume = hello.SupportsWorldStreamResume;
             _supportsEventReplay = hello.SupportsEventReplay;
@@ -581,6 +584,8 @@ namespace Server.Medius
             StoredCharacter character, MagCharacterRecord record, GameplayAdmissionLoadouts admissionLoadouts, DmeClient client)
         {
         var progressionCatalog = _store.ProgressionCatalog;
+        bool vehicleRewardsEnabled = _supportsVehicleRewards && _applicationId == 20231 &&
+            Program.Settings.MagProtocolVersion == 1740 && progressionCatalog?.VehicleRewardsEnabled == true;
         bool assistRewardsEnabled = _supportsAssistRewards && _applicationId == 20231 && progressionCatalog?.AssistRewardsEnabled == true;
         var reservation = new Reservation {
             Id = Id(), AccountId = character.Id, Account = session.AuthenticatedAccount, CharacterId = character.Id,
@@ -592,6 +597,8 @@ namespace Server.Medius
             ExtendedObjectiveRewardsEnabled = _supportsExtendedObjectiveRewards && _applicationId == 20231 &&
                 progressionCatalog?.ExtendedObjectiveRewardsEnabled == true,
             RepairRewardsEnabled = _supportsRepairRewards && _applicationId == 20231 && progressionCatalog?.RepairRewardsEnabled == true,
+            VehicleRewardsEnabled = vehicleRewardsEnabled,
+            VehicleFragoBonusEnabled = vehicleRewardsEnabled && _supportsFragoKillBonus && progressionCatalog.FragoBonusEnabled,
             AssistRewardsEnabled = assistRewardsEnabled,
             AssistFragoBonusEnabled = assistRewardsEnabled && _supportsFragoKillBonus && progressionCatalog?.FragoBonusEnabled == true
         };
@@ -616,6 +623,8 @@ namespace Server.Medius
             admissionCharacter["extended_objective_rewards_enabled"] = reservation.ExtendedObjectiveRewardsEnabled;
         if (_supportsRepairRewards)
             admissionCharacter["repair_rewards_enabled"] = reservation.RepairRewardsEnabled;
+        if (_supportsVehicleRewards)
+            admissionCharacter["vehicle_destroyed_rewards_enabled"] = reservation.VehicleRewardsEnabled;
         if (_supportsAssistRewards)
             admissionCharacter["assist_rewards_enabled"] = reservation.AssistRewardsEnabled;
             return (reservation, admissionCharacter);

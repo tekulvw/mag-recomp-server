@@ -25,6 +25,8 @@ struct Effects<'a> {
 }
 
 pub(crate) struct GroundFrame<'a> {
+    pub assignments: Option<&'a [Option<domination_gameplay_effects::OwnedAssignment>]>,
+    pub helo: Option<&'a domination_helo::FleetRuntime>,
     pub now: Duration,
     pub dt: f32,
     pub waves: &'a mut VehicleWaves,
@@ -61,6 +63,8 @@ impl<W: Write> Engine<W> {
             .as_secs_f32();
         let update = self.stage_ground_updates(
             GroundFrame {
+                assignments: None,
+                helo: None,
                 now,
                 dt,
                 waves: runtime
@@ -304,8 +308,37 @@ impl<W: Write> Engine<W> {
                     }
                     *output.changes.entry(key.index).or_default() |= 1 << 5;
                 }
-                Effect::VehicleDestroyed { .. }
-                | Effect::RemovePhysics
+                Effect::VehicleDestroyed { attacker } => {
+                    let vehicle = self
+                        .ground_runtime
+                        .as_ref()
+                        .and_then(|g| g.get(key.index))
+                        .filter(|v| v.key == key && v.bot_plant_source.is_none());
+                    if let Some(v) = vehicle {
+                        let team = self
+                            .ground_vehicles
+                            .as_ref()
+                            .and_then(|c| c.vehicle(key.index))
+                            .ok_or("unknown_ground_vehicle")?
+                            .team;
+                        self.stage_vehicle_reward(
+                            vehicle_rewards::Destruction {
+                                object: key.object_id(),
+                                team,
+                                position: v.pose.position,
+                                attacker,
+                                allocation: v.attacker_allocation,
+                            },
+                            frago::Frame {
+                                helo: frame.helo,
+                                ..Default::default()
+                            },
+                            frame.assignments,
+                            &mut output.audit,
+                        )?;
+                    }
+                }
+                Effect::RemovePhysics
                 | Effect::AddPhysics
                 | Effect::ActivateHulk { .. }
                 | Effect::DeactivateHulk
@@ -356,6 +389,7 @@ impl<W: Write> Engine<W> {
         let position = source.pose.position;
         let mut work = self.collect_domination_blast(
             BlastSource::Ground {
+                allocation: source.attacker_allocation,
                 body_id: key.object_id(),
             },
             source.last_attacker,
@@ -425,6 +459,7 @@ impl<W: Write> Engine<W> {
             .filter(|vehicle| vehicle.key == key)
             .ok_or("stale_acquisition_ground_candidate")?;
         let attacker = source.last_attacker;
+        let allocation = source.attacker_allocation;
         let bot_plant = source.bot_plant_source;
         let origin = [
             source.pose.position.x,
@@ -575,12 +610,18 @@ impl<W: Write> Engine<W> {
                             scale,
                             attacker_team == Some(body.target.team),
                         )?;
-                    let changes = self
+                    let ground = self
                         .ground_runtime
                         .as_mut()
-                        .ok_or("ground_vehicle_runtime_required")?
-                        .apply_blast_with_bot_origin(ground_target, hp, attacker, bot_plant)?;
+                        .ok_or("ground_vehicle_runtime_required")?;
+                    let changes = ground.apply_blast_with_bot_origin(
+                        ground_target,
+                        hp,
+                        attacker,
+                        bot_plant,
+                    )?;
                     if !changes.is_empty() {
+                        ground.bind_attacker(ground_target.index, allocation);
                         *output.changes.entry(ground_target.index).or_default() |= 1 << 18;
                         output.audit.push(json!({"op":"acquisition_destruction_ground_blast","target":id,"hp":hp,"root":body.root}));
                     }

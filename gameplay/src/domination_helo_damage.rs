@@ -143,11 +143,13 @@ pub(crate) struct HullDamage {
     hp: f32,
     pub(crate) wire: replication::VehicleDamage,
     pub(crate) state: replication::VehicleState,
+    pub(crate) attacker_allocation: Option<u64>,
     destroyed_age: f32,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct DamageDose {
+    pub(crate) allocation: Option<u64>,
     pub(crate) hp: f32,
     pub(crate) attacker: u32,
     pub(crate) location_and_type: u8,
@@ -168,6 +170,7 @@ impl HullDamage {
                 last_user_data: 0,
             },
             state: replication::VehicleState::Operational,
+            attacker_allocation: None,
             destroyed_age: 0.,
         }
     }
@@ -234,6 +237,7 @@ impl HullDamage {
         if !self.set_hp(hp, profile.max_health, thresholds) {
             return Ok(false);
         }
+        self.attacker_allocation = dose.allocation;
         self.wire.last_attacker = dose.attacker;
         self.wire.last_location_and_type = dose.location_and_type;
         self.wire.last_source_object = dose.source_object;
@@ -432,6 +436,7 @@ impl<W: Write> Engine<W> {
             profile,
             catalog.rules(),
             DamageDose {
+                allocation: Some(actor.allocation_sequence),
                 hp: amount,
                 attacker,
                 location_and_type: 0x10 | request.hit_location,
@@ -469,6 +474,7 @@ pub(crate) struct RadialDose {
     pub index: u16,
     pub world: u32,
     pub attacker: u32,
+    pub allocation: Option<u64>,
     pub source_team: Option<u8>,
     pub damage: TargetDamageParameters,
     pub scale: f32,
@@ -513,6 +519,7 @@ impl<W: Write> Engine<W> {
                 profile,
                 catalog.rules(),
                 DamageDose {
+                    allocation: dose.allocation,
                     hp: amount,
                     attacker: dose.attacker,
                     location_and_type: 0xa0,
@@ -627,6 +634,7 @@ impl<W: Write> Engine<W> {
                     index,
                     world,
                     attacker,
+                    allocation: Some(actor.allocation_sequence),
                     source_team: None,
                     damage,
                     scale: blast.scale(distance)?,
@@ -681,6 +689,7 @@ mod tests {
     }
     fn dose(hp: f32) -> DamageDose {
         DamageDose {
+            allocation: None,
             hp,
             attacker: 0x0380_0004,
             location_and_type: 0x12,

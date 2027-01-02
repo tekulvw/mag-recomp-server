@@ -431,6 +431,8 @@ fn domination_apc_driver_is_revoked_by_vehicle_destruction() {
     engine
         .stage_ground_updates(
             GroundFrame {
+                assignments: None,
+                helo: None,
                 now,
                 dt: 0.,
                 waves: &mut waves,

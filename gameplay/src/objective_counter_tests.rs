@@ -228,6 +228,7 @@ fn repair_completion_selects_only_supported_subtypes_and_previous_repairing() {
                 previous: old,
                 delta,
                 actor_generation: Some(1),
+                blast_allocation: None,
                 reward_actor: Some(player),
                 active_trigger_index: None,
                 bot_plant: None,
@@ -346,6 +347,7 @@ fn detached_bot_completion_credits_frozen_team_tag_but_no_personal_counters() {
         previous: S::Activated,
         delta,
         actor_generation: None,
+        blast_allocation: None,
         reward_actor: None,
         active_trigger_index: Some(0),
         bot_plant: Some(objective_control::BotPlantSource {

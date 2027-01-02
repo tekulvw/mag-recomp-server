@@ -31,6 +31,43 @@ Initial delivery and late join each receive the configured vehicle snapshot.
 Creation batches use ordinary replication history, sequence and NAK replay.
 Batch progress commits only after successful evidence recording.
 
+## Retail 1.0 vehicle destruction XP
+
+Use Horizon settings `MagApplicationId=20231`, `MagProtocolVersion=1740` and
+`MAG_PROGRESSION_CATALOG=/absolute/PROGRESSION.json`. The existing retail
+progression extractor includes `table.Awards.EnemyVehicleDestroyed`. An absent
+catalog or price leaves this feature off. An invalid price rejects the catalog.
+The worker advertises `vehicle_destroyed_rewards_v1`. Horizon sends
+`vehicle_destroyed_rewards_enabled` only to a worker advertising that capability.
+The worker requires an explicit true value at admission.
+
+Use `--application-id 20231 --match-profiles /absolute/MATCH_PROFILES.json`
+with the regular `objective_catalog` and `ground_vehicles` inputs. Supply
+[`acquisition_gameplay`](acquisition-gameplay.md) for Acquisition or
+[`domination_round` and `domination_gameplay`](domination-runtime.md) for
+Domination. The latter's `core_with_helo_insertion` scope also enables
+helicopter destruction. The existing [FRAGO geometry and bonus
+settings](frago-kill-bonuses.md) control the extra points independently.
+
+The death callback credits the last damaging human still holding the same
+character allocation on the opposing team. Critical decay preserves that hit.
+Planted charges and burning Domination hospital turrets carry the original
+attacker's allocation through the explosion. If that allocation is unknown
+or has retired, nobody earns vehicle XP or stat 18 from the blast.
+The callback compares the shooter and vehicle positions against the squad's
+current orders. Friendly losses, fixed guns and additional hits on a wreck
+earn no vehicle XP. A new vehicle life can earn a new award at the same index.
+
+Find `vehicle_destroyed_reward` in the recorded update and match its nested
+`reward.reward_id` to `progression_committed`. Only the acknowledgement
+applies the match XP, bonus points and enemy vehicle count (stat 18).
+
+**Rollback warning.** An older lobby that does not recognize
+`enemy_vehicle_destroyed` rejects the entire JSON character store if it
+contains even one such receipt. Keep a compatible snapshot before enabling
+the award. Disabling new awards leaves existing receipts in the file.
+PostgreSQL reads receipts by reward ID, so other rewards remain unaffected.
+
 The [APC passenger insertion path](apc-insertion.md) adds explicit player-point
 bindings, per-vehicle passenger occupancy, mounted respawn, snapshots and qualified
 static exits. The maintained `project-retail-apc-insertion.py` joins initial-load

@@ -128,6 +128,16 @@ pub(crate) fn blast_structural_fixture(
     area_radius: f32,
     area_value: f32,
 ) -> Structural {
+    structural_damage_fixture(objectives, blast_radius, area_radius, area_value, 0.)
+}
+
+pub(crate) fn structural_damage_fixture(
+    objectives: &ObjectiveCatalog,
+    blast_radius: f32,
+    area_radius: f32,
+    area_value: f32,
+    damage: f32,
+) -> Structural {
     let states = [
         "Inactive",
         "Deactivated",
@@ -154,7 +164,7 @@ pub(crate) fn blast_structural_fixture(
         "definitions":{"0x000000aa":{"definition_sha256":asset_hash,
             "state_sequence_indices":BTreeMap::from_iter(states.map(|name| (name,-2))),
             "sequence_tokens":[],"blast_properties":{"SubType":1,"FullDamageRadius":blast_radius,
-                "HalfDamageRadius":blast_radius,"DamageValue":0.,"MaterialPenetration":0.,
+                "HalfDamageRadius":blast_radius,"DamageValue":damage,"MaterialPenetration":0.,
                 "CharacterDamageOverTimeRadius":area_radius,"CharacterDamageOverTimeValue":area_value}}},
         "placements":placements,"sequences":{}
     }).to_string(), objectives, "synthetic", &asset_hash, &asset_hash).unwrap()

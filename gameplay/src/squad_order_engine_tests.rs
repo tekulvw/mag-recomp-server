@@ -790,6 +790,7 @@ fn completion(
         previous: S::Activated,
         delta,
         actor_generation: None,
+        blast_allocation: None,
         reward_actor: player,
         active_trigger_index: None,
         bot_plant: bot_team.map(|team| objective_control::BotPlantSource {

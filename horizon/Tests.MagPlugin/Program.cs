@@ -146,6 +146,8 @@ Test("FRAGO support durable XP and match points settlement", LeadershipProgressi
 Test("repair reward catalog and bridge schema", LeadershipProgressionChecks.RepairRewardSchema);
 Test("repair reward admission compatibility", LeadershipProgressionChecks.RepairRewardAdmissionCompatibility);
 Test("repair reward durable XP and match points settlement", LeadershipProgressionChecks.RepairRewardDurableSettlement);
+Test("vehicle reward admission and mixed versions", LeadershipProgressionChecks.VehicleRewardAdmission);
+Test("vehicle reward validation, carry and replay", LeadershipProgressionChecks.VehicleRewardSettlement);
 Test("assist reward admission compatibility", LeadershipProgressionChecks.AssistRewardAdmission);
 Test("assist reward durable XP and match points settlement", LeadershipProgressionChecks.AssistRewardDurableSettlement);
 Test("objective FRAGO bridge receipt schema", LeadershipProgressionChecks.ObjectiveFragoBridgeSchema);

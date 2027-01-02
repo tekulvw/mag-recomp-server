@@ -408,6 +408,8 @@ impl<W: Write> Provider<'_, W> {
         let mut changes = BTreeMap::new();
         let update = self.engine.stage_ground_updates(
             crate::acquisition_ground_effects::GroundFrame {
+                assignments: Some(&self.state.assignments),
+                helo: self.state.helo.as_ref(),
                 now: self.now,
                 dt,
                 waves,
@@ -620,6 +622,7 @@ impl<W: Write> Provider<'_, W> {
             let result = (|| {
                 let work = self.engine.collect_domination_blast(
                     BlastSource::Hospital {
+                        allocation: update.attacker_allocation,
                         body_id: 0x0d80_0000 | u32::from(update.object_index()),
                     },
                     damage_id,
@@ -817,11 +820,29 @@ impl<W: Write> Provider<'_, W> {
                         .ok_or("domination_helo_destroyed_pose_missing")?
                         .position;
                     let passengers = carrier.motion.passengers().collect::<Vec<_>>();
+                    let allocation = carrier.damage.attacker_allocation;
+                    self.engine.stage_vehicle_reward(
+                        crate::vehicle_rewards::Destruction {
+                            object: 0x0280_0000 | u32::from(index),
+                            team: 0, // The Domination insertion fleet belongs to attackers.
+                            position,
+                            attacker: wire.last_attacker,
+                            allocation,
+                        },
+                        crate::frago::Frame {
+                            ground: self.ground.as_ref(),
+                            helo: self.state.helo.as_ref(),
+                            ..Default::default()
+                        },
+                        Some(&self.state.assignments),
+                        &mut self.audit,
+                    )?;
                     self.stage_helo_destruction(
                         index,
                         position,
                         &passengers,
                         wire.last_attacker,
+                        allocation,
                         profile.destruction,
                     )?;
                 }
@@ -864,6 +885,7 @@ impl<W: Write> Provider<'_, W> {
         position: crate::replication::CharacterPosition,
         passengers: &[(u8, u16)],
         attacker: u32,
+        allocation: Option<u64>,
         destruction: crate::domination_helo_damage::Destruction,
     ) -> Result<(), &'static str> {
         use crate::acquisition_character_effects::{Request, Target};
@@ -916,6 +938,7 @@ impl<W: Write> Provider<'_, W> {
         let outcome = (|| {
             let work = self.engine.collect_domination_blast(
                 BlastSource::Helo {
+                    allocation,
                     body_id: 0x0280_0000 | u32::from(index),
                 },
                 attacker,
@@ -1313,6 +1336,7 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
         let result = (|| {
             let work = self.engine.collect_domination_blast(
                 BlastSource::Structural {
+                    allocation: entry.blast_allocation,
                     objective_id: 0x0c80_0000 | u32::from(index),
                 },
                 0x0380_0000 | u32::from(entry.delta.state_actor.actor_index),
@@ -2120,7 +2144,20 @@ impl<W: Write> Engine<W> {
                 };
                 let outcome = runtime
                     .stage_interaction_with_timing(frame, request, actor, timings, provider)?;
-                let (candidate, provider) = outcome.candidate.detach_effects();
+                let (mut candidate, provider) = outcome.candidate.detach_effects();
+                // Only a fresh human arm can bind the charge. A duplicate START
+                // or a defuser must never replace the planter's admission.
+                if request.kind == crate::protocol::ObjectiveInteractionKind::Activate
+                    && candidate
+                        .deltas
+                        .iter()
+                        .any(|delta| delta.state_actor.state == ObjectiveState::Activating)
+                    && let Some(active) = provider.engine.active.as_ref()
+                {
+                    candidate
+                        .world
+                        .attribute_operation(request.target_object_id as u16, active);
+                }
                 let Provider {
                     state: next_state,
                     bunkers,
@@ -2403,6 +2440,7 @@ impl<W: Write> Engine<W> {
             position,
             &passengers,
             u32::MAX,
+            None,
             crate::domination_helo_damage::Destruction {
                 effect_seconds: 1.,
                 damage: 100.,

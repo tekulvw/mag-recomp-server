@@ -367,6 +367,7 @@ impl<W: Write> Engine<W> {
                     profile,
                     armor.rules(),
                     DamageDose {
+                        allocation: self.vehicle_attacker_allocation(attacker),
                         hp: amount,
                         attacker,
                         location_and_type: 0xa0 | location,

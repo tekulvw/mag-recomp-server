@@ -938,6 +938,7 @@ impl Runtime {
                     engine
                         .collect_domination_blast(
                             BlastSource::Structural {
+                                allocation: entry.blast_allocation,
                                 objective_id: 0x0c80_0000 | u32::from(index),
                             },
                             source,

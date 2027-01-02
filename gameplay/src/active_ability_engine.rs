@@ -194,6 +194,7 @@ struct Unit {
 struct Running {
     effect: Effect,
     invoker: u16,
+    allocation: u64,
     world: u32,
     reservation: String,
     platoon: u16,
@@ -543,6 +544,7 @@ impl<W: Write> Engine<W> {
         next.effects.insert(
             key,
             Running {
+                allocation: actor.allocation_sequence,
                 effect,
                 invoker: actor.reservation.player,
                 world: actor.reservation.world,
@@ -629,6 +631,7 @@ impl<W: Write> Engine<W> {
         runtime.effects.insert(
             (scope, ability.code()),
             Running {
+                allocation: actor.allocation_sequence,
                 effect: Effect::new(ability, side, now_ms, true, position, rules)?,
                 invoker: player,
                 world,
@@ -662,6 +665,7 @@ impl<W: Write> Engine<W> {
     fn command_source(&self, running: &Running) -> (u32, Option<crate::structure_damage::Source>) {
         let actor = self.active.iter().chain(self.peers.values()).find(|a| {
             a.reservation.player == running.invoker
+                && a.allocation_sequence == running.allocation
                 && a.reservation.id == running.reservation
                 && a.reservation.world == running.world
         });

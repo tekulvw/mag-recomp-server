@@ -70,6 +70,7 @@ fn damage_helo(engine: &mut Engine<Vec<u8>>, hp: f32, attacker: u32) {
                 profile,
                 thresholds,
                 crate::domination_helo_damage::DamageDose {
+                    allocation: None,
                     hp: 100. - hp,
                     attacker,
                     location_and_type: 0xa0,

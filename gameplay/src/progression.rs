@@ -50,6 +50,7 @@ impl ProgressionSnapshot {
 pub enum RewardKind {
     EnemyKilled,
     EnemyKillAssist,
+    EnemyVehicleDestroyed,
     EnemyFinished,
     TeammateHealed,
     TeammateResuscitated,
@@ -116,6 +117,7 @@ impl RewardKind {
             // Gameplay commits own kills, finishing moves (24) and revives (34).
             // Their later XP receipts must not increment those events again.
             Self::EnemyKilled | Self::EnemyFinished | Self::TeammateResuscitated => None,
+            Self::EnemyVehicleDestroyed => Some(18),
             Self::PrimaryObjectiveActivated => Some(37),
             Self::PrimaryObjectiveSecured => Some(38),
             Self::PrimaryObjectiveCompleted => Some(39),
@@ -169,6 +171,7 @@ pub struct RewardEvent {
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RewardRecipient {
+    pub allocation_sequence: u64,
     pub match_id: String,
     pub reservation_id: String,
     pub world_id: u32,
@@ -190,6 +193,7 @@ impl RewardRecipient {
     pub(crate) fn from_active(active: &Active) -> Option<Self> {
         let character = &active.reservation.character;
         Some(Self {
+            allocation_sequence: active.allocation_sequence,
             match_id: active.reward_match_id.clone(),
             reservation_id: active.reservation.id.clone(),
             world_id: active.reservation.world,
@@ -466,7 +470,9 @@ pub(crate) fn check_rewards(rewards: &[RewardEvent]) -> Result<(), &'static str>
             && (!frago
                 || !((matches!(
                     reward.kind,
-                    RewardKind::EnemyKilled | RewardKind::EnemyKillAssist
+                    RewardKind::EnemyKilled
+                        | RewardKind::EnemyKillAssist
+                        | RewardKind::EnemyVehicleDestroyed
                 ) && reward.units == 1)
                     || reward.kind.is_frago_action(reward.units)
                     || reward.kind.is_frago_objective(reward.units)))

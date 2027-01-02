@@ -106,6 +106,7 @@ pub(crate) fn fixture(actor_team: u8, bunker_team: u8, same_faction: bool) -> En
                 exit: None,
                 hospital: None,
                 vehicle_state: VehicleState::Operational,
+                attacker_allocation: None,
                 turret_destruction_started: false,
             },
         )]),

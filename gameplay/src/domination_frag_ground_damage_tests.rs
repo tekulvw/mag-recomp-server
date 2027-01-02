@@ -378,3 +378,167 @@ fn domination_frag_ground_keeps_terminal_when_helo_also_lacks_scene() {
 
 #[path = "ground_vehicle_edge_tests.rs"]
 mod ground_vehicle_edge;
+
+fn delayed_vehicle_blast(hospital: bool, replacement: Option<u16>) {
+    use crate::domination_structural_world::domination_hospital_blast::tests as hospitals;
+    use crate::replication::ObjectiveState;
+
+    // Always put an enemy vehicle beside the blast for the current slot holder.
+    let target = if replacement == Some(1) {
+        APC
+    } else {
+        MOTOR_POOL
+    };
+    let mut engine = hospitals::frag_fixture(true);
+    engine.match_started = true;
+    let actor = engine.active.as_mut().unwrap();
+    actor.reservation.character.account_id = Some("planter".into());
+    actor.reservation.character.character_id = Some(77);
+    actor
+        .reservation
+        .character
+        .vehicle_destroyed_rewards_enabled = Some(true);
+    let player = actor.reservation.player;
+    assert_eq!(actor.team(), 0);
+    if hospital {
+        engine
+            .bunker_world
+            .as_mut()
+            .unwrap()
+            .set_synthetic_hospital_decay(hospitals::TARGET, 10.);
+        engine.item_catalog =
+            crate::human_kill_reward_tests::vehicle_grenade_items_with_cover(440.);
+        let wire = hospitals::frag_terminal(&engine, 200);
+        dispatch(&mut engine, &wire, 1100).unwrap();
+        let damage = hospitals::damage(&engine);
+        assert!(
+            damage.health_quarter_points > 0 && damage.conditions & 4 != 0,
+            "{damage:?}"
+        );
+        let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+        let assets = Arc::get_mut(state.hospital_hulks.as_mut().unwrap()).unwrap();
+        assets.by_faction.get_mut(&0).unwrap().damage.raw_hp = 1000.;
+    } else {
+        let catalog = engine.objective_catalog.as_mut().unwrap();
+        catalog.objects[0].initial_state = ObjectiveState::Deactivated as u8;
+        engine.objective_world = Some(objective_control::ObjectiveWorld::new(catalog));
+        let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+        state.structural =
+            crate::domination_gameplay_engine::tests::structural_repair::structural_damage_fixture(
+                catalog, 4., 0., 0., 1000.,
+            );
+        Arc::make_mut(&mut state.known_empty_vehicle_spawns).insert(2);
+        Arc::make_mut(&mut state.root_poses).insert(0, Pose::at([1., 2., 1.]));
+        Arc::make_mut(&mut state.trigger_positions).insert((0, 0), [1., 2., 1.]);
+        actor.tracking.server_position(
+            CharacterPosition {
+                x: 1.,
+                y: 2.,
+                z: 1.,
+            },
+            player_tracking::PositionOrigin::ServerSpawn,
+            1099,
+        );
+        let wire = protocol::ObjectiveInteraction {
+            target_object_id: 0x0c80_0000,
+            actor_index: player,
+            kind: protocol::ObjectiveInteractionKind::Activate,
+            trigger_index: 0,
+        }
+        .encode();
+        dispatch(&mut engine, &wire, 1100).unwrap();
+        engine
+            .tick_domination_objectives(Duration::from_millis(1110), 2)
+            .unwrap();
+        assert_eq!(
+            engine.objective_world.as_ref().unwrap().state(0),
+            Some(ObjectiveState::Activated)
+        );
+    }
+
+    let donor = fixture(target, 0, false);
+    engine.ground_runtime = donor.ground_runtime;
+    engine.ground_vehicles = donor.ground_vehicles;
+    engine.dynamic_body_resources = donor.dynamic_body_resources;
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    state.ground_damage = donor.domination_gameplay.unwrap().state.ground_damage;
+    state.filter_rows[6] = 1 << 22;
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    ground
+        .configure(
+            ground.get(target).unwrap().key,
+            ground::Capabilities {
+                hulk_template: Some("invented-vehicle".into()),
+                destruction: Some(ground::Destruction {
+                    damage: 0.,
+                    full_radius: 0.,
+                    half_radius: 0.,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    for actor in engine.active.iter_mut().chain(engine.peers.values_mut()) {
+        actor.ground_vehicle_batch = engine.ground_vehicles.as_ref().unwrap().batch_count();
+    }
+    if let Some(team) = replacement {
+        let actor = engine.active.as_mut().unwrap();
+        actor.allocation_sequence += 1;
+        actor.reservation.id = "replacement".into();
+        actor.reservation.character.account_id = Some("replacement".into());
+        actor.reservation.character.character_id = Some(88);
+        actor.squad_catalog = Arc::new(
+            engine
+                .spawn_catalog
+                .as_ref()
+                .unwrap()
+                .for_squad(team * 16)
+                .unwrap(),
+        );
+    }
+    for ms in [1800, 1850] {
+        engine
+            .tick_domination_objectives(Duration::from_millis(ms), 3)
+            .unwrap();
+    }
+    let vehicle = engine.ground_runtime.as_ref().unwrap().get(target).unwrap();
+    assert!(vehicle.is_dead(), "{vehicle:?}");
+    let awards: Vec<_> = engine
+        .pending_reward_batch()
+        .into_iter()
+        .filter(|r| r.kind.statistic() == Some(18))
+        .collect();
+    assert_eq!(
+        awards.len(),
+        usize::from(replacement.is_none()),
+        "{awards:?}"
+    );
+    if let Some(award) = awards.first() {
+        assert_eq!(award.character_id, 77);
+    }
+}
+
+#[test]
+fn vehicle_xp_charge_same_team_replacement() {
+    delayed_vehicle_blast(false, Some(0));
+}
+#[test]
+fn vehicle_xp_charge_other_team_replacement() {
+    delayed_vehicle_blast(false, Some(1));
+}
+#[test]
+fn vehicle_xp_charge_original_planter() {
+    delayed_vehicle_blast(false, None);
+}
+#[test]
+fn vehicle_xp_hospital_same_team_replacement() {
+    delayed_vehicle_blast(true, Some(0));
+}
+#[test]
+fn vehicle_xp_hospital_other_team_replacement() {
+    delayed_vehicle_blast(true, Some(1));
+}
+#[test]
+fn vehicle_xp_hospital_original_attacker() {
+    delayed_vehicle_blast(true, None);
+}

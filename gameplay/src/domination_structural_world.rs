@@ -90,10 +90,22 @@ pub struct GroundBlastTarget {
 
 #[derive(Clone, Copy, Debug)]
 pub enum BlastSource {
-    Structural { objective_id: u32 },
-    Hospital { body_id: u32 },
-    Ground { body_id: u32 },
-    Helo { body_id: u32 },
+    Structural {
+        objective_id: u32,
+        allocation: Option<u64>,
+    },
+    Hospital {
+        body_id: u32,
+        allocation: Option<u64>,
+    },
+    Ground {
+        body_id: u32,
+        allocation: Option<u64>,
+    },
+    Helo {
+        body_id: u32,
+        allocation: Option<u64>,
+    },
     HeloGrenade,
     AirStrike,
     CommandBomblet(BlastFalloff),
@@ -152,9 +164,9 @@ impl BlastSource {
             | Self::CommandBomblet(_)
             | Self::GuidedArtillery
             | Self::GasPulse(_) => None,
-            Self::Hospital { body_id } | Self::Ground { body_id } | Self::Helo { body_id } => {
-                Some(body_id)
-            }
+            Self::Hospital { body_id, .. }
+            | Self::Ground { body_id, .. }
+            | Self::Helo { body_id, .. } => Some(body_id),
         }
     }
 }
@@ -641,10 +653,12 @@ impl<W: Write> Engine<W> {
             || (source.is_command() && blast.material_penetration != 0.)
             || matches!(
                 source,
-                BlastSource::Structural { objective_id: 0 }
-                    | BlastSource::Hospital { body_id: 0 }
-                    | BlastSource::Ground { body_id: 0 }
-                    | BlastSource::Helo { body_id: 0 }
+                BlastSource::Structural {
+                    objective_id: 0,
+                    ..
+                } | BlastSource::Hospital { body_id: 0, .. }
+                    | BlastSource::Ground { body_id: 0, .. }
+                    | BlastSource::Helo { body_id: 0, .. }
             )
             || blast.origins.is_empty()
             || blast.origins.len() > 2
@@ -1217,6 +1231,19 @@ impl<W: Write> Engine<W> {
         if observations.len() > 512 || blast.origins.len() > 2 {
             return Err("domination_structural_blast_observation_limit");
         }
+        // Never resolve a delayed owner's slot again. Only the synchronous
+        // command and grenade paths have just authenticated their attacker.
+        let allocation = match source {
+            BlastSource::Structural { allocation, .. }
+            | BlastSource::Hospital { allocation, .. }
+            | BlastSource::Ground { allocation, .. }
+            | BlastSource::Helo { allocation, .. } => allocation,
+            BlastSource::AirStrike
+            | BlastSource::CommandBomblet(_)
+            | BlastSource::GuidedArtillery
+            | BlastSource::HeloGrenade => self.vehicle_attacker_allocation(attacker),
+            BlastSource::GasPulse(_) => None,
+        };
         for observation in observations {
             let origin = *blast
                 .origins
@@ -1230,7 +1257,7 @@ impl<W: Write> Engine<W> {
             let target = match observation.target {
                 BlastTarget::Character(target) => target,
                 BlastTarget::Ground(target) => {
-                    output.apply_ground(self, target, attacker, blast.damage, scale)?;
+                    output.apply_ground(self, target, attacker, allocation, blast.damage, scale)?;
                     continue;
                 }
                 BlastTarget::Helo { index, world } => {
@@ -1240,6 +1267,7 @@ impl<W: Write> Engine<W> {
                             index,
                             world,
                             attacker,
+                            allocation,
                             source_team: output.bot_plant.map(|origin| origin.team),
                             damage: item_catalog::TargetDamageParameters {
                                 amount: blast.damage,
@@ -1255,7 +1283,7 @@ impl<W: Write> Engine<W> {
             let raw_hp = blast.damage * scale;
             let from_direction = direction(displacement, distance_squared);
             let request = match source {
-                BlastSource::Structural { objective_id } => {
+                BlastSource::Structural { objective_id, .. } => {
                     character::Request::StructuralExplosion {
                         raw_hp,
                         from_direction,
@@ -1328,6 +1356,7 @@ impl DamageOutput<'_> {
         engine: &mut Engine<W>,
         target: GroundBlastTarget,
         attacker: u32,
+        allocation: Option<u64>,
         raw_hp: f32,
         scale: f32,
     ) -> Result<(), &'static str> {
@@ -1356,12 +1385,13 @@ impl DamageOutput<'_> {
                 scale,
                 friendly,
             )?;
-        let changes = engine
+        let ground = engine
             .ground_runtime
             .as_mut()
-            .ok_or("domination_ground_blast_runtime_missing")?
-            .apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
+            .ok_or("domination_ground_blast_runtime_missing")?;
+        let changes = ground.apply_blast_with_bot_origin(key, amount, attacker, self.bot_plant)?;
         if !changes.is_empty() {
+            ground.bind_attacker(key.index, allocation);
             self.ground_changes.insert(key.index);
             self.audit
                 .push(json!({"op":"domination_ground_radial_damage",
@@ -2823,9 +2853,19 @@ mod tests {
         assert!(BlastSource::AirStrike.supported_mode(1));
         assert!(BlastSource::AirStrike.supported_mode(2));
         assert!(!BlastSource::AirStrike.supported_mode(0));
-        assert!(BlastSource::Structural { objective_id: 1 }.supported_mode(1));
-        assert!(!BlastSource::Structural { objective_id: 1 }.supported_mode(0));
-        assert!(!BlastSource::Ground { body_id: 1 }.supported_mode(1));
+        let structural = BlastSource::Structural {
+            objective_id: 1,
+            allocation: None,
+        };
+        assert!(structural.supported_mode(1));
+        assert!(!structural.supported_mode(0));
+        assert!(
+            !BlastSource::Ground {
+                body_id: 1,
+                allocation: None
+            }
+            .supported_mode(1)
+        );
     }
 
     #[test]
