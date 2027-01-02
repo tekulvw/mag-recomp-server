@@ -191,12 +191,17 @@ Hit checks use the actual reported items. This also
 applies to roof guns and indexed hospital guns. The worker does not infer
 heat from shots or accept client writes to the server-owned Turret byte.
 
-Critical damage clears ownership with the visible counts. Destruction
-discards the items and counts, keeping the pose for hulk placement and the
-grant counter for the next gunner. A repaired bunker turret gets the idle
-inventory definition (version 2) before the next grant. With ports enabled,
-lifecycle updates that clear guns carry at most eight vehicles per packet,
-keeping each vehicle and all its gun releases together.
+Critical damage and destruction revoke vehicle gun ownership. The 2.12
+Ground update uses the cached turret slots (0x5f439c) across changes of
+vehicle state (0x60fc44). The worker keeps the visible counts for the roof
+and ports through respawn, including for clients joining during the wreck.
+With ports enabled, lifecycle updates that revoke ownership carry at most
+eight vehicles per packet, keeping each vehicle and its gun releases together.
+
+A wrecked bunker turret loses its items and counts. It keeps the pose for
+hulk placement and the grant counter for the next gunner. Engineer repair
+and objective rebuild both send the idle inventory definition (version 2)
+before the next grant, replacing any empty wreck inventory.
 
 The 2.12 APC property files select a mounted primary from turret definition
 1 for all three ports. The server rotates each authored seat offset with

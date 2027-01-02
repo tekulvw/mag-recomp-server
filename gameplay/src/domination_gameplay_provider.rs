@@ -1270,10 +1270,11 @@ impl<W: Write> ExternalEffects for Provider<'_, W> {
             if bunkers.hospital_at_spawn(spawn).is_none() {
                 return Err("domination_fsp_linked_vehicle_backend_required");
             }
-            let update = bunkers.apply_hospital_cycle(
+            let update = bunkers.apply_hospital_cycle_with(
                 spawn,
                 request.hook == VehicleHook::OnFspActivate,
                 damage_id,
+                self.engine.v212.is_some(),
             )?;
             // 2.12: the occupants of a hospital destroyed by its objective are
             // killed by the player who completed it (kill feed and credit),

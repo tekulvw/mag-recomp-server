@@ -711,15 +711,18 @@ impl<W: Write> Engine<W> {
                 None
             }
         });
+        let operational = self.ground_vehicle_is_operational(vehicle_of(index));
         Some(TurretUpdate {
             index,
             driver_owner: None,
             turret_owner: Some(owner.unwrap_or(u16::MAX)),
             definition: Some(turret.definition(owner.is_some())),
-            fields: turret.snapshot(
-                gunner,
-                self.ground_vehicle_is_operational(vehicle_of(index)),
-            ),
+            // A join during the wreck needs the same baseline as a witness.
+            fields: if self.v212.is_some() && !operational {
+                turret.release_fields()
+            } else {
+                turret.snapshot(gunner, operational)
+            },
         })
     }
 

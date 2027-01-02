@@ -2009,32 +2009,21 @@ fn v212_gun_release_survives_the_vehicle_lifecycle_delta() {
     assert_eq!(bits.read(1), Ok(0));
 }
 
-#[test]
-fn v212_gun_replacement_discards_the_previous_roof_and_ports() {
+fn wreck_armed_apc() -> (
+    Engine<Vec<u8>>,
+    crate::acquisition_ground_runtime::QualifiedRespawn,
+) {
     use crate::acquisition_ground_runtime::{Capabilities, Destruction, QualifiedRespawn};
-    use crate::hospital_turret_wire::Fields;
     let mut engine = live_ports();
     let actor = engine.active.as_ref().unwrap();
     let ground = engine.ground_runtime.as_mut().unwrap();
-    let guns = [8, 40, 72, 104];
-    for index in guns {
-        let (gun, _) = ground
-            .get(8)
-            .unwrap()
-            .gun(index)
-            .unwrap()
-            .mount(actor, true)
-            .unwrap();
-        let (mut gun, _) = gun
-            .report(Fields {
-                primary: Some(InventoryItem {
-                    ammo_count: 3,
-                    ..primary(3)
-                }),
-                ..Default::default()
-            })
-            .unwrap();
-        gun.revoke();
+    for index in [8, 40, 72, 104] {
+        let gun = ground.get(8).unwrap().gun(index).unwrap();
+        let (gun, _) = gun.mount(actor, true).unwrap();
+        let (gun, _) = gun.report(rounds(3, 200)).unwrap();
+        let (gun, _) = gun.mount(actor, true).unwrap();
+        let (gun, shown) = gun.report(rounds(4, 185)).unwrap();
+        assert_eq!(shown, rounds(4, 200));
         ground.install_turret(index, gun);
     }
     let vehicle = ground.get(8).unwrap();
@@ -2060,23 +2049,79 @@ fn v212_gun_replacement_discards_the_previous_roof_and_ports() {
         .unwrap();
     ground.apply_lethal(key, u32::MAX, true).unwrap();
     ground.update(key, 0., 100).unwrap();
-    for index in guns {
-        assert_eq!(
-            ground.get(8).unwrap().gun(index).unwrap().release_fields(),
-            Fields::default()
-        );
+    (engine, spawn)
+}
+
+fn rounds(version: u8, ammo_count: u8) -> crate::hospital_turret_wire::Fields {
+    crate::hospital_turret_wire::Fields {
+        primary: Some(InventoryItem {
+            ammo_count,
+            ..primary(version)
+        }),
+        ..Default::default()
     }
-    ground.respawn_existing(key, spawn, false).unwrap();
-    for index in guns {
+}
+
+#[test]
+fn v212_gun_replacement_preserves_shown_counts_on_the_roof_and_ports() {
+    let (mut engine, spawn) = wreck_armed_apc();
+    let actor = engine.active.as_ref().unwrap();
+    let ground = engine.ground_runtime.as_mut().unwrap();
+    let wreck = ground.get(8).unwrap();
+    for index in [8, 40, 72, 104] {
+        let gun = wreck.gun(index).unwrap();
+        assert!(!gun.has_grant());
+        assert_eq!(gun.release_fields(), rounds(4, 200));
+    }
+    ground.respawn_existing(wreck.key, spawn, false).unwrap();
+    for index in [8, 40, 72, 104] {
         let gun = ground.get(8).unwrap().gun(index).unwrap();
-        assert_eq!(gun.definition(false).version, 2);
+        assert_eq!(gun.definition(false).version, 4);
         let (next, def) = gun.mount(actor, true).unwrap();
-        assert_eq!(def.version, 4);
-        assert_eq!(next.grant_fields(), Fields::default());
+        assert_eq!(def.version, 5);
+        assert_eq!(next.grant_fields(), rounds(5, 200));
+        assert!(next.primary_for(actor).is_none());
+        let (ready, first) = next.report(rounds(5, 185)).unwrap();
+        assert_eq!(first, rounds(5, 200));
+        assert_eq!(ready.primary_for(actor).unwrap().1.ammo_count, 185);
+        assert_eq!(ready.report(rounds(5, 184)).unwrap().1, rounds(5, 199));
         if index == 8 {
             let (bot, def) = gun.mount_bot(9, 1, true).unwrap();
-            assert_eq!(def.version, 4);
+            assert_eq!(def.version, 5);
             assert!(bot.shown().primary.is_none());
+        }
+    }
+}
+
+#[test]
+fn v212_gun_late_join_during_wreck_and_after_respawn_sees_the_same_counts() {
+    use crate::protocol_v212::live_objects::{BitIn, to_v212};
+    let (mut engine, spawn) = wreck_armed_apc();
+    for respawn in [false, true] {
+        if respawn {
+            let ground = engine.ground_runtime.as_mut().unwrap();
+            let key = ground.get(8).unwrap().key;
+            ground.respawn_existing(key, spawn, false).unwrap();
+        }
+        let packet = engine.current_ground_batch(1, 30, 150).unwrap();
+        let converted = to_v212(&packet, 1, u32::MAX, &engine.v212.unwrap().config().indices);
+        assert_eq!(converted.notes, ["v212_turret_created_first"]);
+        let ahead = converted.ahead.unwrap();
+        let mut guns = BitIn::new(&ahead);
+        for width in [64, 64, 23] {
+            guns.read(width).unwrap();
+        }
+        for slot in [40, 48, 49, 50] {
+            assert_eq!(guns.read(17), Ok(65536 + slot));
+            assert_eq!(guns.read(2), Ok(3));
+            assert_eq!(guns.read(17), Ok(65536 + 0x105));
+            assert_eq!(guns.read(17), Ok(65536 + 65535)); // no gunner
+            assert_eq!(guns.read(2), Ok(0));
+            assert_eq!(guns.read(9), Ok(256 + 4)); // inventory version
+            assert_eq!(guns.read(13), Ok(4096 + if slot == 40 { 5 } else { 7 }));
+            assert_eq!(guns.read(2), Ok(0));
+            assert_eq!(guns.read(25), Ok((1 << 24) | (4 << 16) | (200 << 1)));
+            assert_eq!(guns.read(2), Ok(0));
         }
     }
 }

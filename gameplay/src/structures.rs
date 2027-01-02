@@ -1396,6 +1396,16 @@ impl BunkerWorld {
         enabled: bool,
         damage_attribution: u32,
     ) -> Result<HospitalUpdate, &'static str> {
+        self.apply_hospital_cycle_with(spawn_index, enabled, damage_attribution, false)
+    }
+
+    pub(crate) fn apply_hospital_cycle_with(
+        &mut self,
+        spawn_index: u16,
+        enabled: bool,
+        damage_attribution: u32,
+        v212: bool,
+    ) -> Result<HospitalUpdate, &'static str> {
         let (&object_index, bunker) = self
             .bunkers
             .iter_mut()
@@ -1425,10 +1435,16 @@ impl BunkerWorld {
             bunker.turret_destruction_started = true;
         }
         bunker.vehicle_state = state;
+        let mut turret_inventory = None;
         if (state_changed || !enabled)
             && let Some(turret) = self.hospital_turrets.get_mut(&object_index)
         {
             turret.destroy();
+            // Like engineer repair, undo a wreck's empty inventory even if
+            // the objective restores the turret without destroying the body.
+            if enabled && v212 {
+                turret_inventory = Some(turret.definition(false));
+            }
         }
         bunker.damage.health_quarter_points = bunker.health.wire_health();
         bunker.damage.conditions = bunker.health.conditions();
@@ -1438,7 +1454,7 @@ impl BunkerWorld {
             damage: (!enabled || state_changed).then_some(bunker.damage),
             kills_occupants: !enabled,
             kills_gunner: false,
-            turret_inventory: None,
+            turret_inventory,
             turret_active: None,
             overheat: None,
             destroys_turret,

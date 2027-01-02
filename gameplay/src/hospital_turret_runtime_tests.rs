@@ -1047,7 +1047,22 @@ fn v212_gun_hospital_rebuild_forgets_player_items_and_counts() {
             world.hospital_turrets[&5].release_fields(),
             Fields::default()
         );
-        world.apply_hospital_cycle(1, true, u32::MAX).unwrap();
+        let restore = world
+            .apply_hospital_cycle_with(1, true, u32::MAX, true)
+            .unwrap();
+        let packet = restore
+            .encode(1, 2100, engine.wire_profile)
+            .unwrap()
+            .unwrap();
+        let mut bits = replication::BitReader::with_profile(&packet, engine.wire_profile);
+        bits.position = engine.wire_profile.header_bits() + 17;
+        assert_eq!(bits.read(6), Ok(1)); // state only through field 5
+        assert_eq!(bits.read(8), Ok(2));
+        assert_eq!(bits.read(5), Ok(1)); // field 10 inventory
+        assert_eq!(bits.read(8), Ok(2));
+        assert_eq!(bits.read(13), Ok(4096 + 4));
+        assert_eq!(bits.read(13), Ok(4096 + 5));
+        assert_eq!(bits.read(1), Ok(0));
         let gun = &world.hospital_turrets[&5];
         assert_eq!(
             gun.definition(false),
