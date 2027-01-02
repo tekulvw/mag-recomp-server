@@ -33,65 +33,111 @@ internal static class CareerStatisticsChecks
     // with synthetic labels instead of loading an operator's pinned map.
     static async Task DownloadAsync()
     {
+        var settings = new Server.Medius.Config.ServerSettings();
+        foreach (string value in new[] { "", "https://127.0.0.1:443/", "https://mag-stats.invalid:443/svo/" })
+            settings.MagSvoUrl = value;
+        foreach (string value in new[] { "https://mag-stats.invalid/svo/", "https://mag-stats.invalid:443/",
+            "https://mag-stats.invalid:443/svo/other/", "https://mag-stats.invalid.example:443/svo/" })
+        {
+            try { settings.MagSvoUrl = value; throw new Exception("Unsafe URL accepted"); }
+            catch (ArgumentException) { }
+        }
         string path = Path.Combine(Path.GetTempPath(), $"synthetic-career-http-{Guid.NewGuid()}.json");
-        var previous = Server.Medius.Program.MagLoginTickets;
         try
         {
             var store = new LocalCharacterStore(path, new Character212Checks.SyntheticCommitter()) { CareerStatisticsEnabled = true };
-            store.CreateForAccount(new MagCreateCharacterRequest {
-                AccountName = "Example", Faction = 0, UniverseId = 26, NpId = new byte[36]
-            }, "synthetic");
-            store.ApplyStatistics("synthetic", 1, "round-one", new(4, new() { [14] = 4, [16] = 2, [19] = 3 }));
-            var registry = Server.Medius.Program.MagLoginTickets = new MagLoginRegistry();
-            var lease = registry.IssueForAccount("synthetic", 1, 1, DateTime.UtcNow);
-            if (!registry.TryBind(lease.AccessToken, lease.SessionKey, lease.ApplicationId, 1, "synthetic-channel", DateTime.UtcNow, out _))
-                throw new Exception("Synthetic MLS lease");
-            using var temp = new TcpListener(IPAddress.Loopback, 0);
-            temp.Start();
-            ushort port = checked((ushort)((IPEndPoint)temp.LocalEndpoint).Port);
-            temp.Stop();
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-            var type = typeof(MagCareerEndpoint);
-            var endpoint = Activator.CreateInstance(type, flags, null, new object[] {
-                port, store, """{"14":"SyntheticKills","16":"SyntheticDeaths"}"""u8.ToArray(), (Action<string>)(_ => {})
-            }, null)!;
-            using var listener = (HttpListener)type.GetField("_listener", flags)!.GetValue(endpoint)!;
-            listener.Start();
-            Task serving = (Task)type.GetMethod("Serve", flags)!.Invoke(endpoint, null)!;
-            using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) {
-                BaseAddress = new Uri($"http://127.0.0.1:{port}/"), Timeout = TimeSpan.FromSeconds(10)
+            foreach (string owner in new[] { "synthetic", "other" })
+                store.CreateForAccount(new MagCreateCharacterRequest {
+                    AccountName = owner, Faction = 0, UniverseId = 26, NpId = new byte[36]
+                }, owner);
+            var sheet = new GameplayStatistics(4, new() { [14] = 4, [16] = 2, [19] = 3 }, new() { [5] = new[] { 2, 8, 4 } });
+            store.ApplyStatistics("synthetic", 1, "round-one", sheet);
+            store.ApplyStatistics("synthetic", 1, "round-one", sheet);
+            using var signer = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            byte[] Ticket(long expires, string audience = "local-test") =>
+                PortalTicketChecks.Sign(signer, PortalTicketChecks.Unsigned(2, now - 100, expires, 99,
+                    new byte[16], audience, "Synthetic"));
+            var verifier = new MagPortalTicketVerifier(new Dictionary<byte, byte[]> { [2] = signer.ExportSubjectPublicKeyInfo() }, "local-test");
+            const string labels = """
+                {"characters":{"14":"A","16":"B","28":"C"},"extras":["D"],
+                "weapons":[{"item":5,"names":["One","Two","Three","Four"]}]}
+                """;
+            var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var endpoint = new MagCareerEndpoint(IPAddress.Loopback, 0, store, System.Text.Encoding.UTF8.GetBytes(labels),
+                verifier, logs.Enqueue, c => new byte[] { checked((byte)c.Id) });
+            int port = endpoint.Start();
+            using var stalled = new TcpClient();
+            await stalled.ConnectAsync(IPAddress.Loopback, port);
+            await stalled.GetStream().WriteAsync("POST /svo/account/SP_Login_Submit_MAG.do HTTP/1.0\r\nHost: proxy.invalid\r\nContent-Length: 128\r\n\r\nshort"u8.ToArray());
+            using var http = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false }) {
+                BaseAddress = new Uri($"http://127.0.0.1:{port}/"), Timeout = TimeSpan.FromSeconds(3)
             };
-            const string login = "account/SP_Login_Submit_MAG.do";
+            http.DefaultRequestHeaders.Host = "proxy.invalid";
+            const string login = "svo/account/SP_Login_Submit_MAG.do";
             const string stats = "stats/Stats_CareerStatsByID.do";
-            async Task Status(string url, HttpStatusCode expected)
+            const string own = stats + "?PlayerID=1&gameMode=0";
+            const string award = "svo/stats/Stats_BinaryStatsDownload_Submit.do?accountID=1&gameMode=0&blobType=1";
+            async Task Missing(string url, byte[] body = null)
             {
-                using var response = await http.GetAsync(url);
-                if (response.StatusCode != expected) throw new Exception($"Unexpected career response {response.StatusCode}");
+                using var r = body == null ? await http.GetAsync(url) : await http.PostAsync(url, new ByteArrayContent(body));
+                if (r.StatusCode != HttpStatusCode.NotFound) throw new Exception($"Unexpected response {r.StatusCode}");
             }
-            await Status(login + "?applicationID=20231&MediusAccountID=2", HttpStatusCode.Forbidden);
-            using var form = new FormUrlEncodedContent(new Dictionary<string, string> { ["applicationID"] = "20231", ["MediusAccountID"] = "1" });
-            using var accepted = await http.PostAsync(login, form);
-            var root = XElement.Parse(await accepted.Content.ReadAsStringAsync());
-            if (root.Element("account")?.Element("accountID")?.Value != "1") throw new Exception("Career login");
-            foreach (int family in new[] { 0, 1 })
+            async Task Unauthorized(string url)
             {
-                var xml = await http.GetStringAsync(stats + $"?PlayerID=1&gameMode={family}");
-                var rows = XElement.Parse(xml).Element("stats")!.Elements("stat").ToDictionary(e => e.Attribute("name")!.Value, e => e.Value);
-                if (rows.Count != 2 || rows["SyntheticKills"] != "4" || rows["SyntheticDeaths"] != "2")
+                using var r = await http.GetAsync(url);
+                if (r.StatusCode != HttpStatusCode.Unauthorized) throw new Exception($"Expected client re-login signal, got {r.StatusCode}");
+            }
+            await Unauthorized(own);
+            await Unauthorized(award);
+            await Missing(login, Ticket(now - 1));
+            await Missing(login, Ticket(now + 100, "elsewhere"));
+            byte[] invalid = Ticket(now + 100);
+            invalid[^1] ^= 1;
+            await Missing(login, invalid);
+            byte[] ticket = Ticket(now + 600);
+            await Missing(login + "?accountID=1", ticket);
+            async Task<string> SignIn()
+            {
+                using var response = await http.PostAsync(login, new ByteArrayContent(ticket));
+                var root = XElement.Parse(await response.Content.ReadAsStringAsync());
+                var account = root.Elements().Single();
+                if (root.Name != "xml" || account.Element("accountID")?.Value != "99" ||
+                    account.Element("status")?.Element("message")?.Value != "acct_login_success") throw new Exception("Login XML");
+                string value = response.Headers.GetValues("Set-Cookie").Single();
+                if (!value.Contains("HttpOnly") || !value.Contains("Secure") || !value.Contains("Expires=") ||
+                    Convert.FromHexString(value.Split(';')[0].Split('=')[1]).Length != 32) throw new Exception("Session attributes");
+                return value.Split(';')[0];
+            }
+            string cookie = await SignIn();
+            if (cookie == await SignIn()) throw new Exception("Reused session");
+            http.DefaultRequestHeaders.Add("Cookie", cookie + "1");
+            await Unauthorized(own);
+            http.DefaultRequestHeaders.Remove("Cookie");
+            http.DefaultRequestHeaders.Add("Cookie", cookie);
+            foreach (int family in Enumerable.Range(0, 8))
+            {
+                var xml = await http.GetStringAsync((family % 2 == 0 ? "svo/" : "") + stats + $"?PlayerID=1&gameMode={family}");
+                var rows = XElement.Parse(xml).Elements().Single().Elements("stat").ToDictionary(e => e.Attribute("name")!.Value, e => e.Value);
+                if (rows.Count != 4 || (family < 2 ? rows["A"] != "4" || rows["B"] != "2" || rows["C"] != "0" || rows["D"] != "0"
+                    : rows["One"] != "2" || rows["Two"] != "8" || rows["Three"] != "4" || rows["Four"] != "50"))
                     throw new Exception("Career download");
             }
-            await Status(stats + "?PlayerID=1&gameMode=2", HttpStatusCode.BadRequest);
-            await Status(stats + "?PlayerID=1&PlayerID=2&gameMode=0", HttpStatusCode.BadRequest);
-            await Status(stats + "?PlayerID=3&gameMode=0", HttpStatusCode.NotFound);
-            await Status("account/Account_Logout.do", HttpStatusCode.OK);
-            listener.Stop();
-            await serving.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!(await http.GetByteArrayAsync(award)).SequenceEqual(new byte[] { 1 })) throw new Exception("Awards route");
+            await Missing(award.Replace("ID=1", "ID=2"));
+            foreach (var query in new[] { "?PlayerID=2&gameMode=0", "?PlayerID=1&gameMode=8", "?PlayerID=1&gameMode=-1",
+                "?PlayerID=1&gameMode=0&PlayerID=1", "?PlayerID=1&gameMode=0&unknown=1", "?PlayerID=00000000001&gameMode=0" }) await Missing(stats + query);
+            using var logout = await http.GetAsync("account/Account_Logout.do");
+            logout.EnsureSuccessStatusCode();
+            await Unauthorized(own);
+            try {
+                if (await stalled.GetStream().ReadAsync(new byte[1]).AsTask().WaitAsync(TimeSpan.FromSeconds(7)) != 0)
+                    throw new Exception("Expected stalled socket closed");
+            } catch (IOException) { }
+            if (logs.Any(line => line.Contains("synthetic", StringComparison.OrdinalIgnoreCase) || line.Contains(cookie)))
+                throw new Exception("Sensitive data in log");
         }
-        finally
-        {
-            Server.Medius.Program.MagLoginTickets = previous;
-            File.Delete(path);
-        }
+        finally { File.Delete(path); }
     }
 
     public static void JsonBound()

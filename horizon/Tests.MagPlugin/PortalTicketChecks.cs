@@ -36,7 +36,7 @@ internal static class PortalTicketChecks
     static DateTime At(long unix) => DateTime.UnixEpoch.AddSeconds(unix);
 
     // Ticket version 1 layout from docs/portal-ticket.md.
-    static byte[] Unsigned(byte keyId, long issued, long expires, uint accountId, byte[] nonce, string audience, string name,
+    internal static byte[] Unsigned(byte keyId, long issued, long expires, uint accountId, byte[] nonce, string audience, string name,
         string magic = "MAGT", byte version = 1)
     {
         var bytes = new List<byte>();
@@ -54,7 +54,7 @@ internal static class PortalTicketChecks
         return bytes.ToArray();
     }
 
-    static byte[] Sign(ECDsa key, byte[] unsigned) =>
+    internal static byte[] Sign(ECDsa key, byte[] unsigned) =>
         unsigned.Concat(key.SignData(unsigned, HashAlgorithmName.SHA256, DSASignatureFormat.IeeeP1363FixedFieldConcatenation)).ToArray();
 
     static byte[] Nonce(byte seed) => Enumerable.Range(0, 16).Select(i => (byte)(seed + i)).ToArray();

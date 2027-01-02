@@ -201,14 +201,17 @@ namespace Server.Medius
         private IReadOnlyList<RT_MSG_SERVER_PLUGIN_TO_APP> Refuse(int applicationId, MagNpAuthenticateResponse refusal) =>
             refusal == null ? Array.Empty<RT_MSG_SERVER_PLUGIN_TO_APP>() : Reply(applicationId, refusal);
 
-        private static MagUniverseListResponse UniverseResponse(int transactionId, bool retail)
+        private MagUniverseListResponse UniverseResponse(int transactionId, bool retail)
         {
             // Retail8D2D0/8CAF0 confirms this field order; runtime acceptance remains separate.
             MagUniverseListResponse response = retail ? new MagRetailUniverseListResponse() : new MagUniverseListResponse();
             response.TransactionId = transactionId; response.UniverseId = 26; response.Name = "Local MAG Test";
             var network = MagNetworkSettings.FromEnvironment();
             response.AuthDns = network.AuthDns; response.AuthIp = network.Address.ToString(); response.AuthPort = network.AuthPort;
-            response.SvoUrl = Program.Settings.MagSvoUrl; response.Success = true; response.IsLast = true;
+            string url = Program.Settings.MagSvoUrl;
+            response.SvoUrl = url == Config.ServerSettings.ReservedCareerUrl && (!retail || WireProtocolVersion != 1793)
+                ? string.Empty : url;
+            response.Success = true; response.IsLast = true;
             return response;
         }
 
