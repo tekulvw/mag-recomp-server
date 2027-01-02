@@ -180,7 +180,7 @@ Only the output of the 1793 converter is stored in Horizon.
   catalog requirements. ID 130 follows the Interdiction primary-secured
   reward. Order counts follow accepted command and strategic activations.
 * Count whole seconds after entering a running match. Checkpoint every
-  30 seconds and flush on release or outcome. Count a spawn on its delta
+  60 seconds and flush on release or outcome. Count a spawn on its delta
   and a drop on its parachute spawn. At outcome only entered, claimed
   participants receive a battle, a major/minor outcome and their current
   leadership outcome. Leaving early preserves earned counters without
@@ -193,43 +193,45 @@ Only the output of the 1793 converter is stored in Horizon.
 
 ## Persistence and replay
 
-The worker sends an absolute sparse sheet as one `career_statistics` reward
-with one unit. Each envelope carries one mode and positive signed 32-bit
-values indexed by 1793 ID, never a career history. The existing batch
-limit is 32 rewards. The event ID covers the reward match, reservation,
-mode and ordered counters. Horizon checks the admission owner, protocol,
-world, player and character. A statistics acknowledgement retires just
-that envelope. It awards no XP and cannot reset an XP snapshot.
+Horizon requests statistics only from a 1793 worker advertising
+`career_statistics_v1`. A previous worker gets the old admission shape.
+Only live scoreboard changes trigger live rows. The worker sends changed
+absolute sheets every minute, at release and on outcome. An XP receipt
+can also advance an already closed participant's sheet. Quitting before
+the outcome preserves earned counters but gives no completion, win or loss.
 
-`StoredCharacter.CareerMatches["world-<world>-<reward match>"]` holds
-the per-ID maximum received for that character and match, never a sum
-of checkpoints. Each update is a locked character-store transaction.
-Duplicate, earlier and reordered deliveries converge even after a store
-restart or XP ledger pruning. A different mode for the same key fails.
-The retained match ID is the reward identity, independent of DME slot.
-XP acknowledged after departure can advance the old sheet, including
-after an empty world reset. `CareerByMode` groups by `"<mode>/<faction>"`
-using the character's faction. Totals use 64-bit integers.
+The worker retains one pending sheet per reward match and character.
+A newer sheet replaces the old one before marking it queued. A late
+acknowledgement retires only its own version. XP gets the first 32 slots
+in each reply and statistics fill unused slots. Statistics use a separate
+Horizon task and PostgreSQL pool. Results and the eight-match limit
+ignore statistics. Unacknowledged sheets are offered again until accepted
+or pruned. The outbox is in memory. Losing the worker or discarding its
+owners can lose undelivered counters. Already committed versions replay
+safely with the original match identity.
 
-The worker outbox is bounded and in memory. Replaying a delivered sheet
-after a restart is safe. A process crash before delivery, a discarded
-outbox or a sustained overflow can still lose uncommitted events. A
-new reward match ID is a separate match. The storage cost grows by a
-sparse row per played match. The JSON backend and PostgreSQL-to-JSON
-export retain the existing 1 MiB limit. Over-limit writes fail, so use
-database backups for long-running stores and monitor growth.
+Migration 0005 creates `mag.career_totals` per character and
+`mag.career_sheets` per character and match. The latter cascades on
+deletion of the matching `mag.match_progress` row. For an owner without
+XP, the store first commits an empty retention row so the first XP
+write can proceed during a blocked statistics update. A transaction locks
+statistics writers for that character, checks ownership and pruning,
+then adds only positive differences from the stored maxima. ID 19 takes
+the maximum. A mode change for the same key fails. `mag.match_history`
+prevents reopening a pruned match. XP writes omit statistics and sibling
+characters. The additive ledger holds migrations from 0005 onward so
+schema-four readers still see 0004. This replaces the unreleased 0005
+draft. A database that applied that draft will fail the digest check.
 
-Migration 0005 adds nullable `mag.characters.career_matches` (jsonb).
-Its digest is tracked in `mag.additive_migrations`. The combined ledger
-is validated on startup. This leaves the original schema ledger at 4
-because the previous reader rejects higher versions. Its named-column
-updates leave the new column alone. The JSON equivalent is
-`careerMatches`. Character-store import, export, verification, JSON
-backups and PostgreSQL administrative before-images include this field.
-Use the new tools for backup and restore. See [admin CLI](admin-cli.md)
-for the existing commands. `mag-admin character show <character> [--slot N]`
-prints totals and one row per mode/faction. The existing experience
-line supplies ID 1.
+JSON uses `career` totals and a `careerSheet` on the corresponding
+reward progress row. It retains at most eight open statistics-only rows
+per character, with an admission time cutoff to refuse stale deliveries.
+Rows with XP follow existing reward retention. JSON still locks and
+replaces a whole file. The 1 MiB limit also applies to JSON exports.
+Use database backups for large populations. The [admin CLI](admin-cli.md)
+includes totals and mode/faction breakdowns in
+`mag-admin character show <character> [--slot N]`. Each character has
+one faction. ID 1 uses its progression XP.
 
 ## Which client reads what
 
@@ -247,17 +249,20 @@ line supplies ID 1.
   The 2.12 query builder at address `0x72e850` uses `PlayerID` and
   `gameMode`. The response readers at `0x72e7d8` and `0x72d9bc` walk
   nested XML and look up named decimal values. The lookup at `0x726448`
-  bounds the character IDs at 137. The backend interprets PlayerID as
-  the public character ID and query families 0 and 1 as character totals.
-  These are **inferences** requiring a client check. Values are clamped
-  to signed 32-bit on output. Other families and the separate weapon
-  fields at offsets `0x11f3e60–0x11f3e90` are unsupported.
+  bounds the character IDs at 137. The 2.12 reader uses query families
+  0 and 1 for character totals and 2 through 7 for weapon fields. These
+  are download groups, independent of the gameplay mode IDs. Both
+  character groups return the same 134 fields. Each weapon group returns
+  the same 452 fields. Unsupported names have zero values. XML values
+  are whole numbers capped at signed 32-bit.
 * The login fields and reply reader at `0x11e5b8–0x11e628` and
-  `0x11fd1c–0x11fe70` inform the provisional login reply. The backend
-  checks for an online MLS account. This is a presence check only.
-  It issues no credentials. Character totals are public to anyone with
-  access to the read endpoint. No write, session or private profile
-  access is granted.
+  `0x11fd1c–0x11fe70` inform the account/status XML. The replacement
+  client's forwarding contract strips login parameters and sends only
+  the ticket. The server interprets PlayerID as the character ID. No
+  confirmed public subset was found, so only the signed-in account's
+  own active characters are readable. Cross-account, deleted, malformed,
+  clan, weekly, monthly and unsupported requests get 404. A missing,
+  expired or invalid session on a protected route gets 401 for re-login.
 
 The label source is retail 2.12 `scripts/character_stats.zpr` (42,019 bytes,
 SHA-256 `8950038ec97a3ddc82d160ed0c13abca32a6c7d4c11e2e7a2c1b28ab647b438a`).
@@ -265,12 +270,25 @@ The projector joins by stat key, never by list position. Of 153 rows, 134
 have SVO labels and 130 match indexed IDs. IDs 0, 2, 3, 7, 8, 12, 119 and
 126 lack a matching label. The four extra names are three faction kill
 helpers and an Escalation minimum. They have no character wire IDs.
-Keep both inputs and the output private.
+The weapon source is the 2.12 weapon statistics script (7,094 bytes,
+SHA-256 `47835d84c079a58f22aa0e12a6c4f023dc31e5191a42807dfe5717f2da606608`)
+and label components at ELF file offsets `0x1258c80–0x1258cd7`. The
+projector joins by case-insensitive item name to the 2.12 item catalog.
+103 of 113 slots match. The remaining ten return zero. Keep all inputs
+and the output private.
+
+Weapon attribution is inferred. Count credited kills and accepted
+hostile hits for identified weapons. Estimate shots from same-magazine
+decreases on accepted on-foot primary or secondary ammunition updates.
+Reloads, missing ammunition, pellets and firing between updates can skew
+the result. Accuracy is the truncated percentage of hits per shot,
+capped at 100, or zero without observed shots. These are server
+observations, with no claim of exact client bullet accounting.
 
 ```sh
 python3 -I tools/extraction/project-v212-career-statistics.py \
   --elf /private/input/mage_g.elf --rules /private/input/retail-v212-rules.json \
-  --output /private/output/career-labels.json
+  --items /private/input/retail-v212-items.json --output /private/output/career-labels.json
 ```
 
 ## Enable on an existing retail 2.12 world
@@ -308,24 +326,59 @@ mode numbers from `protocol_v212/live.rs`.
 | Escalation | 1 | Three-team result and 132–137 under the existing conditions |
 | Interdiction | 3 | Capture 130 when primary-secured rewards are enabled |
 
-For the **optional download**, set both variables on main Medius.
+### Optional authenticated downloads
+
+On main Medius reuse the lobby's `MAG_PORTAL_TICKETS=required`,
+`MAG_PORTAL_TICKET_KEYS` and `MAG_PORTAL_TICKET_AUDIENCE`. Add
 
 ```sh
 MAG_CAREER_PORT_212=10492
 MAG_CAREER_LABELS_212=/data/career-labels.json
+MAG_CAREER_BIND_212=127.0.0.1
 ```
 
-The label file must be 3,560 bytes with SHA-256
-`f94dc1c71197bfc43c4a4ff98629cb9e97ac34f8f645bc6d1d6a000f0885ca87`.
-An incomplete pair, invalid file or bind failure stops startup. An operator
-must provide an HTTPS route reachable on **the client's loopback**, for
-example MAPS `MagSvoUrl=https://127.0.0.1:10493/`, with the final slash.
-The server-side destination is `http://127.0.0.1:10492/` on main Medius.
-No proxy, TLS trust setup or tunnel is bundled. Preserve query/form fields
-and paths for `/account/SP_Login_Submit_MAG.do`,
-`/account/Account_Logout.do` and `/stats/Stats_CareerStatsByID.do`.
-Do not record login contents or forward credentials. Leave the URL and
-both endpoint variables unset for persistence without a download service.
+The bind IP defaults to loopback. The labels must be 15,686 bytes with
+SHA-256 `c32e0fbd7d88cc2b8741829881d669d37f816441bf8477ed38805132dbfb268e`.
+Incomplete settings, invalid labels and bind failure stop startup.
+For persistence alone omit all three settings and leave the URL empty.
+
+Set MAPS `MagSvoUrl=https://mag-stats.invalid:443/svo/` exactly. The
+enabled replacement client maps this reserved name to its server.
+Loopback URLs remain available. The operator supplies trusted HTTPS
+and proxies to `http://127.0.0.1:10492/`. Both path forms with and
+without the leading `/svo` work. Preserve the method, query, cookies,
+body and Content-Length. Disable caching and sensitive request logging.
+The listener accepts a forwarded Host, up to 16 concurrent connections,
+one fixed-length HTTP/1.x request each and a five-second deadline.
+
+* POST `account/SP_Login_Submit_MAG.do` with the raw lobby ticket and
+  no query. The lobby verifier checks signature, identity, audience and
+  validity times. The signed ticket has no application field. Application
+  20231 and protocol 1793 are enforced at startup. Repeated valid tickets
+  receive fresh sessions without consuming a MAS login. One Secure,
+  HttpOnly cookie holds a random 32-byte token. At most 4,096 sessions
+  live in memory until logout, one hour or ticket expiry, whichever
+  comes first. GET or POST `account/Account_Logout.do` ends the session.
+* GET `stats/Stats_CareerStatsByID.do?PlayerID=1&gameMode=0` uses
+  unsigned decimal fields, at most ten digits each. Duplicate and
+  extra fields are rejected.
+* To share authentication with ribbons, pass a
+  `Func<StoredCharacter, byte[]>` as `awards` to
+  `MagCareerEndpoint.StartConfigured(log, awards: handler)`.
+  GET `stats/Stats_BinaryStatsDownload_Submit.do?accountID=1&gameMode=0&blobType=1`
+  uses the same ownership check, interpreting accountID as a character
+  ID for this route. Return the encoded award body or null for 404.
+  Without a handler the route returns 404 to authenticated callers.
+  The ribbons service owns encoding and registration.
+
+## Local storage check
+
+With a disposable PostgreSQL server configured via `MAG_TEST_POSTGRES`,
+set `MAG_REQUIRE_POSTGRES_CHECKS=1`. The synthetic `postgres 2.12`
+check holds a statistics trigger until XP commits on the same new match.
+Set `MAG_TEST_LONG_CAREER_STALL=1` to hold the trigger for two more
+minutes. Only this test extends its writer timeout. Each test creates
+and drops its own database.
 
 ## Live acceptance still required
 
@@ -335,13 +388,13 @@ both endpoint variables unset for persistence without a download service.
    two. Compare results with the worker's 0x0215 and 0x0216 output.
 2. Heal and revive an ally, repair damage and perform the mode action in
    the table. Check the relevant IDs with `mag-admin character show`.
-   Look for `Gameplay career statistics committed` with the character,
-   mode and `duplicate=False`, then worker `career_statistics_committed`.
+   Look for `Gameplay career statistics committed` with the mode
+   and `duplicate=False`, then worker `career_statistics_committed`.
 3. Leave one character early. Finish with the other. Verify only the
    finisher gets 89 and one of 94–97. Reconnect and verify no additional
    increment. A retransmission should log `duplicate=True`.
 4. With the HTTPS route configured, open the card and service record.
-   Look for `MAG career statistics reply character=` with the expected
-   character and compare the visible figures with the stored totals.
+   Look for `MAG career statistics reply gameMode=` with the expected
+   query family and compare the visible figures with the stored totals.
    A reply proves only server delivery. Check any leaderboard requests
    separately before assigning slots or ranks.
