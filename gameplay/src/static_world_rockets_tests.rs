@@ -679,16 +679,13 @@ fn v212_interdiction_guided_launcher_keeps_steering_toward_the_apc() {
     assert!(motion.heading()[0] < 0.);
 }
 
-#[test]
-fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
+fn spent_depot() -> Engine<Vec<u8>> {
     let mut engine = sabotage(1, None);
     engine.v212 = Some(protocol_v212::live::Dialect::new(
         protocol_v212::OptIn::from_value(Some("1")).unwrap(),
         protocol_v212::live::LiveConfig::default(),
     ));
     depot_launchers(&mut engine);
-    let (supply, request) = human_static_resupply::tests::sabotage_supply_at(LAUNCH);
-    engine.profile_static_resupply = Some(supply);
     for (slot, gear) in [(0, 17), (1, 3)] {
         for shot in 0..3 {
             fire_equipped(
@@ -709,10 +706,6 @@ fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
         }
     }
     let actor = engine.active.as_mut().unwrap();
-    let mut kit = actor.equipped_loadout().unwrap();
-    kit.single = kit.current_inventory().cloned();
-    kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
-    actor.install_single_inventory(kit);
     actor.tracking.server_position(
         replication::CharacterPosition {
             x: LAUNCH[0],
@@ -722,17 +715,86 @@ fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
         player_tracking::PositionOrigin::ServerSpawn,
         6900,
     );
-    for (slot, gear) in [(0, 17), (1, 3)] {
+    engine
+}
+
+fn swap_back(engine: &mut Engine<Vec<u8>>) {
+    let actor = engine.active.as_mut().unwrap();
+    let original = actor
+        .equipped_loadout()
+        .unwrap()
+        .current_inventory()
+        .unwrap()
+        .clone();
+    let mut other = original.clone();
+    other.slots[0] = Some(777);
+    other.slots[17] = None;
+    for inventory in [other, original] {
+        let mut kit = actor.equipped_loadout().unwrap();
+        kit.single = Some(inventory);
+        kit.handle.inventory_index = replication::SINGLE_INVENTORY_INDEX;
+        actor.install_single_inventory(kit);
+    }
+}
+
+fn over_budget_shot(engine: &mut Engine<Vec<u8>>, gear: u8, slot: u16, now: u64) {
+    fire_equipped(
+        engine,
+        LAUNCH,
+        [0., 0., 0., 1.],
+        slot,
+        now,
+        (gear, u32::MAX),
+    );
+    let log = records(engine, "event").pop().unwrap();
+    assert_eq!(log["decoded"]["rounds_over_budget"], true, "{log}");
+    assert_eq!(log["decoded"]["rounds_remaining"], 0);
+    assert!(
+        engine
+            .active
+            .as_ref()
+            .unwrap()
+            .infantry_rocket_state
+            .occupies(slot as u8)
+    );
+}
+
+#[test]
+fn v212_launcher_client_only_refill_with_short_stop_or_no_supply_catalog() {
+    for touch in [false, true] {
+        let mut engine = spent_depot();
+        if touch {
+            let (supply, request) = human_static_resupply::tests::sabotage_supply_at(LAUNCH);
+            engine.profile_static_resupply = Some(supply);
+            dispatch(&mut engine, &request(0), 7000).unwrap();
+            dispatch(&mut engine, &request(1), 7100).unwrap();
+            assert!(records(&engine, "human_static_resupply_tick").is_empty());
+            assert!(denials(&engine).is_empty());
+        }
+        over_budget_shot(&mut engine, 17, 0, 7200);
+        over_budget_shot(&mut engine, 3, 1, 7300);
+    }
+}
+
+#[test]
+fn v212_launcher_new_life_does_not_inherit_exchange_limit() {
+    let mut engine = spent_depot();
+    swap_back(&mut engine);
+    engine.active.as_mut().unwrap().life = CharacterLife::Alive {
+        generation: 5,
+        health_quarter_points: 400,
+    };
+    for slot in 0..3 {
         fire_equipped(
             &mut engine,
             LAUNCH,
             [0., 0., 0., 1.],
             slot,
-            7000,
-            (gear, u32::MAX),
+            7000 + u64::from(slot) * 1000,
+            (17, u32::MAX),
         );
         assert!(
-            !engine
+            engine
                 .active
                 .as_ref()
                 .unwrap()
@@ -740,7 +802,33 @@ fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
                 .occupies(slot as u8)
         );
     }
-    assert_eq!(denials(&engine), ["launcher_ammo_empty"; 2]);
+    over_budget_shot(&mut engine, 17, 3, 10000);
+}
+
+#[test]
+fn v212_launcher_swap_cannot_bypass_exhaustion_and_supply_restores_both() {
+    let mut engine = spent_depot();
+    let (supply, request) = human_static_resupply::tests::sabotage_supply_at(LAUNCH);
+    engine.profile_static_resupply = Some(supply);
+    swap_back(&mut engine);
+    fire_equipped(
+        &mut engine,
+        LAUNCH,
+        [0., 0., 0., 1.],
+        0,
+        7000,
+        (17, u32::MAX),
+    );
+    assert!(
+        !engine
+            .active
+            .as_ref()
+            .unwrap()
+            .infantry_rocket_state
+            .occupies(0)
+    );
+    assert_eq!(denials(&engine), ["launcher_ammo_empty"]);
+    over_budget_shot(&mut engine, 3, 1, 7050);
     engine.drain_shared(Vec::new(), 1).unwrap();
     dispatch(&mut engine, &request(0), 7100).unwrap();
     engine

@@ -71,11 +71,18 @@ Each launcher has its own life-scoped finite supply and authored refire fence.
 Returning to a previously used launcher in the same life preserves its spent
 rounds and refire deadline. A 2.12 weapon exchange can expose all twelve
 pairs in one life. The budget follows the player and attachment ID across
-inventory versions. For 1793 underbarrel and guided shots the worker refuses
-a fourth shot with `launcher_ammo_empty` until resupply or a new life.
-Stock rockets and 1740 retain their existing over-budget policy. A static
-supply pulse refills the currently equipped launcher when it has a budget
-for that life.
+inventory versions. Normally a launch at zero is admitted and logged with
+`rounds_over_budget` because a client can refill before the first server
+pulse or without a supply catalog. The counter stays at zero.
+
+Only a 1793 player who exchanged rifles in this life gets
+`launcher_ammo_empty` on a spent attachment. Swapping back cannot restore
+its allowance. A recorded [supply pulse](human-static-resupply-runtime.md)
+refills the equipped attachment. A new life starts fresh and removes the
+exchange restriction. Gear 3 stays with the player across exchanges, so
+guided and stock rockets retain the ordinary over-budget policy. Protocol
+1740 is unchanged.
+
 Firing an equipped rocket does not replenish it, and firing a grenade does not
 replenish rockets. Exact active-launch retries do not spend ammunition twice.
 The native client handles reload timing and presentation. An admitted static

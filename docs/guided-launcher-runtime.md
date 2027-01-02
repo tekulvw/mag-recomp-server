@@ -14,8 +14,11 @@ and the [per-mode configuration](underbarrel-launcher-runtime.md#retail-212-conf
 Gear 3 uses the guided weapon with its matching sight. Protocol 1793 maps
 `0222` to the launch and `023d` to the lock warning. Sabotage and
 Escalation support unlocked shots. Interdiction also tracks the current
-APC pose. The finite Depot budget requires a supply pulse or a new life
-after three rounds. Client reload timing still applies.
+APC pose. At zero rounds the server admits a shot and logs
+`rounds_over_budget` because the client can refill before a server pulse
+or without a supply catalog. Rifle exchanges never replace gear 3.
+The allowance stays at zero until a pulse or a new life. Authored refire
+and client reload timing still apply.
 
 The launch path reuses authenticated current living on-foot ownership, gear 3,
 required sight slot 21, owned Skill 25 (v1.0 rules; 2.12 `acquisition: supply_depot` rules

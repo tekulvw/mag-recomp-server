@@ -141,9 +141,9 @@ impl RequestLog {
 pub(crate) struct PlayerState {
     log: RequestLog,
     pub(crate) last_swap: Option<Duration>,
-    /// This character's weapon was exchanged at some time, by the player or
-    /// from its body, so reports may still name an inventory it replaced.
-    pub(crate) exchanged: bool,
+    /// Generation of the last exchange by the player or from their body.
+    /// Even after respawn, reports can still name an inventory it replaced.
+    pub(crate) exchanged_life: Option<u32>,
 }
 
 /// What a request's record says about one character.

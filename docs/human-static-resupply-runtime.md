@@ -51,9 +51,18 @@ local clip and reserve timing.
 
 The client refills its own stock, so the server cannot witness every refill:
 a player who leaves before the first pulse, or a world without this catalog,
-refills on the client alone. An empty server budget therefore does not refuse
-a throw or launch. The throw is admitted, the count stays at zero and the
-throw record carries `ammo_over_budget` (`rounds_over_budget` for launchers).
+can refill on the client alone. Normally the worker admits a throw or launch
+at zero, leaves the count there and records `ammo_over_budget` for a throw
+or `rounds_over_budget` for a launcher. This includes guided gear 3 even
+after a rifle exchange.
+
+The exception is protocol 1793 slot 17 after a weapon exchange in the
+current life. The replacement inventory can look full without a refill.
+An empty attachment then gives `launcher_ammo_empty` until a recorded pulse
+refills it while equipped or the player starts a new life. In a profile
+without this catalog only the new life can restore that spent allowance.
+This restriction can also reject a short client-only refill after a swap.
+
 A throw or launch refused for another reason hands its projectile slot back to
 the owner with a removal, so a refusal cannot leave the client unable to throw
 again.

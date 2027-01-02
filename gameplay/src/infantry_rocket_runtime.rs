@@ -593,10 +593,12 @@ impl<W: Write> Engine<W> {
             }
             _ => RoundBudget::new(variant.weapon())?,
         };
-        // A new single inventory can look full to the client after a swap.
-        // For 1793 Depot equipment only a new life or a recorded supply
-        // pulse authorizes more shots. Stock rockets keep their old policy.
-        if self.v212.is_some() && !matches!(variant, Variant::Rocket(_)) && before.remaining() == 0
+        // A swap can display a full attachment without a refill. Otherwise
+        // trust client-only resupply, including gear 3 which never changes hands.
+        if self.v212.is_some()
+            && underbarrel_index.is_some()
+            && actor.weapon_scavenge.exchanged_life == Some(generation)
+            && before.remaining() == 0
         {
             return Err("launcher_ammo_empty");
         }
