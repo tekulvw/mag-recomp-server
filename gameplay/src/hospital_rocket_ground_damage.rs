@@ -203,6 +203,7 @@ impl<W: Write> Engine<W> {
             {
                 continue;
             }
+            after.bind_attacker(index, Some(source.allocation_sequence));
             changes.insert(index, 1 << 18);
             candidate.audit.push(json!({
                 "vehicle_index": index, "generation": key.generation, "location": location,

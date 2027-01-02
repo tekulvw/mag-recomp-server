@@ -408,6 +408,8 @@ impl<W: Write> Provider<'_, W> {
         let mut changes = BTreeMap::new();
         let update = self.engine.stage_ground_updates(
             crate::acquisition_ground_effects::GroundFrame {
+                assignments: Some(&self.state.assignments),
+                helo: self.state.helo.as_ref(),
                 now: self.now,
                 dt,
                 waves,
@@ -817,11 +819,29 @@ impl<W: Write> Provider<'_, W> {
                         .ok_or("domination_helo_destroyed_pose_missing")?
                         .position;
                     let passengers = carrier.motion.passengers().collect::<Vec<_>>();
+                    let allocation = carrier.damage.attacker_allocation;
+                    self.engine.stage_vehicle_reward(
+                        crate::vehicle_rewards::Destruction {
+                            object: 0x0280_0000 | u32::from(index),
+                            team: 0, // The Domination insertion fleet belongs to attackers.
+                            position,
+                            attacker: wire.last_attacker,
+                            allocation,
+                        },
+                        crate::frago::Frame {
+                            ground: self.ground.as_ref(),
+                            helo: self.state.helo.as_ref(),
+                            ..Default::default()
+                        },
+                        Some(&self.state.assignments),
+                        &mut self.audit,
+                    )?;
                     self.stage_helo_destruction(
                         index,
                         position,
                         &passengers,
                         wire.last_attacker,
+                        allocation,
                         profile.destruction,
                     )?;
                 }
@@ -864,6 +884,7 @@ impl<W: Write> Provider<'_, W> {
         position: crate::replication::CharacterPosition,
         passengers: &[(u8, u16)],
         attacker: u32,
+        allocation: Option<u64>,
         destruction: crate::domination_helo_damage::Destruction,
     ) -> Result<(), &'static str> {
         use crate::acquisition_character_effects::{Request, Target};
@@ -916,6 +937,7 @@ impl<W: Write> Provider<'_, W> {
         let outcome = (|| {
             let work = self.engine.collect_domination_blast(
                 BlastSource::Helo {
+                    allocation,
                     body_id: 0x0280_0000 | u32::from(index),
                 },
                 attacker,
@@ -2403,6 +2425,7 @@ impl<W: Write> Engine<W> {
             position,
             &passengers,
             u32::MAX,
+            None,
             crate::domination_helo_damage::Destruction {
                 effect_seconds: 1.,
                 damage: 100.,

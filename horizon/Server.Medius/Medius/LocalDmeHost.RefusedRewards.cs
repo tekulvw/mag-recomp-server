@@ -22,6 +22,8 @@ namespace Server.Medius
             if (reward.WorldId != (uint)World.WorldId || reward.PlayerId != (ushort)owner.Client.DmeId ||
                 reward.AccountId != owner.Account || reward.CharacterId != owner.CharacterId) return "admission-identity-mismatch";
             if (reward.Kind == MagProgressionCatalog.RepairRewardKind && !owner.RepairRewardsEnabled) return "repair-rewards-disabled-at-admission";
+            if (reward.Kind == MagProgressionCatalog.VehicleRewardKind &&
+                (!owner.VehicleRewardsEnabled || reward.Frago == true && !owner.VehicleFragoBonusEnabled)) return "vehicle-rewards-disabled-at-admission";
             if (reward.Kind == MagProgressionCatalog.AssistRewardKind &&
                 (!owner.AssistRewardsEnabled || reward.Frago == true && !owner.AssistFragoBonusEnabled)) return "assist-rewards-disabled-at-admission";
             if (MagProgressionCatalog.IsExtendedObjectiveRewardKind(reward.Kind) && !owner.ExtendedObjectiveRewardsEnabled)

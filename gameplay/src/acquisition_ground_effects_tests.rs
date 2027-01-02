@@ -150,6 +150,14 @@ fn destruction_fixture_with_bot_origin(wall: bool, detached: bool) -> Engine<Vec
 #[test]
 fn acquisition_ground_effects_critical_death_kills_occupant_and_recapture_restores_same_vehicle() {
     let mut engine = destruction_fixture(false);
+    enable_vehicle_xp(&mut engine);
+    engine
+        .active
+        .as_mut()
+        .unwrap()
+        .reservation
+        .character
+        .frago_bonus_enabled = None;
     let key = engine.ground_runtime.as_ref().unwrap().get(4).unwrap().key;
     engine
         .tick_acquisition_objectives(Duration::from_millis(7300), 4)
@@ -272,6 +280,26 @@ fn acquisition_ground_effects_critical_death_kills_occupant_and_recapture_restor
     assert_eq!(restored.key, key);
     assert_eq!(restored.health_quarter_points, 600);
     assert!(engine.ground_vehicle_is_operational(4));
+
+    // Recapture reused the allocation. A second lethal hit must pay again.
+    let first = vehicle_awards(&engine);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].frago, None);
+    let occupant = engine.active.take().unwrap();
+    engine
+        .peers
+        .insert(occupant.reservation.id.clone(), occupant);
+    engine.active = engine.peers.remove(&first[0].reservation_id);
+    ground_hit(&mut engine, 31_200).unwrap();
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(31_200), 7)
+        .unwrap();
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(35_200), 8)
+        .unwrap();
+    let rewards = vehicle_awards(&engine);
+    assert_eq!(rewards.len(), 2);
+    assert_ne!(rewards[0].reward_id, rewards[1].reward_id);
 }
 
 #[test]
@@ -470,4 +498,237 @@ fn a_dying_vehicles_blast_hurts_a_player_who_reports_not_ready() {
         .unwrap();
     let life = engine.active.as_ref().unwrap().life;
     assert!(life.damage_health().unwrap().1 < 400);
+}
+
+fn vehicle_awards(engine: &Engine<Vec<u8>>) -> Vec<progression::RewardEvent> {
+    engine
+        .pending_reward_batch()
+        .into_iter()
+        .filter(|r| serde_json::to_value(r.kind).unwrap() == "enemy_vehicle_destroyed")
+        .collect()
+}
+
+fn enable_vehicle_xp(engine: &mut Engine<Vec<u8>>) {
+    let actor = engine.active.as_mut().unwrap();
+    let character = &mut actor.reservation.character;
+    character.character_id = Some(77);
+    character.account_id = Some("synthetic-destroyer".into());
+    character.frago_bonus_enabled = Some(true);
+    character.vehicle_destroyed_rewards_enabled = Some(true);
+    crate::frago_tests::configure_geometry(engine);
+}
+
+#[test]
+fn vehicle_xp_only_on_recorded_destruction_and_one_ack() {
+    let mut engine = destruction_fixture(true);
+    let hello = engine.describe_worker("vehicle-test".into(), false);
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|c| c == "vehicle_destroyed_rewards_v1")
+    );
+    enable_vehicle_xp(&mut engine);
+    engine
+        .acquisition_gameplay
+        .as_mut()
+        .unwrap()
+        .state
+        .squad_mut(16)
+        .unwrap()
+        .assignment
+        .tagged_object = 0x0100_0004;
+    assert!(vehicle_awards(&engine).is_empty());
+    let limit = engine.max_log;
+    engine.max_log = engine.written;
+    assert_eq!(
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+            .err(),
+        Some("log_limit_reached")
+    );
+    assert!(vehicle_awards(&engine).is_empty());
+    engine.max_log = limit;
+    engine.failed = false;
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+        .unwrap();
+    let awards = vehicle_awards(&engine);
+    assert_eq!(awards.len(), 1);
+    assert_eq!(
+        (awards[0].player_id, awards[0].units, awards[0].frago),
+        (1, 1, Some(true))
+    );
+    assert_eq!(awards[0].kind.statistic(), Some(18));
+    engine
+        .tick_acquisition_objectives(Duration::from_millis(8000), 5)
+        .unwrap();
+    assert_eq!(vehicle_awards(&engine).len(), 1);
+    for _ in 0..2 {
+        let response = crate::extended_objective_reward_tests::ack(&mut engine, &awards[0]);
+        assert!(response.ok, "{:?}", response.error);
+        let actor = engine.active.as_ref().unwrap();
+        assert_eq!(actor.reward_statistics.get(&18), Some(&1));
+        assert_eq!(actor.reward_statistics.get(&3), Some(&20));
+        assert_eq!(actor.match_experience, 40);
+    }
+}
+
+#[test]
+fn vehicle_xp_legacy_admission_and_detached_bot_are_unpaid() {
+    for detached in [false, true] {
+        let mut engine = destruction_fixture_with_bot_origin(true, detached);
+        if detached {
+            enable_vehicle_xp(&mut engine);
+        }
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+            .unwrap();
+        assert!(vehicle_awards(&engine).is_empty());
+    }
+}
+
+#[test]
+fn vehicle_xp_domination_helo_destruction_uses_its_current_order_once() {
+    let mut engine =
+        crate::domination_structural_world::hospital_rocket_helo_damage::tests::frag_fixture(true);
+    engine.match_started = true;
+    enable_vehicle_xp(&mut engine);
+    let player = engine.active.as_ref().unwrap().reservation.player;
+    let state = &mut engine.domination_gameplay.as_mut().unwrap().state;
+    let carrier = &mut state.helo.as_mut().unwrap().carriers[0];
+    let profile = state
+        .helo_damage
+        .as_ref()
+        .unwrap()
+        .profile(carrier.source.faction)
+        .unwrap();
+    let thresholds = engine
+        .bunker_world
+        .as_ref()
+        .unwrap()
+        .damage_catalog()
+        .rules();
+    assert!(
+        carrier
+            .damage
+            .apply(
+                carrier.published_state,
+                profile,
+                thresholds,
+                crate::domination_helo_damage::DamageDose {
+                    hp: 200.,
+                    attacker: 0x0380_0000 | u32::from(player),
+                    allocation: Some(engine.active.as_ref().unwrap().allocation_sequence),
+                    location_and_type: 0xa0,
+                    source_object: u32::MAX,
+                    user_data: 0,
+                }
+            )
+            .unwrap()
+    );
+    state.assignments[16]
+        .as_mut()
+        .unwrap()
+        .assignment
+        .tagged_object = 0x0280_0000 | u32::from(carrier.source.object_index);
+    engine
+        .tick_domination_objectives(Duration::from_millis(1010), 2)
+        .unwrap();
+    let awards = vehicle_awards(&engine);
+    assert_eq!(awards.len(), 1);
+    assert_eq!((awards[0].player_id, awards[0].frago), (player, Some(true)));
+    engine
+        .tick_domination_objectives(Duration::from_millis(1020), 3)
+        .unwrap();
+    assert_eq!(vehicle_awards(&engine).len(), 1);
+}
+
+#[test]
+fn vehicle_xp_rejects_friendly_reused_slot_non_retail_and_disabled_admissions() {
+    for case in [
+        "friendly",
+        "reused",
+        "prototype",
+        "disabled",
+        "missing_account",
+    ] {
+        let mut engine = destruction_fixture(true);
+        enable_vehicle_xp(&mut engine);
+        let actor = engine.active.as_mut().unwrap();
+        match case {
+            "friendly" => {
+                actor.squad_catalog = engine.peers["synthetic-reservation-0000"]
+                    .squad_catalog
+                    .clone()
+            }
+            "reused" => actor.allocation_sequence += 1,
+            "prototype" => actor.wire_profile = wire_profile::WireProfile::prototype(),
+            "disabled" => {
+                actor
+                    .reservation
+                    .character
+                    .vehicle_destroyed_rewards_enabled = Some(false)
+            }
+            "missing_account" => actor.reservation.character.account_id = None,
+            _ => unreachable!(),
+        }
+        engine
+            .tick_acquisition_objectives(Duration::from_millis(7300), 4)
+            .unwrap();
+        assert!(vehicle_awards(&engine).is_empty(), "{case}");
+    }
+}
+
+#[test]
+fn vehicle_xp_domination_pays_for_the_enemy_apc_but_not_a_friendly_motor_pool_vehicle() {
+    let mut engine = crate::domination_structural_world::combined_ground_rocket_fixture(true);
+    engine.match_started = true;
+    enable_vehicle_xp(&mut engine);
+    engine.objective_catalog.as_mut().unwrap().frago = None;
+    let actor = engine.active.as_ref().unwrap();
+    assert_eq!(actor.team(), 1);
+    let attacker = 0x0380_0000 | u32::from(actor.reservation.player);
+    let runtime = engine.ground_runtime.as_mut().unwrap();
+    for index in [0, 8] {
+        let key = runtime.get(index).unwrap().key;
+        runtime
+            .configure(
+                key,
+                ground::Capabilities {
+                    destruction: Some(ground::Destruction {
+                        damage: 0.,
+                        full_radius: 0.,
+                        half_radius: 0.,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        runtime.apply_lethal(key, attacker, true).unwrap();
+        runtime.bind_attacker(index, Some(actor.allocation_sequence));
+    }
+    engine
+        .tick_domination_objectives(Duration::from_millis(1100), 2)
+        .unwrap();
+    let rewards = vehicle_awards(&engine);
+    assert_eq!(rewards.len(), 1);
+    let record: Value = serde_json::from_slice(
+        engine
+            .writer
+            .split(|&b| b == b'\n')
+            .rfind(|line| !line.is_empty())
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        record["character_effects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["op"] == "vehicle_destroyed_reward"
+                && row["vehicle"] == 0x0100_0000
+                && row["reward"]["reward_id"] == rewards[0].reward_id)
+    );
+    assert_eq!(rewards[0].frago, None);
 }

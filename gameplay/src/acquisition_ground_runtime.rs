@@ -149,6 +149,7 @@ pub struct Vehicle {
     damage_user_data: u32,
     damage_source_object: u32,
     pub last_attacker: u32,
+    pub(crate) attacker_allocation: Option<u64>,
     pub(crate) bot_plant_source: Option<crate::objective_control::BotPlantSource>,
     pub damage_changed: bool,
     pub vaporize_on_death: bool,
@@ -238,6 +239,7 @@ impl Vehicle {
         user_data: u32,
     ) -> LifecycleEvent {
         self.last_attacker = attacker;
+        self.attacker_allocation = None;
         self.bot_plant_source = None;
         // Untyped damage retains its existing condition-suppression behavior.
         self.damage_conditions_resolved = location_and_type != 0;
@@ -344,6 +346,7 @@ impl Runtime {
             damage_user_data: 0,
             damage_source_object: u32::MAX,
             last_attacker: u32::MAX,
+            attacker_allocation: None,
             bot_plant_source: None,
             damage_changed: false,
             vaporize_on_death: false,
@@ -407,6 +410,13 @@ impl Runtime {
 
     pub fn get(&self, index: u16) -> Option<&Vehicle> {
         self.vehicles.get(&index)
+    }
+    /// Bind an accepted hit to its human admission across delayed hull death.
+    pub(crate) fn bind_attacker(&mut self, index: u16, allocation: Option<u64>) {
+        self.vehicles
+            .get_mut(&index)
+            .expect("accepted ground damage")
+            .attacker_allocation = allocation;
     }
     pub fn vehicles(&self) -> impl Iterator<Item = &Vehicle> {
         self.vehicles.values()
@@ -830,6 +840,7 @@ impl Runtime {
             if hp == v.health_hp {
                 return Ok(vec![]);
             }
+            let allocation = v.attacker_allocation;
             let source = v.damage_source_object;
             let bot_plant_source = v.bot_plant_source;
             let event = v.set_damage_health(
@@ -838,6 +849,7 @@ impl Runtime {
                 v.damage_location_and_type,
                 v.damage_user_data,
             );
+            v.attacker_allocation = allocation;
             v.damage_source_object = source;
             v.bot_plant_source = bot_plant_source;
             Ok(vec![event])

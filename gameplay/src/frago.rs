@@ -258,7 +258,7 @@ impl<W: Write> Engine<W> {
             self.frago_assignment(actor),
         )
     }
-    fn frago_with_assignment(
+    pub(crate) fn frago_with_assignment(
         &self,
         mut event: progression::RewardEvent,
         actor: &Active,

@@ -219,6 +219,10 @@ impl<'a> GroundBlastPlan<'a> {
             {
                 continue;
             }
+            after.bind_attacker(
+                index,
+                engine.vehicle_attacker_allocation(self.source.attacker),
+            );
             self.changes.insert(index, 1 << 18);
             let mut row = json!({
                 "vehicle_index":index,

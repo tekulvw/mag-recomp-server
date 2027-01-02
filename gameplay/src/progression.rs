@@ -50,6 +50,7 @@ impl ProgressionSnapshot {
 pub enum RewardKind {
     EnemyKilled,
     EnemyKillAssist,
+    EnemyVehicleDestroyed,
     EnemyFinished,
     TeammateHealed,
     TeammateResuscitated,
@@ -116,6 +117,7 @@ impl RewardKind {
             // Gameplay commits own kills, finishing moves (24) and revives (34).
             // Their later XP receipts must not increment those events again.
             Self::EnemyKilled | Self::EnemyFinished | Self::TeammateResuscitated => None,
+            Self::EnemyVehicleDestroyed => Some(18),
             Self::PrimaryObjectiveActivated => Some(37),
             Self::PrimaryObjectiveSecured => Some(38),
             Self::PrimaryObjectiveCompleted => Some(39),
@@ -466,7 +468,9 @@ pub(crate) fn check_rewards(rewards: &[RewardEvent]) -> Result<(), &'static str>
             && (!frago
                 || !((matches!(
                     reward.kind,
-                    RewardKind::EnemyKilled | RewardKind::EnemyKillAssist
+                    RewardKind::EnemyKilled
+                        | RewardKind::EnemyKillAssist
+                        | RewardKind::EnemyVehicleDestroyed
                 ) && reward.units == 1)
                     || reward.kind.is_frago_action(reward.units)
                     || reward.kind.is_frago_objective(reward.units)))

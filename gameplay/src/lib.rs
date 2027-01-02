@@ -284,6 +284,7 @@ pub mod turret;
 pub mod underbarrel_launchers;
 pub mod vehicle_collision;
 pub mod vehicle_exit;
+mod vehicle_rewards;
 pub mod weapon_scavenge;
 mod weapon_swap;
 pub mod wire_profile;
@@ -353,6 +354,8 @@ pub struct Character {
     pub repair_rewards_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist_rewards_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle_destroyed_rewards_enabled: Option<bool>,
 }
 fn deserialize_skills<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
@@ -2192,6 +2195,7 @@ impl<W: Write> Engine<W> {
             objective_rewards::EXTENDED_CAPABILITY.into(),
             repair_rewards::CAPABILITY.into(),
             firearm_assists::XP_CAPABILITY.into(),
+            vehicle_rewards::CAPABILITY.into(),
             admin_kill::CAPABILITY.into(),
         ];
         if self.per_recipient_reply_budget {
