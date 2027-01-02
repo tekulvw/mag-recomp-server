@@ -359,8 +359,8 @@ fn terminal_results_are_gated_by_own_rewards_instead_of_other_cohorts() {
         kind: progression::RewardKind::MatchMinorVictory,
         units: 1,
         leadership: None,
-        frago: None,
         awards: None,
+        frago: None,
     };
     e.commit_rewards(vec![pending]);
     // A fresh participant is ready in a separately completed round. The pending
@@ -476,8 +476,8 @@ fn released_and_expired_results_keep_match_statistics_for_late_receipts() {
             kind: progression::RewardKind::EnemyKilled,
             units: 1,
             leadership: None,
-            frago: None,
             awards: None,
+            frago: None,
         }]);
         if expire {
             e.tick_results_cohorts(Duration::from_secs(121), 121, vec![])
@@ -525,8 +525,8 @@ fn final_terminal_release_preserves_receipts_history_and_old_identity_retirement
         kind: progression::RewardKind::EnemyKilled,
         units: 1,
         leadership: None,
-        frago: None,
         awards: None,
+        frago: None,
     }]);
     assert!(release(&mut e, "synthetic-reservation-0000").ok);
     assert!(release(&mut e, "synthetic-reservation-0001").ok);
@@ -602,8 +602,8 @@ fn duplicate_old_reward_ack_never_announces_successors_terminal() {
         kind: progression::RewardKind::EnemyKilled,
         units: 1,
         leadership: None,
-        frago: None,
         awards: None,
+        frago: None,
     };
     e.commit_rewards(vec![reward.clone()]);
     roll(&mut e);

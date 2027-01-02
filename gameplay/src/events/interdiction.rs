@@ -402,6 +402,7 @@ impl<W: Write> Engine<W> {
                 ))),
                 finalized: false,
             };
+            let credits = self.award_credits(&ordinary);
             for actor in self
                 .active
                 .iter()
@@ -413,7 +414,7 @@ impl<W: Write> Engine<W> {
                         actor,
                         &recipient,
                         &end,
-                        &ordinary,
+                        &credits,
                         std::iter::empty(),
                     ));
                 }

@@ -5049,8 +5049,8 @@ mod tests {
             kind: progression::RewardKind::EnemyKilled,
             units: 1,
             leadership: None,
-            frago: None,
             awards: None,
+            frago: None,
         };
         engine.commit_rewards(vec![reward.clone()]);
         assert!(select(&mut engine, "formation-2", "p-1-0-2").ok);

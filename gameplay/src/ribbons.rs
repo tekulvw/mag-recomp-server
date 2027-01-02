@@ -35,6 +35,7 @@ struct Rule {
 }
 
 #[derive(Debug)]
+#[cfg_attr(test, derive(Deserialize))]
 pub(crate) struct Catalog(Vec<Rule>);
 
 /// Absolute values at admission. Only the stat keys used by medals matter.
@@ -218,14 +219,55 @@ fn finish_counters(stats: &mut BTreeMap<u8, i32>, mode: i8, team: u8, winner: u8
         crate::teams::INTERDICTION_GAME_TYPE => {
             // Both post transitions credit PrimaryObjectiveSecured (1793 ID 44).
             if let Some(secured) = stats.get(&44).copied() {
-                stats.entry(130).or_insert(secured);
+                let posts = stats.entry(130).or_default();
+                *posts = (*posts).max(secured);
             }
         }
         _ => {}
     }
 }
 
+/// Objective ACKs install their units on the actor. Index the outstanding
+/// units once when freezing this match, including terminal callback rewards.
+#[derive(Default)]
+pub(crate) struct ObjectiveCredits(BTreeMap<u32, BTreeMap<u8, i32>>);
+
+impl ObjectiveCredits {
+    pub(crate) fn include(&mut self, rewards: &[crate::progression::RewardEvent]) {
+        for reward in rewards {
+            self.add(reward);
+        }
+    }
+
+    fn add(&mut self, reward: &crate::progression::RewardEvent) {
+        if let Some(stat) = reward.kind.statistic().and_then(stat_to_v212) {
+            let value = self
+                .0
+                .entry(reward.character_id)
+                .or_default()
+                .entry(stat)
+                .or_default();
+            *value = value.saturating_add(reward.units.min(i32::MAX as u32) as i32);
+        }
+    }
+}
+
 impl<W: Write> Engine<W> {
+    pub(crate) fn award_credits(
+        &self,
+        terminal: &[crate::progression::RewardEvent],
+    ) -> ObjectiveCredits {
+        let mut credits = ObjectiveCredits::default();
+        if self.v212.is_some() && self.award_catalog.is_some() {
+            for reward in self.pending_rewards.values().chain(terminal) {
+                if Some(&reward.match_id) == self.reward_match_id.as_ref() {
+                    credits.add(reward);
+                }
+            }
+        }
+        credits
+    }
+
     pub fn configure_awards(&mut self) -> Result<(), String> {
         if let Some(path) = std::env::var_os(VARIABLE) {
             if self.v212_enabled.is_none() {
@@ -242,26 +284,21 @@ impl<W: Write> Engine<W> {
         &self,
         actor: &Active,
         end: &crate::match_flow::Outcome,
-        preceding: &[crate::progression::RewardEvent],
+        preceding: &ObjectiveCredits,
         credits: impl Iterator<Item = StatCredit>,
     ) -> Option<Awards> {
         self.v212.as_ref()?;
         let catalog = self.award_catalog.as_ref()?;
-        let career = actor.reservation.character.award_career.as_ref()?;
+        let career = actor.award_career.as_ref()?;
         let mut stats: BTreeMap<_, _> = actor
             .reward_statistics
             .iter()
             .filter_map(|(&stat, &value)| Some((stat_to_v212(stat)?, value)))
             .collect();
-        // These objective counters install at ACK. Include outstanding units
-        // and the terminal callback's own objective rows in the frozen result.
-        for reward in self.pending_rewards.values().chain(preceding) {
-            if reward.match_id == actor.reward_match_id
-                && Some(reward.character_id) == actor.reservation.character.character_id
-                && let Some(stat) = reward.kind.statistic().and_then(stat_to_v212)
-            {
+        if let Some(pending) = preceding.0.get(&actor.reservation.character.character_id?) {
+            for (&stat, &units) in pending {
                 let value = stats.entry(stat).or_default();
-                *value = value.saturating_add(reward.units as i32);
+                *value = value.saturating_add(units);
             }
         }
         for credit in credits.filter(|c| c.character == actor.reservation.player) {
@@ -289,7 +326,7 @@ mod tests {
                 assert!(!stats.contains_key(&130));
             }
         }
-        let mut captures = BTreeMap::from([(44, 2)]);
+        let mut captures = BTreeMap::from([(44, 2), (130, 1)]);
         finish_counters(
             &mut captures,
             crate::teams::INTERDICTION_GAME_TYPE,
@@ -298,6 +335,7 @@ mod tests {
             false,
         );
         assert_eq!(captures, [(44, 2), (89, 1), (130, 2)].into());
+        captures.insert(44, 1);
         finish_counters(
             &mut captures,
             crate::teams::INTERDICTION_GAME_TYPE,
@@ -448,7 +486,7 @@ mod tests {
         reserve(&mut e, 0);
         let actor = e.active.as_mut().unwrap();
         actor.reservation.character.account_id = Some("synthetic".into());
-        actor.reservation.character.award_career = Some(Career::default());
+        actor.award_career = Some(Career::default());
         actor.reward_statistics.insert(10, 3);
         let actor = e.active.as_ref().unwrap();
         let owner = RewardRecipient::from_active(actor).unwrap();
@@ -464,7 +502,7 @@ mod tests {
                 engine.active.as_ref().unwrap(),
                 &owner,
                 &end,
-                &earlier,
+                &engine.award_credits(&earlier),
                 std::iter::empty(),
             )
         };

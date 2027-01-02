@@ -835,6 +835,7 @@ impl<W: Write> Engine<W> {
                 .collect();
             // End-of-round credits reach the final statistics and rewards.
             results = game.results(humans);
+            let credits = self.award_credits(&objective_rewards);
             for actor in self
                 .peers
                 .values()
@@ -847,7 +848,7 @@ impl<W: Write> Engine<W> {
                         actor,
                         &recipient,
                         &end,
-                        &objective_rewards,
+                        &credits,
                         step.stats.iter().chain(&results).copied(),
                     ));
                 }

@@ -50,6 +50,7 @@ impl<W: Write> Engine<W> {
                     deadline: Duration::from_millis(deadline_ms.into()),
                     finalized: false,
                 };
+                let mut credits = self.award_credits(&[]);
                 for actor in self
                     .peers
                     .values()
@@ -59,12 +60,14 @@ impl<W: Write> Engine<W> {
                     let Some(recipient) = progression::RewardRecipient::from_active(actor) else {
                         continue;
                     };
-                    rewards.extend(self.end_objective_rewards(actor)?);
+                    let objectives = self.end_objective_rewards(actor)?;
+                    credits.include(&objectives);
+                    rewards.extend(objectives);
                     rewards.push(self.match_result_reward(
                         actor,
                         &recipient,
                         &outcome,
-                        &rewards,
+                        &credits,
                         std::iter::empty(),
                     ));
                 }

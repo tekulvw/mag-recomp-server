@@ -1406,6 +1406,7 @@ struct Active {
     match_experience: u32,
     reward_statistics: std::collections::BTreeMap<u8, i32>,
     repair_credit: repair_rewards::State,
+    award_career: Option<ribbons::Career>,
     next_heal_allowed: Duration,
     projectiles: projectile::ProjectileFlights,
     hospital_rocket_flights: hospital_rocket_runtime::Flights,

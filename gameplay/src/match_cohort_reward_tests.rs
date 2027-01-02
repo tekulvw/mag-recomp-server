@@ -487,7 +487,7 @@ fn world_stream_publishes_archived_reward_after_end_and_before_final_statistics(
         &old.round,
         profile,
         old.actors.values_mut().collect(),
-        false,
+        |_| false,
         Duration::from_millis(100),
         match_flow::ScorePublication::Sabotage {
             objective_effect: false,

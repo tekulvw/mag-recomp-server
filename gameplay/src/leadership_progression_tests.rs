@@ -48,7 +48,7 @@ fn reward(e: &Engine<Vec<u8>>, player: u16) -> progression::RewardEvent {
             deadline: Duration::from_secs(10),
             finalized: false,
         },
-        &[],
+        &Default::default(),
         std::iter::empty(),
     )
 }

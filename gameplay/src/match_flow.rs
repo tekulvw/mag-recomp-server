@@ -291,6 +291,7 @@ impl<W: Write> Engine<W> {
         let mut rewards = Vec::new();
         if beginning {
             let end = next.outcome.as_ref().unwrap();
+            let mut credits = self.award_credits(&[]);
             for actor in self
                 .peers
                 .values()
@@ -300,12 +301,14 @@ impl<W: Write> Engine<W> {
                 let Some(recipient) = progression::RewardRecipient::from_active(actor) else {
                     continue;
                 };
-                rewards.extend(self.end_objective_rewards(actor)?);
+                let objectives = self.end_objective_rewards(actor)?;
+                credits.include(&objectives);
+                rewards.extend(objectives);
                 rewards.push(self.match_result_reward(
                     actor,
                     &recipient,
                     end,
-                    &rewards,
+                    &credits,
                     std::iter::empty(),
                 ));
             }
@@ -321,7 +324,7 @@ impl<W: Write> Engine<W> {
         actor: &Active,
         recipient: &progression::RewardRecipient,
         end: &Outcome,
-        preceding: &[progression::RewardEvent],
+        preceding: &ribbons::ObjectiveCredits,
         credits: impl Iterator<Item = escalation_match_flow::StatCredit>,
     ) -> progression::RewardEvent {
         let kind = match (actor.team() == end.winner, end.major) {
@@ -411,10 +414,13 @@ impl<W: Write> Engine<W> {
         now: Duration,
         publication: ScorePublication,
     ) -> Result<Vec<OutboundMessage>, &'static str> {
-        let settled = !self
-            .pending_rewards
-            .values()
-            .any(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref());
+        let settled = results_ready(
+            self.round
+                .outcome
+                .iter()
+                .flat_map(|_| self.pending_rewards.values())
+                .filter(|r| Some(r.match_id.as_str()) == self.reward_match_id.as_deref()),
+        );
         queue_round_publications(
             &self.round,
             self.wire_profile,
@@ -545,12 +551,35 @@ impl<W: Write> Engine<W> {
     }
 }
 
+/// A refused final award remains in the outbox for retry. Only its owner
+/// needs that ACK to publish the masks. Keep the shared barrier for rounds
+/// without awards and wait for each owner's earlier credits in award rounds.
+pub(crate) fn results_ready<'a>(
+    pending: impl Iterator<Item = &'a progression::RewardEvent>,
+) -> impl Fn(&Active) -> bool {
+    let mut owners = BTreeSet::new();
+    let mut awards = false;
+    for reward in pending {
+        awards |= reward.awards.is_some();
+        owners.insert(reward.character_id);
+    }
+    move |actor| {
+        owners.is_empty()
+            || (awards
+                && actor
+                    .reservation
+                    .character
+                    .character_id
+                    .is_none_or(|id| !owners.contains(&id)))
+    }
+}
+
 /// Queue result publications identically for the live round and retained results.
 pub(crate) fn queue_round_publications(
     round: &Round,
     profile: wire_profile::WireProfile,
     mut actors: Vec<&mut Active>,
-    rewards_settled: bool,
+    rewards_settled: impl Fn(&Active) -> bool,
     now: Duration,
     publication: ScorePublication,
 ) -> Result<(), &'static str> {
@@ -560,10 +589,9 @@ pub(crate) fn queue_round_publications(
         ScorePublication::Sabotage { .. } | ScorePublication::Escalation { .. } => None,
     };
     let needs_stats = round.outcome.is_some()
-        && rewards_settled
         && actors
             .iter()
-            .any(|a| a.ready_for_updates && !a.results_announced);
+            .any(|a| a.ready_for_updates && !a.results_announced && rewards_settled(a));
     let final_stats: Vec<_> = actors
         .iter()
         .filter(|a| needs_stats && a.claimed.is_some())
@@ -676,7 +704,7 @@ pub(crate) fn queue_round_publications(
                 ));
                 recipient.end_announced = true;
             }
-            if rewards_settled && !recipient.results_announced {
+            if !recipient.results_announced && rewards_settled(recipient) {
                 if recipient.pending_notifications.len() + final_stats.len() + 1
                     > MAX_PENDING_NOTIFICATIONS
                 {

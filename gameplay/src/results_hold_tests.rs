@@ -381,3 +381,48 @@ fn entering_unready_after_the_match_was_archived_opens_no_hold() {
     live.run(3_000);
     assert!(live.numbers(3).is_empty(), "{:04x?}", live.numbers(3));
 }
+
+#[test]
+fn unacknowledged_final_award_cannot_hold_other_players_results() {
+    for archive in [false, true] {
+        let world = World::new();
+        let mut live = Live::new(&world, LiveConfig::default());
+        live.engine.award_catalog = Some(
+            serde_json::from_value(json!([
+                {"id":1,"scope":"match","stat":89,"threshold":1,"cash":55,"xp":5,"mode":"any"}
+            ]))
+            .unwrap(),
+        );
+        for player in 0..3 {
+            actor_mut(&mut live.engine, player).award_career = Some(Default::default());
+        }
+        live.finish_round();
+        let rewards = live.engine.pending_reward_batch();
+        assert_eq!(rewards.len(), 3);
+        if archive {
+            live.configure("formation-next");
+        }
+        live.sent.clear();
+        // Horizon never ACKs a refused award. Keep the same pending row for retry.
+        for reward in rewards.iter().filter(|r| r.player_id != 0) {
+            live.settle(reward);
+        }
+        live.run(500);
+        assert_eq!(live.engine.pending_reward_batch().len(), 1);
+        for player in [1, 2] {
+            let numbers = live.numbers(player);
+            assert!(
+                numbers.contains(&STATS_COMPLETE),
+                "{archive} {numbers:04x?}"
+            );
+            assert!(numbers.contains(&0x025d));
+        }
+        assert!(!live.numbers(0).contains(&0x025d));
+        live.sent.clear();
+        live.settle(rewards.iter().find(|r| r.player_id == 0).unwrap());
+        live.run(500);
+        assert!(live.numbers(0).contains(&STATS_COMPLETE));
+        assert!(live.numbers(0).contains(&0x025d));
+        assert!(!live.numbers(1).contains(&STATS_COMPLETE));
+    }
+}

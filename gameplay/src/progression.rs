@@ -165,9 +165,9 @@ pub struct RewardEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leadership: Option<crate::leadership_progression::AwardContext>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frago: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub awards: Option<crate::ribbons::Awards>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frago: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct RewardRecipient {
@@ -263,8 +263,8 @@ impl RewardRecipient {
             kind,
             units,
             leadership: None,
-            frago: None,
             awards: None,
+            frago: None,
         }
     }
 }
@@ -315,6 +315,7 @@ pub(crate) struct RoundParticipation {
     pub match_experience: u32,
     pub statistics: std::collections::BTreeMap<u8, i32>,
     pub repair_credit: crate::repair_rewards::State,
+    pub award_career: Option<crate::ribbons::Career>,
 }
 pub(crate) fn participant_key(reservation: &crate::Reservation) -> Option<ParticipantKey> {
     let character = &reservation.character;
@@ -538,6 +539,7 @@ impl<W: Write> Engine<W> {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
                     repair_credit: actor.repair_credit,
+                    award_career: actor.award_career.clone(),
                 },
             );
         }
@@ -597,6 +599,7 @@ impl<W: Write> Engine<W> {
                     match_experience: actor.match_experience,
                     statistics: actor.reward_statistics.clone(),
                     repair_credit: actor.repair_credit,
+                    award_career: actor.award_career.clone(),
                 };
             }
             let stats = participation.settle(pending, receipt);
@@ -812,23 +815,24 @@ impl<W: Write> Engine<W> {
                 retained.push((match_id.clone(), plan));
             }
         }
-        self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;
         // The same character may already have a successor reservation.
         // Send the award only to its actor in the originating round.
-        if let Some(awards) = &pending.awards
-            && let Some(owner) = std::iter::once(&live)
+        let award_owner = pending.awards.as_ref().and_then(|awards| {
+            std::iter::once(&live)
                 .chain(retained.iter().map(|(_, plan)| plan))
                 .filter_map(|plan| plan.subject.as_ref())
                 .find(|subject| subject.original_actor)
-        {
-            self.settled_awards
-                .insert(owner.reservation_id.clone(), awards.clone());
-        }
+                .map(|owner| (owner.reservation_id.clone(), awards.clone()))
+        });
+        self.record(json!({"op":"progression_committed","reward_id":reward_id,"reservation_id":reservation_id,"progression":progression,"match_experience":match_experience,"leadership":leadership,"match_leadership_points":match_leadership_points,"match_frago_points":match_frago_points,"messages":messages}),wall)?;
         live.install(
             self.peers.values_mut().chain(self.active.iter_mut()),
             &mut self.round_participants,
             &key,
         );
+        if let Some((id, awards)) = award_owner {
+            self.settled_awards.insert(id, awards);
+        }
         for (match_id, plan) in retained {
             let cohort = self.results_cohorts.get_mut(&match_id).unwrap();
             plan.install(cohort.actors.values_mut(), &mut cohort.participants, &key);
