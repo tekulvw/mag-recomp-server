@@ -43,6 +43,20 @@ impl ReportKind {
             Self::Catastrophic => "catastrophic",
         }
     }
+
+    /// Bot contact filtering and impact damage must use the same speed.
+    pub(crate) fn closing_speed(
+        self,
+        v212: bool,
+        vehicle: Option<[f32; 3]>,
+        character: Option<[f32; 3]>,
+    ) -> f32 {
+        if v212 && self == Self::CharacterCollision {
+            v212_closing_speed(vehicle, character)
+        } else {
+            closing_speed(vehicle, character)
+        }
+    }
 }
 
 /// Client message `0x020d`: one byte kind, then the attacker and defender IDs.
@@ -158,13 +172,32 @@ impl Rules {
         closing_speed_mps: f32,
         friendly_fire: Option<f32>,
     ) -> Option<f32> {
+        self.raw_damage_with_driver(kind, closing_speed_mps, friendly_fire, None)
+    }
+
+    pub(crate) fn raw_damage_with_driver(
+        &self,
+        kind: ReportKind,
+        closing_speed_mps: f32,
+        friendly_fire: Option<f32>,
+        driver: Option<&crate::skill_catalog::OwnedModifiers>,
+    ) -> Option<f32> {
         let amount = match kind {
             ReportKind::Stuck => return None,
             ReportKind::CharacterCollision => {
-                if closing_speed_mps.is_nan() || closing_speed_mps <= self.minimum_velocity_mps {
+                let mut minimum = self.minimum_velocity_mps;
+                let mut factor = self.damage_per_mps;
+                if friendly_fire.is_none()
+                    && let Some(driver) = driver
+                {
+                    minimum = minimum
+                        .mul_add(driver.value("kCharModVehicleMinDamageCausingVel"), minimum);
+                    factor = factor.mul_add(driver.value("kCharModVehicleImpactDamage"), factor);
+                }
+                if closing_speed_mps.is_nan() || closing_speed_mps <= minimum {
                     return None;
                 }
-                self.damage_per_mps * (closing_speed_mps - self.minimum_velocity_mps)
+                factor * (closing_speed_mps - minimum)
             }
             // The later friendly-fire scaling cancels this division.
             ReportKind::Catastrophic => match friendly_fire {
@@ -183,8 +216,20 @@ pub struct MotionSample {
     pub at_ms: u64,
 }
 
-fn length(v: [f32; 3]) -> f32 {
+pub(crate) fn length(v: [f32; 3]) -> f32 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// 2.12 ordinary impacts require vehicle motion. Only a quarter of the
+/// character's velocity contributes to the projection (0x69ace4–0x69af08).
+fn v212_closing_speed(vehicle: Option<[f32; 3]>, character: Option<[f32; 3]>) -> f32 {
+    if vehicle.is_none_or(|v| length(v) <= 0.) {
+        return 0.;
+    }
+    let weighted = character
+        .map(|v| v.map(|component| component * 0.25))
+        .filter(|v| length(*v) >= 0.001);
+    closing_speed(vehicle, weighted)
 }
 
 /// Closing speed along the vehicle's direction of travel. With only one of
@@ -272,6 +317,19 @@ mod tests {
     }
 
     #[test]
+    fn cow_catcher_can_lower_the_threshold_to_zero_but_still_requires_motion() {
+        let rules = synthetic_rules();
+        let driver = crate::skill_catalog::synthetic_owned(serde_json::json!([
+            {"Modifier":"kCharModVehicleMinDamageCausingVel","ModifierValue":-1.0}
+        ]));
+        let hit = |speed| {
+            rules.raw_damage_with_driver(ReportKind::CharacterCollision, speed, None, Some(&driver))
+        };
+        assert_eq!(hit(0.), None);
+        assert_eq!(hit(1.), Some(20.));
+    }
+
+    #[test]
     fn catastrophic_collisions_pre_divide_by_friendly_fire_for_teammates() {
         let rules = synthetic_rules();
         let kind = ReportKind::Catastrophic;
@@ -280,6 +338,16 @@ mod tests {
         assert_eq!(rules.raw_damage(kind, 0.0, Some(1.0)), Some(250.0));
         // No friendly fire: the flat amount is later scaled to nothing.
         assert_eq!(rules.raw_damage(kind, 0.0, Some(0.0)), Some(250.0));
+    }
+
+    #[test]
+    fn v212_stale_vehicle_and_tiny_victim_motion_are_ignored() {
+        let runner = Some([-5., 0., 0.]);
+        assert_eq!(v212_closing_speed(None, runner), 0.);
+        let vehicle = Some([3., 0., 4.]);
+        assert_eq!(v212_closing_speed(vehicle, None), 5.);
+        assert_eq!(v212_closing_speed(vehicle, Some([0.003, 0., 0.])), 5.);
+        assert_eq!(v212_closing_speed(vehicle, Some([0., 5., 0.])), 5.);
     }
 
     #[test]

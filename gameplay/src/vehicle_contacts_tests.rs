@@ -4,8 +4,12 @@ use crate::{
     actor_collision::Bounds,
     character_seats::tests::{add_bot, sit},
     ground_seats::PassengerSeat,
-    spawn_progression::tests::ground_vehicle_runtime::domination_ground_driver::vehicle_collision::{
-        actor, last_event, report, scene,
+    spawn_progression::tests::{
+        dispatch,
+        ground_vehicle_runtime::{
+            domination_ground_driver::vehicle_collision::{actor, last_event, report, scene},
+            ground_driver_relay,
+        },
     },
 };
 
@@ -508,6 +512,72 @@ fn a_runner_counts_with_their_speed_along_the_vehicles_way() {
         let speed = &records(&engine, "bot_run_over")[0]["closing_speed_mps"];
         let speed = speed.as_f64().unwrap();
         assert!((speed - expected).abs() < 1e-3, "{speed} {expected}");
+    }
+}
+
+#[test]
+fn v212_bot_and_player_drivers_hit_a_fleeing_runner_at_the_same_speeds() {
+    // At 9 and 11 m/s subtracting the full 5 m/s would discard both hits.
+    v212_runner(8, 5., 6.75, 0.);
+    v212_runner(9, 5., 7.75, 26.25);
+    v212_runner(11, 5., 9.75, 96.25);
+}
+
+#[test]
+fn v212_bot_and_player_drivers_meet_an_oncoming_runner_at_the_same_speeds() {
+    v212_runner(5, -5., 6.25, 0.);
+    v212_runner(6, -5., 7.25, 8.75);
+    v212_runner(9, -5., 10.25, 113.75);
+}
+
+fn v212_runner(vehicle_mps: u32, runner_mps: f64, closing_mps: f64, damage_hp: f64) {
+    let (mut driven, driver) = fixture(400);
+    let mut reported = scene(2, 400);
+    for engine in [&mut driven, &mut reported] {
+        engine.v212 = dev_placement::tests::v212();
+        let rules = engine.vehicle_collision_rules.as_mut().unwrap();
+        rules.minimum_velocity_mps = 7.;
+        rules.damage_per_mps = 35.;
+        let victim = actor(engine, ENEMY);
+        for (x, at) in [(110., 1350), (110. + runner_mps * 0.1, 1450)] {
+            victim.tracking.accept_client(
+                position([x, FLOOR, 100.]),
+                victim.tracking.accepted_position_sequence + 1,
+                at,
+            );
+        }
+    }
+    // Half a second since the last driver relay at x=102, in units of 1/32 m.
+    let relay = ground_driver_relay(reported.wire_profile, APC, 22, 3264 + 16 * vehicle_mps);
+    dispatch(&mut reported, &relay, 1440).unwrap();
+    report(&mut reported, 1, APC_ID, 0x0380_0001, 1450);
+    let audit = &last_event(&reported)["decoded"];
+    assert_eq!(audit["closing_speed_mps"], closing_mps);
+    let contact = hit(driver, ENEMY, vehicle_mps as f32);
+    assert_eq!(
+        driven.run_over(contact, Duration::from_millis(1450), 1),
+        Ok(damage_hp > 0.),
+        "{vehicle_mps} m/s against {runner_mps} m/s"
+    );
+    let hits = records(&driven, "bot_run_over");
+    if damage_hp > 0. {
+        assert_eq!(audit["applied_damage"]["amount_hp"], damage_hp);
+        assert_eq!(hits[0]["closing_speed_mps"], closing_mps);
+        assert_eq!(hits[0]["applied_damage"]["amount_hp"], damage_hp);
+    } else {
+        assert_eq!(audit["outcome"], "below_minimum_speed");
+        assert!(hits.is_empty());
+    }
+    for engine in [&mut driven, &mut reported] {
+        let life = actor(engine, ENEMY).life;
+        if damage_hp >= 100. {
+            assert!(matches!(life, CharacterLife::AwaitingRespawn { .. }));
+        } else {
+            assert_eq!(
+                life.damage_health(),
+                Some((1, 400 - (damage_hp * 4.) as u16))
+            );
+        }
     }
 }
 

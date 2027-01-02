@@ -135,3 +135,21 @@ no human teammates.
 - Medics do not walk to injured teammates. They treat whoever is within
   reach of their sphere, typically squadmates sharing an objective position.
   Only downed teammates bring a medic over (above).
+
+## Human healers in 2.12
+
+For protocol 1793 the human healer's owned `kCharModHealRechargeRate` entries
+scale the authored medkit or first-aid cooldown once per accepted use, including
+a heal received by a bot. The worker uses the sum of the entries in
+`--skill-catalog` and the item cooldown in `--retail-combat-metadata`. A missing
+entry contributes zero. Startup warns and skips a malformed entry, a positive
+delta or a rank that would reduce the cooldown to zero or less. Other effects
+of that rank still apply.
+
+The 2.12 FirstAidPack path scales the item cooldown (0x62a434–0x62a4cc).
+Medkit sets both cooldown and charge timers (0x62d13c–0x62d200) and advances
+them together (0x62c8c8). Both get the same adjustment. The shorter charge
+timer therefore does not replace or extend the item cooldown in this data.
+The worker still uses a single actor deadline. No change to revive admission,
+patient eligibility, tick cadence, effect duration or bot-owned timers.
+Check a second wounded patient, since an active effect still blocks a repeat.

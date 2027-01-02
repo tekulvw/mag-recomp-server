@@ -26,15 +26,17 @@ pub struct SkillCatalog {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct OwnedModifiers {
-    values: [f32; 41],
+    values: [f32; SLOT_COUNT],
 }
 impl Default for OwnedModifiers {
     fn default() -> Self {
-        Self { values: [0.0; 41] }
+        Self {
+            values: [0.0; SLOT_COUNT],
+        }
     }
 }
 // Recovered native enum names, not authored modifier amounts.
-const MODIFIER_TYPES: [&str; 41] = [
+const MODIFIER_TYPES: &[&str] = &[
     "kCharModNone",
     "kCharModHealth",
     "kCharModSprintTime",
@@ -77,6 +79,16 @@ const MODIFIER_TYPES: [&str; 41] = [
     "kCharModCloseQuartersReloadTime",
     "kCharModCloseQuartersKnock",
 ];
+// These slots exist only in the 2.12 Default.Modifiers lists. Keep the
+// legacy single-modifier parser and its accepted names unchanged.
+const V212_TYPES: &[&str] = &[
+    "kCharModKnifeDamage",
+    "kCharModHealRechargeRate",
+    "kCharModVehicleMinDamageCausingVel",
+    "kCharModVehicleImpactDamage",
+];
+const SLOT_COUNT: usize = MODIFIER_TYPES.len() + V212_TYPES.len();
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -104,9 +116,14 @@ fn modifier_value(row: &Value) -> io::Result<f32> {
     }
     Ok(number)
 }
-/// A Default row's `Modifiers` list. Kinds outside `MODIFIER_TYPES` are
+/// A Default row's `Modifiers` list. Kinds outside the supported tables are
 /// recorded in `unmodelled` and contribute nothing.
-fn modifier_list(list: &Value, unmodelled: &mut BTreeSet<String>) -> io::Result<Vec<(usize, f32)>> {
+fn modifier_list(
+    list: &Value,
+    v212: bool,
+    skill_id: usize,
+    unmodelled: &mut BTreeSet<String>,
+) -> io::Result<Vec<(usize, f32)>> {
     let entries = list
         .as_array()
         .ok_or_else(|| invalid("invalid skill modifier list"))?;
@@ -114,6 +131,25 @@ fn modifier_list(list: &Value, unmodelled: &mut BTreeSet<String>) -> io::Result<
     for entry in entries {
         if !entry.is_object() || entry.get("Modifier").is_none() {
             return Err(invalid("invalid skill modifier list entry"));
+        }
+        if v212
+            && let Some(name) = entry["Modifier"].as_str()
+            && let Some(index) = V212_TYPES.iter().position(|kind| *kind == name)
+        {
+            if entry.get("ModifierValue").is_some()
+                && let Ok(value) = modifier_value(entry)
+                && match name {
+                    "kCharModHealRechargeRate" | "kCharModVehicleMinDamageCausingVel" => {
+                        value <= 0.
+                    }
+                    _ => value >= 0.,
+                }
+            {
+                result.push((MODIFIER_TYPES.len() + index, value));
+            } else {
+                eprintln!("warning: ignoring invalid {name} for skill {skill_id}");
+            }
+            continue;
         }
         let value = modifier_value(entry)?;
         match entry.get("Modifier") {
@@ -191,7 +227,12 @@ impl SkillCatalog {
                 {
                     return Err(invalid("mixed skill modifier forms"));
                 }
-                Some(list) => Some(modifier_list(list, &mut unmodelled_modifiers)?),
+                Some(list) => Some(modifier_list(
+                    list,
+                    raw["application_id"] == 20231,
+                    id,
+                    &mut unmodelled_modifiers,
+                )?),
             };
             let default_type = modifier_type(default)?;
             let default_value = modifier_value(default)?;
@@ -220,6 +261,32 @@ impl SkillCatalog {
             }
             if skills.insert(id, skill).is_some() {
                 return Err(invalid("duplicate skill ordinal"));
+            }
+        }
+        // Check the largest possible stack in resolve order. Only discard the
+        // offending entry, and warn once even when all factions share it.
+        let mut warned = BTreeSet::new();
+        for faction in 0..3 {
+            let mut totals = [0_f32; V212_TYPES.len()];
+            for (&id, skill) in skills.iter_mut().filter(|(_, s)| s.available[faction]) {
+                skill.modifier[faction].retain(|&(kind, value)| {
+                    let Some(index) = kind.checked_sub(MODIFIER_TYPES.len()) else {
+                        return true;
+                    };
+                    let name = V212_TYPES[index];
+                    let sum = totals[index] + value;
+                    if !sum.is_finite()
+                        || (name == "kCharModHealRechargeRate" && sum <= -1.)
+                        || (name == "kCharModVehicleMinDamageCausingVel" && sum < -1.)
+                    {
+                        if warned.insert((id, name)) {
+                            eprintln!("warning: ignoring invalid cumulative {name} at skill {id}");
+                        }
+                        return false;
+                    }
+                    totals[index] = sum;
+                    true
+                });
             }
         }
         Ok(Self {
@@ -287,6 +354,7 @@ impl OwnedModifiers {
     pub fn value(&self, name: &str) -> f32 {
         MODIFIER_TYPES
             .iter()
+            .chain(V212_TYPES)
             .position(|kind| *kind == name)
             .map_or(0.0, |id| self.values[id])
     }
@@ -304,6 +372,19 @@ impl OwnedModifiers {
         }
         Ok(points as u16)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn synthetic_owned(modifiers: Value) -> OwnedModifiers {
+    SkillCatalog::from_value(serde_json::json!({
+        "schema_version":2, "application_id":20231,
+        "table":{"Skills":{"MagCharacterSkill1":{"MagCharacterSkill":{
+            "Default":{"Modifiers":modifiers}, "Green":{"Available":true}
+        }}}}
+    }))
+    .unwrap()
+    .resolve(0, &[2, 0, 0, 0, 0])
+    .unwrap()
 }
 
 #[cfg(test)]
@@ -342,6 +423,52 @@ mod application_tests {
     fn listed_row(modifiers: serde_json::Value) -> serde_json::Value {
         json!({"MagCharacterSkill":{"Default":{"Name":"synthetic","Modifiers":modifiers},
             "Green":{"Available":true},"Black":{"Available":true},"Red":{"Available":true}}})
+    }
+
+    #[test]
+    fn invalid_v212_entries_leave_other_effects_and_owned_skills_intact() {
+        for name in V212_TYPES {
+            let wrong_sign = if matches!(
+                *name,
+                "kCharModHealRechargeRate" | "kCharModVehicleMinDamageCausingVel"
+            ) {
+                0.25
+            } else {
+                -0.25
+            };
+            for bad in [
+                json!({"Modifier":name}),
+                json!({"Modifier":name,"ModifierValue":wrong_sign}),
+                json!({"Modifier":name,"ModifierValue":"bad"}),
+                json!({"Modifier":name,"ModifierValue":1e80}),
+            ] {
+                let owned = synthetic_owned(json!([bad,
+                    {"Modifier":"kCharModHealth","ModifierValue":0.25}
+                ]));
+                assert_eq!(owned.value(name), 0.);
+                assert_eq!(owned.max_health_hp(), 125.);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_v212_rank_is_skipped_without_erasing_earlier_ranks() {
+        let rank = |value| {
+            listed_row(json!([
+                {"Modifier":"kCharModHealRechargeRate","ModifierValue":value},
+                {"Modifier":"kCharModVehicleMinDamageCausingVel","ModifierValue":value},
+                {"Modifier":"kCharModKnifeDamage","ModifierValue":0.125}
+            ]))
+        };
+        let catalog = listed(json!({"MagCharacterSkill1":rank(-0.5),
+            "MagCharacterSkill2":rank(-0.5), "MagCharacterSkill3":rank(-0.25)}))
+        .unwrap();
+        for faction in 0..3 {
+            let owned = catalog.resolve(faction, &[14, 0, 0, 0, 0]).unwrap();
+            assert_eq!(owned.value("kCharModHealRechargeRate"), -0.75);
+            assert_eq!(owned.value("kCharModVehicleMinDamageCausingVel"), -1.);
+            assert_eq!(owned.value("kCharModKnifeDamage"), 0.375);
+        }
     }
 
     #[test]

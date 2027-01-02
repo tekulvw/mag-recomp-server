@@ -29,3 +29,14 @@ preset. These checks and the original-file metadata proof establish source
 behavior; a native live match must still qualify the displayed knife kill feed.
 Melee targeting, origin/range/LOS authority and cadence remain separate work.
 Releases require the human maintainer's live-match review and manual action.
+
+## Improved Knife Damage in 2.12
+
+With protocol 1793 and the matching `--skill-catalog`, the attacker's owned
+`kCharModKnifeDamage` entries from the skill table add together. The worker
+multiplies base character damage by one plus that total before applying the
+reported penetration fraction, range, facing and victim adjustments. See the 2.12 category
+check at 0x68f1e0, modifier read at 0x68f7a8 and scaling at 0x68f610.
+Reach remains a separate skill. An absent modifier contributes zero. Startup
+warns and skips a malformed or negative damage bonus or one that would
+overflow the sum.

@@ -431,3 +431,88 @@ fn a_lethal_impact_downs_a_bot_and_a_second_one_finishes_it() {
     );
     assert_eq!(driver.reward_statistics.get(&24), Some(&1), "a finish");
 }
+
+#[test]
+fn v212_hit_modifier_cow_catcher_only_affects_enemy_ordinary_impacts() {
+    for (v212, faction, kind, expected) in [
+        (true, 2, 1, 200.),
+        (false, 2, 1, 120.),
+        (true, 1, 1, 120.),
+        (true, 2, 2, 250.),
+    ] {
+        let mut engine = scene(faction, 400);
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        engine.active.as_mut().unwrap().modifiers = skill_catalog::synthetic_owned(json!([
+            {"Modifier":"kCharModVehicleMinDamageCausingVel","ModifierValue":-0.5},
+            {"Modifier":"kCharModVehicleImpactDamage","ModifierValue":0.25}
+        ]));
+        report(&mut engine, kind, APC, 0x0380_0001, 950);
+        let event = last_event(&engine);
+        assert_eq!(event["decoded"]["raw_damage_hp"], expected, "{event}");
+    }
+}
+
+#[test]
+fn running_into_a_parked_apc_cannot_trigger_cow_catcher_in_1793() {
+    for v212 in [true, false] {
+        let mut engine = scene(2, 400);
+        if v212 {
+            engine.v212 = dev_placement::tests::v212();
+        }
+        let profile = engine.wire_profile;
+        dispatch(
+            &mut engine,
+            &ground_driver_relay(profile, 0, 22, 3264),
+            1040,
+        )
+        .unwrap();
+        engine.active.as_mut().unwrap().modifiers = skill_catalog::synthetic_owned(json!([
+            {"Modifier":"kCharModVehicleMinDamageCausingVel","ModifierValue":-1.},
+            {"Modifier":"kCharModVehicleImpactDamage","ModifierValue":0.25}
+        ]));
+        let runner = actor(&mut engine, 1);
+        for (x, at) in [(105., 950), (104.5, 1050)] {
+            runner.tracking.accept_client(
+                CharacterPosition { x, y: 3., z: 100. },
+                runner.tracking.accepted_position_sequence + 1,
+                at,
+            );
+        }
+        report(&mut engine, 1, APC, 0x0380_0001, 1050);
+        let event = last_event(&engine);
+        let audit = &event["decoded"];
+        assert_eq!(audit["vehicle_velocity"], json!([0., 0., 0.]), "{event}");
+        assert_eq!(audit["target_velocity"], json!([-5., 0., 0.]));
+        if v212 {
+            assert_eq!(audit["closing_speed_mps"], 0.);
+            assert_eq!(audit["outcome"], "below_minimum_speed");
+            assert_eq!(victim(&engine).life.damage_health(), Some((1, 400)));
+        } else {
+            assert_eq!(audit["closing_speed_mps"], 5.);
+            assert_eq!(audit["raw_damage_hp"], 20.);
+        }
+    }
+}
+
+#[test]
+fn v212_moving_vehicle_counts_a_quarter_of_the_runners_along_track_speed() {
+    for (x, expected) in [(109.5, 11.25), (110.5, 8.75)] {
+        let mut engine = scene(2, 400);
+        engine.v212 = dev_placement::tests::v212();
+        let runner = actor(&mut engine, 1);
+        for (x, at) in [(110., 900), (x, 1000)] {
+            runner.tracking.accept_client(
+                CharacterPosition { x, y: 3., z: 100. },
+                runner.tracking.accepted_position_sequence + 1,
+                at,
+            );
+        }
+        report(&mut engine, 1, APC, 0x0380_0001, 1000);
+        assert_eq!(
+            last_event(&engine)["decoded"]["closing_speed_mps"],
+            expected
+        );
+    }
+}

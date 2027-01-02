@@ -10,7 +10,7 @@ use crate::{
     actor_collision::{ActorGrid, Bounds},
     bot_crews::Crew,
     seated_death::SeatIdentity,
-    vehicle_collision::{ReportKind, closing_speed},
+    vehicle_collision::ReportKind,
     *,
 };
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -461,13 +461,14 @@ impl<W: Write> Engine<W> {
         if !hit.speed_mps.is_finite() || hit.speed_mps <= 0. {
             return Ok(None);
         }
-        // A slow contact goes on for many ticks, and all that follows looks at
-        // every character. The damage itself applies the same rule again.
+        // Skip repeated slow contacts before scanning the world. Use the impact
+        // calculation's closing speed so a fleeing runner counts only 1/4 on 2.12.
+        let kind = ReportKind::CharacterCollision;
         let vehicle_velocity = self.run_over_velocity(&hit, now);
-        let speed = closing_speed(vehicle_velocity, victim_velocity);
+        let speed = kind.closing_speed(self.v212.is_some(), vehicle_velocity, victim_velocity);
         let rules = self.vehicle_collision_rules.as_ref();
         if rules
-            .and_then(|rules| rules.raw_damage(ReportKind::CharacterCollision, speed, None))
+            .and_then(|rules| rules.raw_damage(kind, speed, None))
             .is_none()
         {
             return Ok(None);
@@ -484,11 +485,12 @@ impl<W: Write> Engine<W> {
             self,
             &self.plan_leadership(now)?,
             &events::ImpactSource {
-                kind: ReportKind::CharacterCollision,
+                kind,
                 vehicle: hit.vehicle,
                 vehicle_team: team,
                 vehicle_velocity,
                 driver: 0x0380_0000 | u32::from(driver.index),
+                driver_modifiers: None,
                 bot_driver: Some(driver),
                 world,
                 sequence: 2,
@@ -536,7 +538,7 @@ impl<W: Write> Engine<W> {
         let (previous, latest) = runtime.driver_motion();
         let way = rules
             .estimated_velocity(previous, latest, now.as_millis() as u64)
-            .map(|way| (way, closing_speed(Some(way), None)))
+            .map(|way| (way, vehicle_collision::length(way)))
             .filter(|(_, speed)| *speed > 0.);
         // Without two recent positions the way is unknown. Upwards is across
         // any runner's own way, so they count as standing still.
