@@ -2491,6 +2491,7 @@ fn mixed_frag_assists_refuse_stale_allocations_and_retain_pending_state_on_log_f
 fn rocket_assist_source(engine: &Engine<Vec<u8>>) -> hospital_rocket_runtime::LaunchSource {
     let shooter = engine.active.as_ref().unwrap();
     hospital_rocket_runtime::LaunchSource {
+        from_bunker: true,
         allocation_sequence: shooter.allocation_sequence,
         reservation: shooter.reservation.id.clone(),
         world: shooter.reservation.world,
@@ -2527,6 +2528,90 @@ fn rocket_assist_dose(
             from_direction: [1., 0., 0.],
         },
     )
+}
+
+#[test]
+fn career_bunker_rocket_counts_only_a_committed_enemy_collapse() {
+    for (from_bunker, enabled, retail) in [
+        (true, true, true),
+        (false, true, true),
+        (true, false, true),
+        (true, true, false),
+    ] {
+        let mut engine = crate::human_kill_reward_tests::enable_incoming_base(
+            crate::human_kill_reward_tests::fixture(),
+            0.25,
+        );
+        if retail {
+            engine.v212 = Some(protocol_v212::live::Dialect::new(
+                protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+                Default::default(),
+            ));
+        }
+        engine
+            .active
+            .as_mut()
+            .unwrap()
+            .reservation
+            .character
+            .career_statistics = Some(enabled);
+        let mut source = rocket_assist_source(&engine);
+        source.from_bunker = from_bunker;
+        let mut native = engine.owned_acquisition_characters();
+        let lethal = rocket_assist_dose(&source, 0, 120.);
+        let candidate = engine
+            .prepare_rocket_character_effects(
+                &source,
+                &[rocket_assist_dose(&source, 0, 5.), lethal, lethal],
+                &native,
+                Duration::from_secs(1),
+            )
+            .unwrap();
+        assert!(engine.active.as_ref().unwrap().reward_statistics.is_empty());
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+        let totals = &engine.active.as_ref().unwrap().reward_statistics;
+        assert_eq!(totals.get(&10), Some(&1));
+        assert_eq!(
+            totals.get(&79),
+            (from_bunker && enabled && retail).then_some(&1)
+        );
+        assert!(!totals.contains_key(&78) && !totals.contains_key(&81));
+    }
+}
+
+#[test]
+fn career_bunker_rocket_checks_bot_team_even_after_the_shooter_dies() {
+    for friendly in [false, true] {
+        let (mut engine, victim) = firearm_fixture(friendly);
+        engine.spawn_catalog = crate::human_kill_reward_tests::fixture().spawn_catalog;
+        let mut engine = crate::human_kill_reward_tests::enable_incoming_base(engine, 1.);
+        engine.v212 = Some(protocol_v212::live::Dialect::new(
+            protocol_v212::OptIn::from_value(Some("1")).unwrap(),
+            Default::default(),
+        ));
+        let shooter = engine.active.as_mut().unwrap();
+        shooter.reservation.character.career_statistics = Some(true);
+        let source = rocket_assist_source(&engine);
+        engine.active.as_mut().unwrap().life = CharacterLife::AwaitingRespawn { generation: 4 };
+        let mut native = engine.owned_acquisition_characters();
+        let mut dose = rocket_assist_dose(&source, victim, 500.);
+        dose.0.generation = engine.bot_registry.bots[&victim]
+            .target
+            .runtime
+            .unwrap()
+            .generation;
+        let candidate = engine
+            .prepare_rocket_character_effects(&source, &[dose], &native, Duration::from_secs(1))
+            .unwrap();
+        engine
+            .record_acquisition_character_effects(candidate, &mut native, 1)
+            .unwrap();
+        assert_eq!(engine.bot_registry.bots[&victim].health, 0);
+        let totals = &engine.active.as_ref().unwrap().reward_statistics;
+        assert_eq!(totals.get(&79), (!friendly).then_some(&1));
+    }
 }
 
 #[test]

@@ -118,7 +118,7 @@ has a verified ladder slot or a confirmed on-screen rendering.
 |81|Sidearm kills|–|–|M C S|
 |82|Sniper rifle kills|–|–|M C S|
 |83|Submachine gun kills|–|–|M C S|
-|84/85|Turret gun / rocket kills|–|–|–|
+|84/85|Bunker turret gun / rocket kills|–|–|M C S|
 |86/87|Vehicle / vehicle weapon kills|–|–|M C S|
 |88|Seconds played|–|–|M C S|
 |89|Battles completed|–|–|M C S|
@@ -168,8 +168,13 @@ Only the output of the 1793 converter is stored in Horizon.
   later collapse. Enemy kills advance a streak, death or departure ends it.
   A friendly kill never increases it. Count class and head region on the
   resolved lethal hit, using the configured 2.12 item category and combat
-  regions. ID 72 covers qualified frag damage. IDs 86 and 87 cover credited
-  vehicle collisions and mounted primary kills.
+  regions. ID 72 covers qualified frag damage. In Acquisition and Domination,
+  an enemy collapse from a field hospital's turret gun gives 84 and its
+  secondary rocket gives 85. The launch records the source because the
+  shooter can leave the seat before impact and infantry launchers share
+  the blast code. ID 86 covers vehicle collisions. APC, truck and escort
+  gun kills give 87, including vehicle gun kills in Interdiction. Earlier
+  totals cannot distinguish the two kinds of gun.
 * Count direct ground and helicopter deaths once on the transition from
   live to destroyed when the acting player matches the last attacker.
   Count a hostile escort or helicopter in the total and in its subset.
@@ -192,6 +197,35 @@ Only the output of the 1793 converter is stored in Horizon.
   accuracy, hits and shots belong to separate weapon statistics. A reader
   can calculate kills divided by deaths when deaths are positive. The
   native scaling and zero-death rule for ID 32 remain unresolved.
+
+## Match-end order for awards
+
+The separate ribbons implementation evaluates the result before the worker
+records it. Pass the deciding tick's `now` through `match_result_reward` to
+`match_awards` in every mode. Use the following order.
+
+1. Copy the actor's absolute match counters. Overlay
+   `self.career_result_counters(actor, end, now)` by key. These are absolute
+   **engine** values for time, completion, side, severity and held role.
+   Convert the combined keys once with `stat_to_v212`. Disabled or legacy
+   admissions contribute no overlay.
+2. Include outstanding and terminal objective credits for this character
+   and match once. Include Escalation's deciding step and result credits.
+   If the rules use healing, include the units from any unacknowledged
+   `TeammateHealed` reward in 38 for enabled characters. This credit lives
+   in `RoundParticipation::settle`, outside `RewardKind::statistic`.
+   Keep the ribbons fallback for absent outcomes and its Interdiction
+   maximum of 130 and 44. Evaluate against the original admission baseline.
+   A squad leader entering with 99 wins now contributes 1 to ID 98 on the
+   winning tick, qualifying for Gold Command on win 100.
+3. Validate and record before mutating live counters. Apply the mode credits,
+   install the same absolute outcome values and queue the career sheet.
+   A failed write must leave the actor and outbox unchanged. Late receipts
+   can advance that sheet. Values only known from a future XP receipt are
+   unavailable to an earlier award decision.
+
+This branch supplies the preview and settlement. Award evaluation and
+delivery require the ribbons integration.
 
 ## Persistence and replay
 

@@ -103,6 +103,9 @@ impl Magazine {
 
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct LaunchSource {
+    // Infantry and bunker rockets share the blast path. The firer can dismount in flight.
+    #[serde(skip)]
+    pub(crate) from_bunker: bool,
     pub(crate) allocation_sequence: u64,
     pub(crate) reservation: String,
     pub(crate) world: u32,
@@ -305,6 +308,7 @@ impl<W: Write> Engine<W> {
             },
         )?;
         let source = LaunchSource {
+            from_bunker: true,
             allocation_sequence: actor.allocation_sequence,
             reservation: actor.reservation.id.clone(),
             world: actor.reservation.world,

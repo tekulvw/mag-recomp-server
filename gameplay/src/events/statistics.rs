@@ -94,6 +94,7 @@ pub(super) fn weapon_kill<W: Write>(
             }
         }
         Weapon::Melee(_) => Some(68),
+        Weapon::MountedPrimary(_) if active.is_indexed_hospital_gunner() => Some(78),
         Weapon::MountedPrimary(_) => Some(81),
     };
     if let Some(id) = stat {
@@ -633,6 +634,22 @@ pub(crate) struct CharacterEffectConsequences {
     denial: Option<&'static str>,
 }
 impl CharacterEffectConsequences {
+    pub(crate) fn bunker_rocket_kill(&mut self, shooter: &Active) {
+        // The staged enemy kill excludes friendly fire, self damage and finishes
+        // for both human and bot victims. Keep the extra counter in the same plan.
+        if shooter.career_enabled()
+            && let Some(updates) = self.statistics.updates.get_mut(&shooter.reservation.id)
+            && updates.contains_key(&KILLS)
+        {
+            let previous = shooter
+                .reward_statistics
+                .get(&79)
+                .copied()
+                .unwrap_or_default();
+            updates.insert(79, previous.saturating_add(1));
+        }
+    }
+
     pub(crate) fn audit(&self) -> Value {
         json!({"rewards":self.rewards,"messages":self.messages,"gameplay_denial":self.denial})
     }

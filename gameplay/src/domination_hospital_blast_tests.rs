@@ -124,6 +124,7 @@ fn underbarrel_hospital_vehicle_blast_applies_typed_armor_reduction() {
     let mut engine = frag_fixture(true);
     let actor = engine.active.as_ref().unwrap();
     let source = LaunchSource {
+        from_bunker: true,
         allocation_sequence: actor.allocation_sequence,
         reservation: actor.reservation.id.clone(),
         world: actor.reservation.world,
@@ -577,6 +578,7 @@ fn v212_hospital_blast_areas_apply_full_direct_and_falloff_non_impact_damage() {
     ));
     let actor = engine.active.as_ref().unwrap();
     let source = LaunchSource {
+        from_bunker: true,
         allocation_sequence: actor.allocation_sequence,
         reservation: actor.reservation.id.clone(),
         world: actor.reservation.world,

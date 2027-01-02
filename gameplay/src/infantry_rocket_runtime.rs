@@ -600,6 +600,7 @@ impl<W: Write> Engine<W> {
         };
         let rounds = before.after_shot(now)?;
         let source = LaunchSource {
+            from_bunker: false,
             allocation_sequence: actor.allocation_sequence,
             reservation: actor.reservation.id.clone(),
             world: actor.reservation.world,

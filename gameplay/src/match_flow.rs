@@ -342,6 +342,20 @@ impl<W: Write> Engine<W> {
         now: Duration,
         wall: u64,
     ) -> Result<(), &'static str> {
+        self.commit_round_update_with_stats(next, rewards, effects, now, wall, |_| {})
+    }
+
+    /// Install the mode's last step after the audit succeeds and before the
+    /// terminal career checkpoint. Failed records must leave counters untouched.
+    pub(crate) fn commit_round_update_with_stats(
+        &mut self,
+        next: Round,
+        rewards: Vec<progression::RewardEvent>,
+        effects: Vec<Value>,
+        now: Duration,
+        wall: u64,
+        apply_stats: impl FnOnce(&mut Self),
+    ) -> Result<(), &'static str> {
         let start = next
             .outcome
             .as_ref()
@@ -385,8 +399,11 @@ impl<W: Write> Engine<W> {
                 "winner":next.outcome.as_ref().map(|o|o.winner),"major_victory":next.outcome.as_ref().map(|o|o.major),
                 "end_time_ms":next.outcome.as_ref().map(|o|o.deadline.as_millis() as u32),"postgame":next.outcome.as_ref().is_some_and(|o|o.finalized)}),wall)?;
         }
-        if let Some(notice) = notice {
+        if let Some(notice) = &notice {
             self.record(json!({"op":"match_terminal","match_terminal":notice}), wall)?;
+        }
+        apply_stats(self);
+        if let Some(notice) = notice {
             self.result_statistics(now, start.expect("new outcome"));
             self.match_terminal = Some(notice);
             for actor in self.peers.values_mut().chain(self.active.iter_mut()) {

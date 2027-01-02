@@ -968,6 +968,35 @@ fn the_held_state_lever_restores_completed_holds() {
 }
 
 #[test]
+fn career_escalation_final_sheet_includes_winning_tick() {
+    use protocol::ObjectiveInteractionKind::{Ack, Activate};
+    let world = World::new();
+    let mut engine = started_world(&world);
+    let winner = actor_mut(&mut engine, 2);
+    rewarded(winner);
+    winner.reservation.character.career_statistics = Some(true);
+    engine.tick_match_clock(at(0), 1).unwrap();
+    engine.escalation_kill(2, 2, 1);
+    stand(&mut engine, 2, 300.);
+    assert_eq!(request(&mut engine, 2, C, Activate, at(1000)), Ack);
+    for time in [4000, 24000, 69000] {
+        engine.tick_match_clock(at(time), 1).unwrap();
+    }
+    assert_eq!(engine.round.outcome.as_ref().unwrap().winner, 2);
+    let winner = actor(&engine, 2);
+    assert_eq!(winner.reward_statistics.get(&135), Some(&1));
+    let sheet = engine
+        .pending_reward_batch()
+        .into_iter()
+        .find_map(|r| r.statistics)
+        .unwrap();
+    let values = &serde_json::to_value(sheet).unwrap()["values"];
+    assert_eq!(values["135"], 1);
+    assert_eq!(values["136"], 1);
+    assert_eq!(values["89"], 1);
+}
+
+#[test]
 fn an_escalation_world_runs_captures_bleed_escalation_reset_and_a_win() {
     use protocol::ObjectiveInteractionKind::{Ack, Activate, Nak};
     let world = World::new();

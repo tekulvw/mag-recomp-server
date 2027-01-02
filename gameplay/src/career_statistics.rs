@@ -88,26 +88,47 @@ impl Active {
         }
     }
 
+    fn play_time_due(&self, now: Duration, flush: bool) -> Option<(Duration, i32)> {
+        let start = self.career.clock?;
+        let seconds = now.saturating_sub(start).as_secs();
+        if seconds == 0 || (!flush && seconds < 60) {
+            return None;
+        }
+        let previous = self.reward_statistics.get(&82).copied().unwrap_or_default();
+        let total = previous.saturating_add(seconds.min(i32::MAX as u64) as i32);
+        Some((start + Duration::from_secs(seconds), total))
+    }
+
     fn play_time(&mut self, now: Duration, flush: bool) {
         if !self.entered_game {
             return;
         }
-        let start = self.career.clock.get_or_insert(now);
-        let seconds = now.saturating_sub(*start).as_secs();
-        if seconds > 0 && (flush || seconds >= 60) {
-            let total = self.reward_statistics.entry(82).or_default();
-            *total = total.saturating_add(seconds.min(i32::MAX as u64) as i32);
-            *start += Duration::from_secs(seconds);
+        self.career.clock.get_or_insert(now);
+        if let Some((through, total)) = self.play_time_due(now, flush) {
+            self.reward_statistics.insert(82, total);
+            self.career.clock = Some(through);
         }
     }
 
-    fn result(&mut self, mode: i8, end: &Outcome, role: HeldLeadershipRole) {
-        if !self.entered_game || self.claimed.is_none() {
-            return;
+    fn result(
+        &self,
+        mode: i8,
+        end: &Outcome,
+        role: HeldLeadershipRole,
+        now: Duration,
+    ) -> BTreeMap<u8, i32> {
+        let mut stats = BTreeMap::new();
+        if !self.entered_game {
+            return stats;
+        }
+        if let Some((_, total)) = self.play_time_due(now, true) {
+            stats.insert(82, total);
+        }
+        if self.claimed.is_none() {
+            return stats;
         }
         let team = self.team();
         let lost = u8::from(team != end.winner);
-        let stats = &mut self.reward_statistics;
         stats.insert(83, 1);
         stats.insert(88 + 2 * lost + u8::from(!end.major), 1);
         if matches!(mode, 0 | 2 | 4) {
@@ -121,6 +142,7 @@ impl Active {
         } {
             stats.insert(start + lost, 1);
         }
+        stats
     }
 
     fn enqueue(&mut self, mode: i8, queue: &mut crate::reward_outbox::Backlog) {
@@ -201,19 +223,41 @@ impl<W: Write> Engine<W> {
         }
     }
 
+    /// Absolute engine keys for this outcome. Awards can overlay these on the
+    /// actor's counters before recording, without changing a failed round.
+    pub(crate) fn career_result_counters(
+        &self,
+        actor: &Active,
+        end: &Outcome,
+        now: Duration,
+    ) -> BTreeMap<u8, i32> {
+        if self.v212.is_some()
+            && actor.career_enabled()
+            && let Some(mode @ 0..=4) = game_type_to_v212(self.match_profile().game_type)
+        {
+            return actor.result(mode, end, self.current_held_role(actor), now);
+        }
+        BTreeMap::new()
+    }
+
     pub(crate) fn result_statistics(&mut self, now: Duration, end: &Outcome) {
         if self.v212.is_none() {
             return;
         }
-        let Some(mode) = game_type_to_v212(self.match_profile().game_type) else {
+        let Some(mode @ 0..=4) = game_type_to_v212(self.match_profile().game_type) else {
             return;
         };
-        let roles: BTreeMap<_, _> = self
+        let updates: BTreeMap<_, _> = self
             .active
             .iter()
             .chain(self.peers.values())
             .filter(|a| a.career_enabled())
-            .map(|a| (a.reservation.player, self.current_held_role(a)))
+            .map(|a| {
+                (
+                    a.reservation.player,
+                    self.career_result_counters(a, end, now),
+                )
+            })
             .collect();
         for actor in self
             .active
@@ -221,8 +265,10 @@ impl<W: Write> Engine<W> {
             .chain(self.peers.values_mut())
             .filter(|a| a.career_enabled())
         {
-            actor.play_time(now, true);
-            actor.result(mode, end, roles[&actor.reservation.player]);
+            actor.career.clock = None;
+            actor
+                .reward_statistics
+                .extend(&updates[&actor.reservation.player]);
             actor.enqueue(mode, &mut self.reward_backlog);
         }
     }
@@ -657,7 +703,13 @@ mod tests {
                     finalized: false,
                 };
                 for _ in 0..2 {
-                    a.result(mode, &end, super::HeldLeadershipRole::SquadLeader);
+                    let counters = a.result(
+                        mode,
+                        &end,
+                        super::HeldLeadershipRole::SquadLeader,
+                        Default::default(),
+                    );
+                    a.reward_statistics.extend(counters);
                 }
                 let event = a.checkpoint(mode).unwrap();
                 let sheet = event.statistics.unwrap();
